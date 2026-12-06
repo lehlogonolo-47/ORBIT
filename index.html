@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ff444f">
+  <meta name="description" content="Build and supervise configurable Deriv trading bots from one dashboard.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+  <title>Orbit — Deriv Bot Studio</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="Orbit home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M16 3.5 28 10v12L16 28.5 4 22V10L16 3.5Z" stroke="currentColor" stroke-width="1.5"/>
+            <path d="m10 19 4-6 3 4 5-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="22" cy="10" r="2" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-copy"><strong>orbit</strong><small>INDEPENDENT BOT STUDIO</small></span>
+      </a>
+
+      <div class="side-label">WORKSPACE</div>
+      <nav class="side-nav" aria-label="Main navigation">
+        <a class="nav-link active" href="#overview" aria-current="page">
+          <span class="nav-icon">◫</span> Overview
+        </a>
+        <a class="nav-link" href="#bots">
+          <span class="nav-icon">⌘</span> My bots <span class="nav-count" id="nav-bot-count">0</span>
+        </a>
+        <a class="nav-link" href="#activity">
+          <span class="nav-icon">↗</span> Activity
+        </a>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+      <div class="connection-card">
+        <div class="connection-card-top">
+          <span class="status-dot" id="side-status-dot"></span>
+          <span id="side-status-text">Not connected</span>
+        </div>
+        <p>Trading runs in this browser session. Keep this tab open while bots are active.</p>
+        <a href="#connection">Connection settings <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="sidebar-footer">
+        <span class="avatar">O</span>
+        <span><strong>Personal workspace</strong><small>Runs on your device</small></span>
+        <span class="footer-menu" aria-hidden="true">···</span>
+      </div>
+    </aside>
+
+    <main class="main-content" id="overview">
+      <header class="topbar">
+        <div class="breadcrumb"><span>Workspace</span><span class="crumb-sep">/</span><strong>Overview</strong></div>
+        <div class="topbar-actions">
+          <span class="environment-pill"><span class="environment-dot"></span><span id="environment-label">NOT CONNECTED</span></span>
+          <button class="button button-quiet button-small" id="disconnect-button" type="button" hidden>Disconnect</button>
+          <a class="help-link" href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">Deriv API docs <span aria-hidden="true">↗</span></a>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">YOUR TRADING WORKSPACE</p>
+            <h1>Bot overview<span class="heading-period">.</span></h1>
+            <p class="heading-subtitle">Choose markets and contracts, manage risk, and monitor every position in one place.</p>
+          </div>
+          <a class="button button-primary heading-button" href="#bot-builder"><span class="plus">+</span> Create a bot</a>
+        </section>
+
+        <section class="risk-banner" aria-label="Live trading risk notice">
+          <span class="banner-icon" aria-hidden="true">!</span>
+          <div>
+            <strong>Automated trading can lose money.</strong>
+            <span>Bots submit real orders only after you connect and start them. Use a demo account first; never trade money you can’t afford to lose.</span>
+          </div>
+          <span class="banner-live"><span></span> YOU’RE IN CONTROL</span>
+        </section>
+
+        <section class="metric-grid" aria-label="Account summary">
+          <article class="metric-card balance-card">
+            <div class="metric-label">ACCOUNT BALANCE <span class="metric-icon">◉</span></div>
+            <div class="metric-value" id="balance-value">—</div>
+            <div class="metric-note"><span class="metric-dot muted"></span><span id="account-label">Connect an account to begin</span></div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-label">SESSION P&amp;L <span class="metric-icon">↗</span></div>
+            <div class="metric-value" id="pnl-value">—</div>
+            <div class="metric-note"><span class="metric-dot muted"></span><span>Realized trades since connect</span></div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-label">OPEN POSITIONS <span class="metric-icon">▤</span></div>
+            <div class="metric-value" id="positions-value">0 <span class="metric-unit">/ 2</span></div>
+            <div class="metric-note"><span class="metric-dot blue"></span><span>Global position limit</span></div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-label">ACTIVE BOTS <span class="metric-icon">⌘</span></div>
+            <div class="metric-value" id="active-bots-value">0</div>
+            <div class="metric-note"><span class="metric-dot muted"></span><span id="bot-summary">No bots running</span></div>
+          </article>
+        </section>
+
+        <section class="live-contracts-section panel" id="live-contracts">
+          <div class="section-heading section-heading-row">
+            <div><p class="eyebrow">POSITION MONITOR</p><h2>Open contracts <span class="heading-count" id="open-contract-count">0</span></h2></div>
+            <span class="section-caption">Live status and unrealized P&amp;L</span>
+          </div>
+          <div class="open-contract-list" id="open-contract-list">
+            <p class="open-contract-empty">No open contracts. Starting a bot opens its contract immediately.</p>
+          </div>
+        </section>
+
+        <section class="connection-section panel" id="connection">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">DERIV ACCOUNT</p>
+              <h2>Connection</h2>
+            </div>
+            <span class="panel-kicker"><span class="status-dot" id="connection-dot"></span><span id="connection-status">Not connected</span></span>
+          </div>
+          <div class="connection-content" id="connection-form-wrap">
+            <div class="connection-copy">
+              <h3>Connect directly to Deriv</h3>
+              <p>Use a Personal Access Token with <b>trade</b> scope. Your token is sent to Deriv for authentication and is never saved by this page.</p>
+              <div class="security-note"><span aria-hidden="true">⌑</span> Use this local page only. Don’t enter your token on a public or shared computer.</div>
+            </div>
+            <form class="connect-form" id="credentials-form">
+              <label for="app-id">Deriv App ID</label>
+              <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" placeholder="Your registered App ID" required>
+              <label for="api-token">Personal Access Token</label>
+              <div class="token-input">
+                <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste a trade-scoped token" required>
+                <span class="lock-icon" aria-hidden="true">⌑</span>
+              </div>
+              <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
+              <p class="form-hint">Create an App ID and token at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
+            </form>
+          </div>
+          <div class="account-pick" id="account-pick" hidden>
+            <div>
+              <h3>Choose an account</h3>
+              <p>Demo accounts are listed first. Real accounts require an extra confirmation before connecting.</p>
+            </div>
+            <label class="sr-only" for="account-select">Deriv account</label>
+            <select id="account-select"></select>
+            <button class="button button-dark" id="connect-button" type="button">Connect account <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="connected-summary" id="connected-summary" hidden>
+            <span class="connected-check" aria-hidden="true">✓</span>
+            <span><strong id="connected-account-name">Connected</strong><small id="connected-account-detail">Account ready</small></span>
+            <span class="connected-note">Bots run only while this tab and connection remain active.</span>
+          </div>
+        </section>
+
+        <section class="bots-section" id="bots">
+          <div class="section-heading section-heading-row">
+            <div>
+              <p class="eyebrow">AUTOMATION</p>
+              <h2>Your bots <span class="heading-count" id="bots-heading-count">0</span></h2>
+            </div>
+            <span class="section-caption">Independent strategies · shared risk controls</span>
+          </div>
+
+          <div class="bot-layout">
+            <div class="bot-list panel" id="bot-list">
+              <div class="empty-state" id="bot-empty">
+                <div class="empty-orbit" aria-hidden="true"><span>⌘</span></div>
+                <strong>Your workspace is ready</strong>
+                <p>Create a bot, choose a market and contract, then start it when you’re ready.</p>
+                <a class="button button-outline" href="#bot-builder">Create your first bot <span aria-hidden="true">→</span></a>
+              </div>
+            </div>
+
+            <aside class="builder-panel panel" id="bot-builder">
+              <div class="builder-heading">
+                <span class="builder-icon" aria-hidden="true">✳</span>
+                <div><p class="eyebrow">CONFIGURATION</p><h3>Build a bot</h3></div>
+              </div>
+              <form id="bot-form">
+                <label for="bot-name">Bot name</label>
+                <input id="bot-name" type="text" maxlength="32" value="Trend scout" required>
+
+                <label for="market-select">Market</label>
+                <select id="market-select" required disabled>
+                  <option value="">Connect to load markets</option>
+                </select>
+
+                <div class="form-row">
+                  <div>
+                    <label for="trade-mode-select">Trade mode</label>
+                    <select id="trade-mode-select">
+                      <option value="single">Single contract</option>
+                      <option value="hedge">Hedge · Higher + Lower</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="stake-input" id="stake-label">Stake per contract</label>
+                    <div class="input-with-suffix"><span id="currency-prefix">—</span><input id="stake-input" type="number" min="0.35" step="0.01" value="1" required></div>
+                  </div>
+                </div>
+
+                <div id="single-contract-fields">
+                  <label for="contract-type-select">Contract type</label>
+                  <select id="contract-type-select" required disabled>
+                    <option value="">Connect to load contract types</option>
+                  </select>
+                </div>
+
+                <div id="hedge-contract-fields" hidden>
+                  <label for="hedge-expiry-select">Hedge contract duration group</label>
+                  <select id="hedge-expiry-select" disabled>
+                    <option value="">Choose a market with Higher/Lower contracts</option>
+                  </select>
+                  <p class="hedge-note">Opens Higher and Lower together, splitting the total stake equally. A hedge does not guarantee a profit.</p>
+                </div>
+
+                <div class="form-row">
+                  <div>
+                    <label for="duration-input">Duration</label>
+                    <input id="duration-input" type="number" min="1" max="1000" step="1" value="5" required disabled>
+                  </div>
+                  <div>
+                    <label for="duration-unit-select">Duration unit</label>
+                    <select id="duration-unit-select" disabled>
+                      <option value="t">Ticks</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row barrier-row" id="barrier-fields" hidden>
+                  <div>
+                    <label for="barrier-input">Barrier</label>
+                    <input id="barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Required by contract">
+                  </div>
+                  <div id="barrier-two-field" hidden>
+                    <label for="barrier-two-input">Second barrier</label>
+                    <input id="barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Required by contract">
+                  </div>
+                </div>
+
+                <div class="strategy-card execution-card">
+                  <div class="strategy-icon" aria-hidden="true">↗</div>
+                  <div class="strategy-copy"><strong>Immediate · repeat until stopped</strong><span>Starting places the selected contract(s) now. Settled positions are replenished while the bot is running and limits allow.</span></div>
+                </div>
+                <label for="trade-limit-input">Max contracts purchased by this bot</label>
+                <div class="input-with-suffix"><input id="trade-limit-input" type="number" min="1" max="100" step="1" value="10" required><span>per session</span></div>
+
+                <button class="button button-primary builder-submit" id="create-bot-button" type="submit">Add bot <span aria-hidden="true">+</span></button>
+                <p class="builder-footnote">A hedge uses two position slots. Orders stop at the per-bot, global position, or session loss limit. Open contracts remain in Deriv after Stop.</p>
+              </form>
+            </aside>
+          </div>
+        </section>
+
+        <section class="risk-section panel" id="risk-controls">
+          <div class="section-heading">
+            <div><p class="eyebrow">SESSION GUARDRAILS</p><h2>Risk controls</h2></div>
+            <span class="risk-status"><span class="status-dot" id="risk-dot"></span><span id="risk-status-text">Waiting for connection</span></span>
+          </div>
+          <p class="risk-intro">These limits apply across every bot. The loss limit is based on realized profit/loss observed during this browser session; it cannot protect trades if this tab disconnects or closes.</p>
+          <div class="risk-controls-row">
+            <div class="risk-setting">
+              <div><strong>Session loss limit</strong><small>Stop all bots after realized losses reach this amount.</small></div>
+              <div class="input-with-suffix risk-input"><span id="risk-currency-prefix">—</span><input id="loss-limit-input" type="number" min="0.01" step="0.01" value="10" aria-label="Session loss limit"></div>
+            </div>
+            <div class="risk-setting">
+              <div><strong>Maximum open positions</strong><small>Limits simultaneous trades across your bots.</small></div>
+              <div class="stepper"><button id="position-minus" type="button" aria-label="Decrease position limit">−</button><output id="position-limit-value">2</output><button id="position-plus" type="button" aria-label="Increase position limit">+</button></div>
+            </div>
+          </div>
+          <div class="risk-warning"><span aria-hidden="true">!</span> Bots stop opening new trades when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
+        </section>
+
+        <section class="activity-section" id="activity">
+          <div class="section-heading section-heading-row">
+            <div><p class="eyebrow">LIVE FEED</p><h2>Recent activity</h2></div>
+            <button class="text-button" id="clear-activity-button" type="button">Clear feed</button>
+          </div>
+          <div class="activity-panel panel">
+            <div class="activity-table-head"><span>EVENT</span><span>BOT / DETAILS</span><span>TIME</span></div>
+            <ol class="activity-list" id="activity-list">
+              <li class="activity-empty">Activity will appear here when you connect and run a bot.</li>
+            </ol>
+          </div>
+        </section>
+        <footer class="page-footer">
+          <span>Orbit is an independent third-party interface and is not affiliated with Deriv.</span>
+          <a href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">API documentation ↗</a>
+        </footer>
+      </div>
+    </main>
+  </div>
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+</body>
+</html>

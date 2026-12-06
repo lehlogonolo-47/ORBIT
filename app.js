@@ -1,0 +1,1485 @@
+(() => {
+  'use strict';
+
+  const API_BASE = 'https://api.derivws.com';
+  const MAX_ACTIVITY = 50;
+  const SUPPORTED_CONTRACT_TYPES = new Set([
+    'CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER',
+    'DIGITMATCH', 'DIGITDIFF', 'DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD',
+    'ONETOUCH', 'NOTOUCH', 'EXPIRYRANGE', 'EXPIRYRANGEE', 'EXPIRYMISS', 'EXPIRYMISSE',
+    'RANGE', 'UPORDOWN', 'ASIANU', 'ASIAND', 'RESETCALL', 'RESETPUT',
+    'TICKHIGH', 'TICKLOW'
+  ]);
+  const CONTRACT_GROUP_NAMES = {
+    callput: 'Rise / Fall',
+    callputequal: 'Rise / Fall · Equal',
+    higherlower: 'Higher / Lower',
+    digits: 'Digits',
+    touch: 'Touch / No Touch',
+    endsinout: 'Ends In / Out',
+    staysinout: 'Stays In / Out',
+    asian: 'Asian',
+    reset: 'Reset',
+    updown: 'Up / Down',
+    range: 'Range',
+    run: 'Run'
+  };
+  const CONTRACT_NAMES = {
+    CALL: 'Rise',
+    PUT: 'Fall',
+    CALLE: 'Rise · Equal',
+    PUTE: 'Fall · Equal',
+    DIGITMATCH: 'Digit Match',
+    DIGITDIFF: 'Digit Differs',
+    DIGITOVER: 'Digit Over',
+    DIGITUNDER: 'Digit Under',
+    DIGITEVEN: 'Even',
+    DIGITODD: 'Odd',
+    ONETOUCH: 'One Touch',
+    NOTOUCH: 'No Touch',
+    EXPIRYRANGE: 'Expiry Range',
+    EXPIRYRANGEE: 'Expiry Range · Equal',
+    EXPIRYMISS: 'Expiry Outside Range',
+    EXPIRYMISSE: 'Expiry Outside Range · Equal',
+    ASIANU: 'Asian Up',
+    ASIAND: 'Asian Down',
+    RESETCALL: 'Reset Rise',
+    RESETPUT: 'Reset Fall',
+    TURBOSLONG: 'Turbos Long',
+    TURBOSSHORT: 'Turbos Short',
+    UPORDOWN: 'Up / Down',
+    TICKHIGH: 'Tick High',
+    TICKLOW: 'Tick Low',
+    RUNHIGH: 'Run High',
+    RUNLOW: 'Run Low'
+  };
+  const DURATION_FACTORS = { t: 1, s: 1, m: 60, h: 3600, d: 86400 };
+  const state = {
+    appId: '',
+    token: '',
+    accounts: [],
+    account: null,
+    socket: null,
+    requestSequence: 0,
+    pending: new Map(),
+    bots: [],
+    symbols: [],
+    marketContracts: [],
+    hedgeOptions: [],
+    marketRequestSequence: 0,
+    contracts: new Map(),
+    openPositions: 0,
+    pendingPurchases: 0,
+    maxPositions: 2,
+    currency: '',
+    balance: null,
+    sessionPnl: 0,
+    lossLimit: 10,
+    connected: false,
+    connecting: false,
+    sessionReady: false,
+    sessionIssue: '',
+    liveConfirmed: false,
+    riskLocked: false,
+    disconnectRequested: false
+  };
+
+  const $ = (selector) => document.querySelector(selector);
+  const els = {
+    form: $('#credentials-form'),
+    appId: $('#app-id'),
+    token: $('#api-token'),
+    loadAccounts: $('#load-accounts-button'),
+    accountPick: $('#account-pick'),
+    accountSelect: $('#account-select'),
+    connect: $('#connect-button'),
+    connectionForm: $('#connection-form-wrap'),
+    connectedSummary: $('#connected-summary'),
+    disconnect: $('#disconnect-button'),
+    environment: $('.environment-pill'),
+    environmentLabel: $('#environment-label'),
+    connectionStatus: $('#connection-status'),
+    connectionDot: $('#connection-dot'),
+    sideStatusText: $('#side-status-text'),
+    sideStatusDot: $('#side-status-dot'),
+    riskDot: $('#risk-dot'),
+    riskStatusText: $('#risk-status-text'),
+    accountLabel: $('#account-label'),
+    balance: $('#balance-value'),
+    pnl: $('#pnl-value'),
+    positions: $('#positions-value'),
+    activeBots: $('#active-bots-value'),
+    botSummary: $('#bot-summary'),
+    botCount: $('#nav-bot-count'),
+    botsHeadingCount: $('#bots-heading-count'),
+    botList: $('#bot-list'),
+    botEmpty: $('#bot-empty'),
+    botForm: $('#bot-form'),
+    botName: $('#bot-name'),
+    market: $('#market-select'),
+    tradeMode: $('#trade-mode-select'),
+    stake: $('#stake-input'),
+    stakeLabel: $('#stake-label'),
+    contractType: $('#contract-type-select'),
+    singleContractFields: $('#single-contract-fields'),
+    hedgeContractFields: $('#hedge-contract-fields'),
+    hedgeExpiry: $('#hedge-expiry-select'),
+    duration: $('#duration-input'),
+    durationUnit: $('#duration-unit-select'),
+    barrierFields: $('#barrier-fields'),
+    barrier: $('#barrier-input'),
+    barrierTwoField: $('#barrier-two-field'),
+    barrierTwo: $('#barrier-two-input'),
+    openContractList: $('#open-contract-list'),
+    openContractCount: $('#open-contract-count'),
+    tradeLimit: $('#trade-limit-input'),
+    currencyPrefix: $('#currency-prefix'),
+    lossLimit: $('#loss-limit-input'),
+    riskCurrencyPrefix: $('#risk-currency-prefix'),
+    positionLimit: $('#position-limit-value'),
+    activity: $('#activity-list'),
+    toastRegion: $('#toast-region')
+  };
+
+  const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  function showToast(message, type = '') {
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`.trim();
+    toast.textContent = message;
+    els.toastRegion.append(toast);
+    window.setTimeout(() => toast.remove(), 5500);
+  }
+
+  function logActivity(type, detail, tone = 'info') {
+    const empty = els.activity.querySelector('.activity-empty');
+    if (empty) empty.remove();
+    const item = document.createElement('li');
+    item.className = 'activity-item';
+    const event = document.createElement('span');
+    event.className = 'activity-type';
+    const marker = document.createElement('i');
+    if (tone === 'error') marker.className = 'error';
+    if (tone === 'trade') marker.className = 'trade';
+    event.append(marker, document.createTextNode(type));
+    const details = document.createElement('span');
+    details.className = 'activity-detail';
+    details.textContent = detail;
+    const time = document.createElement('time');
+    time.className = 'activity-time';
+    time.dateTime = new Date().toISOString();
+    time.textContent = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(new Date());
+    item.append(event, details, time);
+    els.activity.prepend(item);
+    while (els.activity.children.length > MAX_ACTIVITY) els.activity.lastElementChild.remove();
+  }
+
+  function setConnectionState(kind, label) {
+    els.connectionStatus.textContent = label;
+    els.sideStatusText.textContent = label;
+    els.environmentLabel.textContent = kind === 'real' ? 'REAL ACCOUNT' :
+      kind === 'demo' ? 'DEMO ACCOUNT' :
+      kind === 'connecting' ? 'CONNECTING' :
+      kind === 'error' ? 'CONNECTION ERROR' : 'NOT CONNECTED';
+    els.environment.dataset.mode = kind === 'real' ? 'real' :
+      kind === 'demo' ? 'demo' :
+      kind === 'connecting' ? 'connected' : '';
+    els.connectionDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
+    els.sideStatusDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
+    els.disconnect.hidden = !state.connected && !state.connecting;
+    els.riskDot.className = `status-dot ${state.riskLocked ? 'error' : state.connected ? 'connected' : ''}`;
+    els.riskStatusText.textContent = state.riskLocked ? 'Loss limit reached · bots stopped' :
+      state.sessionIssue ? state.sessionIssue :
+      state.sessionReady ? 'Guardrails active' :
+      state.connected ? 'Syncing account state' : 'Waiting for connection';
+  }
+
+  function getAccountType(account) {
+    const type = String(account.account_type || account.type || '').toLowerCase();
+    if (type.includes('demo') || type.includes('virtual') || account.is_virtual === true || account.is_virtual === 1 ||
+        String(account.account_id || '').startsWith('VRTC')) return 'demo';
+    return 'real';
+  }
+
+  function getAccountId(account) {
+    return account.account_id || account.id || account.loginid || '';
+  }
+
+  function getAccountsFromResponse(payload) {
+    const data = payload && payload.data;
+    const accounts = (data && (data.accounts || data)) || (payload && payload.accounts);
+    if (Array.isArray(accounts)) return accounts;
+    if (accounts && typeof accounts === 'object') return Object.values(accounts);
+    return [];
+  }
+
+  async function apiRequest(path, token, appId, options = {}) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Deriv-App-ID': appId,
+          ...(options.headers || {})
+        }
+      });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch {
+        throw new Error('Deriv returned a response that was not valid JSON.');
+      }
+      if (!response.ok) {
+        const detail = payload.errors && payload.errors[0] && payload.errors[0].message;
+        throw new Error(detail || `Deriv request failed (${response.status}).`);
+      }
+      return payload;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
+  async function handleLoadAccounts(event) {
+    event.preventDefault();
+    const appId = els.appId.value.trim();
+    const token = els.token.value.trim();
+    if (!appId || appId.length > 128 || /[\u0000-\u001F\u007F]/.test(appId)) {
+      showToast('Enter the App ID for your registered Deriv application.', 'error');
+      els.appId.focus();
+      return;
+    }
+    if (!token) {
+      showToast('Enter a Deriv Personal Access Token with trade scope.', 'error');
+      els.token.focus();
+      return;
+    }
+
+    els.loadAccounts.disabled = true;
+    els.loadAccounts.textContent = 'Loading accounts…';
+    try {
+      const payload = await apiRequest('/trading/v1/options/accounts', token, appId);
+      const accounts = getAccountsFromResponse(payload)
+        .filter((account) => getAccountId(account))
+        .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
+      if (!accounts.length) throw new Error('No Options accounts were returned for this token. Check its trade scope and account access.');
+
+      state.appId = appId;
+      state.token = token;
+      state.accounts = accounts;
+      els.accountSelect.replaceChildren();
+      for (const account of accounts) {
+        const option = document.createElement('option');
+        const type = getAccountType(account);
+        const id = getAccountId(account);
+        const currency = account.currency ? ` · ${account.currency}` : '';
+        option.value = id;
+        option.textContent = `${type === 'demo' ? 'Demo' : 'Real'} · ${id}${currency}`;
+        option.dataset.type = type;
+        els.accountSelect.append(option);
+      }
+      els.accountPick.hidden = false;
+      showToast(`${accounts.length} account${accounts.length === 1 ? '' : 's'} loaded. Choose an account to connect.`, 'success');
+      logActivity('Accounts loaded', `${accounts.length} Deriv account${accounts.length === 1 ? '' : 's'} available.`);
+    } catch (error) {
+      const message = error.name === 'AbortError' ? 'Deriv account request timed out. Check your connection and try again.' : error.message;
+      showToast(message, 'error');
+      logActivity('Account request failed', message, 'error');
+    } finally {
+      els.loadAccounts.disabled = false;
+      els.loadAccounts.innerHTML = 'Load my accounts <span aria-hidden="true">→</span>';
+    }
+  }
+
+  function selectedAccount() {
+    return state.accounts.find((account) => getAccountId(account) === els.accountSelect.value) || null;
+  }
+
+  function socketRequest(payload, timeoutMs = 12000) {
+    if (!state.socket || state.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Deriv connection is not open.'));
+    }
+    const reqId = ++state.requestSequence;
+    const request = { ...payload, req_id: reqId };
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        state.pending.delete(reqId);
+        reject(new Error('Deriv did not respond in time.'));
+      }, timeoutMs);
+      state.pending.set(reqId, {
+        resolve: (message) => { window.clearTimeout(timeout); resolve(message); },
+        reject: (error) => { window.clearTimeout(timeout); reject(error); }
+      });
+      try {
+        state.socket.send(JSON.stringify(request));
+      } catch (error) {
+        window.clearTimeout(timeout);
+        state.pending.delete(reqId);
+        reject(error);
+      }
+    });
+  }
+
+  function clearPending(error) {
+    for (const pending of state.pending.values()) pending.reject(error);
+    state.pending.clear();
+  }
+
+  function parseSocketMessage(event) {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      logActivity('Invalid response', 'Deriv sent a response that could not be read.', 'error');
+      return;
+    }
+
+    if (message.req_id && state.pending.has(message.req_id)) {
+      const pending = state.pending.get(message.req_id);
+      state.pending.delete(message.req_id);
+      if (message.error) pending.reject(new Error(message.error.message || 'Deriv request failed.'));
+      else pending.resolve(message);
+    }
+
+    if (message.error && !message.req_id) {
+      logActivity('Deriv error', message.error.message || 'An unexpected API error occurred.', 'error');
+    }
+    if (message.msg_type === 'balance' && message.balance) updateBalance(message.balance);
+    if (message.msg_type === 'proposal_open_contract' && message.proposal_open_contract) processContract(message.proposal_open_contract);
+  }
+
+  function accountCurrency(account) {
+    return account && (account.currency || account.account_currency) || '';
+  }
+
+  async function connectAccount() {
+    if (state.connecting || state.connected) return;
+    const account = selectedAccount();
+    if (!account) {
+      showToast('Choose a Deriv account first.', 'error');
+      return;
+    }
+    const type = getAccountType(account);
+    if (type === 'real' && !window.confirm('You selected a REAL Deriv account. Bots you start may place trades using real funds. Continue connecting?')) return;
+    if (!state.token || !state.appId) {
+      showToast('Reload your accounts before connecting. Your token is only held in memory.', 'error');
+      return;
+    }
+
+    state.account = account;
+    state.connecting = true;
+    state.disconnectRequested = false;
+    setConnectionState('connecting', 'Connecting…');
+    els.connect.disabled = true;
+    els.connect.textContent = 'Connecting…';
+    try {
+      const accountId = encodeURIComponent(getAccountId(account));
+      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`, state.token, state.appId, { method: 'POST' });
+      const url = result && result.data && result.data.url;
+      if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
+        throw new Error('Deriv returned an unexpected WebSocket URL. No connection was opened.');
+      }
+      await openSocket(url, type);
+    } catch (error) {
+      const message = error.name === 'AbortError' ? 'Deriv connection request timed out. Try again.' : error.message;
+      showToast(message, 'error');
+      logActivity('Connection failed', message, 'error');
+      state.connecting = false;
+      state.account = null;
+      setConnectionState('error', 'Connection failed');
+    } finally {
+      els.connect.disabled = false;
+      els.connect.innerHTML = 'Connect account <span aria-hidden="true">→</span>';
+    }
+  }
+
+  function openSocket(url, accountType) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const socket = new WebSocket(url);
+      state.socket = socket;
+      const timeout = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.close();
+        reject(new Error('Deriv WebSocket connection timed out.'));
+      }, 15000);
+
+      socket.onopen = async () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        state.connected = true;
+        state.connecting = false;
+        state.sessionReady = false;
+        state.sessionIssue = '';
+        state.liveConfirmed = false;
+        state.riskLocked = false;
+        state.openPositions = 0;
+        state.sessionPnl = 0;
+        state.currency = accountCurrency(state.account);
+        els.connectionForm.hidden = true;
+        els.accountPick.hidden = true;
+        els.connectedSummary.hidden = false;
+        const accountId = getAccountId(state.account);
+        $('#connected-account-name').textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account connected`;
+        $('#connected-account-detail').textContent = `${accountId}${state.currency ? ` · ${state.currency}` : ''}`;
+        els.accountLabel.textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account · ${accountId}`;
+        els.lossLimit.value = String(state.lossLimit);
+        updateCurrencyLabels();
+        setConnectionState(accountType, 'Connected');
+        logActivity('Connected', `${accountType === 'demo' ? 'Demo' : 'Real'} account ${accountId}.`);
+        state.token = '';
+        els.token.value = '';
+        try {
+          await initializeSession();
+          resolve();
+        } catch (error) {
+          showToast(error.message, 'error');
+          logActivity('Initialization failed', error.message, 'error');
+          resolve();
+        }
+      };
+
+      socket.onmessage = parseSocketMessage;
+      socket.onerror = () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          reject(new Error('Could not establish the Deriv WebSocket. Check your App ID, account access, and connection.'));
+        }
+      };
+      socket.onclose = () => {
+        window.clearTimeout(timeout);
+        clearPending(new Error('Deriv connection closed.'));
+        if (state.connecting && !state.connected) {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Deriv closed the connection before it was ready. The one-time password may have expired; try again.'));
+          }
+          return;
+        }
+        if (state.connected) handleDisconnect(state.disconnectRequested ? 'Disconnected by user.' : 'Connection closed. Bots were stopped.');
+      };
+    });
+  }
+
+  async function initializeSession() {
+    try {
+      const balanceResponse = await socketRequest({ balance: 1, subscribe: 1 });
+      if (balanceResponse.balance) updateBalance(balanceResponse.balance);
+    } catch (error) {
+      logActivity('Balance unavailable', error.message, 'error');
+    }
+    try {
+      const portfolioResponse = await socketRequest({ portfolio: 1 });
+      const contracts = portfolioResponse.portfolio && portfolioResponse.portfolio.contracts;
+      if (!Array.isArray(contracts)) throw new Error('Deriv returned an unexpected portfolio response.');
+      state.openPositions = 0;
+      for (const contract of contracts) {
+        if (!contract.contract_id) continue;
+        const id = String(contract.contract_id);
+        if (!state.contracts.has(id)) {
+          state.contracts.set(id, {
+            botId: null,
+            settled: false,
+            trackPnl: false,
+            contractType: contract.contract_type || 'Contract',
+            symbol: contract.underlying || contract.underlying_symbol || '',
+            symbolName: contract.underlying || contract.underlying_symbol || 'Existing position',
+            stake: Number(contract.buy_price) || 0,
+            profit: Number(contract.profit) || 0,
+            status: contract.status || 'Open',
+            existing: true
+          });
+          state.openPositions += 1;
+        }
+      }
+      for (const contract of contracts) {
+        if (contract.contract_id) await watchContract(contract.contract_id, null);
+      }
+      logActivity('Portfolio synced', `${state.openPositions} existing open position${state.openPositions === 1 ? '' : 's'} found.`);
+      renderOpenContracts();
+    } catch (error) {
+      state.sessionReady = false;
+      state.sessionIssue = 'Portfolio sync failed';
+      showToast(`Could not verify existing positions. Bot starts are disabled; reconnect before trading. ${error.message}`, 'error');
+      logActivity('Portfolio sync failed', error.message, 'error');
+      setConnectionState(getAccountType(state.account), 'Connected · sync failed');
+      return;
+    }
+    try {
+      const symbols = await fetchPublicActiveSymbols();
+      state.symbols = symbols
+        .map((item) => ({
+          symbol: item.underlying_symbol || item.symbol,
+          name: item.underlying_symbol_name || item.display_name || item.underlying_symbol || item.symbol,
+          market: item.market_display_name || item.market || 'Other markets',
+          submarket: item.submarket_display_name || item.submarket || '',
+          exchangeOpen: !(item.exchange_is_open === false || item.exchange_is_open === 0 || item.exchange_is_open === '0' || item.exchange_is_open === 'false' || item.exchange_is_open === 'closed'),
+          suspended: item.is_trading_suspended === true || item.is_trading_suspended === 1 || item.is_trading_suspended === '1' || item.is_trading_suspended === 'true'
+        }))
+        .filter((item) => item.symbol && item.name && !item.suspended)
+        .map(({ symbol, name, market, submarket, exchangeOpen }) => ({ symbol, name, market, submarket, exchangeOpen }))
+        .sort((a, b) => Number(b.exchangeOpen) - Number(a.exchangeOpen) || a.name.localeCompare(b.name));
+      els.market.replaceChildren();
+      const marketGroups = new Map();
+      for (const item of state.symbols) {
+        const groupName = [friendlyLabel(item.market), friendlyLabel(item.submarket)].filter(Boolean).join(' · ');
+        if (!marketGroups.has(groupName)) {
+          const group = document.createElement('optgroup');
+          group.label = groupName || 'Other markets';
+          marketGroups.set(groupName, group);
+        }
+        const option = document.createElement('option');
+        option.value = item.symbol;
+        option.textContent = `${item.name} (${item.symbol})${item.exchangeOpen ? '' : ' · Market closed'}`;
+        option.disabled = !item.exchangeOpen;
+        marketGroups.get(groupName).append(option);
+      }
+      for (const group of marketGroups.values()) els.market.append(group);
+      els.market.disabled = state.symbols.length === 0;
+      if (!state.symbols.length) throw new Error('Deriv did not return any active markets. Check your account and try reconnecting.');
+      logActivity('Markets ready', `${state.symbols.length} active markets loaded.`);
+    } catch (error) {
+      state.sessionIssue = 'Markets unavailable';
+      logActivity('Markets unavailable', error.message, 'error');
+      showToast(error.message, 'error');
+      setConnectionState(getAccountType(state.account), 'Connected · markets unavailable');
+      return;
+    }
+    if (!await loadMarketContracts(true)) return;
+    if (!state.connected) return;
+    state.sessionIssue = '';
+    state.sessionReady = true;
+    setConnectionState(getAccountType(state.account), 'Connected');
+    renderBots();
+    updateSummary();
+  }
+
+  function friendlyLabel(value) {
+    return String(value || '').replace(/_/g, ' ').replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  }
+
+  function fetchPublicActiveSymbols() {
+    return requestPublicData({ active_symbols: 'brief' }, 'active_symbols');
+  }
+
+  function requestPublicData(payload, resultField) {
+    return new Promise((resolve, reject) => {
+      const reqId = ++state.requestSequence;
+      const socket = new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
+      let settled = false;
+      const timeout = window.setTimeout(() => finish(reject, new Error('Deriv public market request timed out.')), 12000);
+
+      function finish(callback, value) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        socket.close();
+        callback(value);
+      }
+
+      socket.onopen = () => {
+        try {
+          socket.send(JSON.stringify({ ...payload, req_id: reqId }));
+        } catch (error) {
+          finish(reject, new Error(`Could not request Deriv public data: ${error.message}`));
+        }
+      };
+      socket.onmessage = (event) => {
+        let response;
+        try {
+          response = JSON.parse(event.data);
+        } catch {
+          finish(reject, new Error('Deriv returned an unreadable market-data response.'));
+          return;
+        }
+        if (response.req_id !== reqId) return;
+        if (response.error) {
+          finish(reject, new Error(response.error.message || 'Deriv public data request failed.'));
+          return;
+        }
+        if (response[resultField] === undefined) {
+          finish(reject, new Error(`Deriv returned an unexpected ${resultField} response.`));
+          return;
+        }
+        finish(resolve, response[resultField]);
+      };
+      socket.onerror = () => finish(reject, new Error("Could not connect to Deriv's public data feed."));
+      socket.onclose = () => {
+        if (!settled) finish(reject, new Error('Deriv closed the public market-data connection.'));
+      };
+    });
+  }
+
+  async function loadMarketContracts(notify = true) {
+    const requestId = ++state.marketRequestSequence;
+    const symbol = els.market.value;
+    state.sessionReady = false;
+    state.marketContracts = [];
+    state.hedgeOptions = [];
+    els.barrier.value = '';
+    els.barrierTwo.value = '';
+    els.contractType.replaceChildren(new Option('Loading contract types…', ''));
+    els.contractType.disabled = true;
+    els.hedgeExpiry.replaceChildren(new Option('Loading hedge durations…', ''));
+    els.hedgeExpiry.disabled = true;
+    els.duration.disabled = true;
+    els.durationUnit.disabled = true;
+    els.barrierFields.hidden = true;
+    renderBots();
+    if (!symbol) return false;
+    try {
+      const response = await requestPublicData({ contracts_for: symbol }, 'contracts_for');
+      if (requestId !== state.marketRequestSequence) return false;
+      const available = response && response.available;
+      if (!Array.isArray(available)) throw new Error('Deriv did not return contract availability for this market.');
+      state.marketContracts = available
+        .map((item, index) => ({
+          ...item,
+          supported: item.expiry_type !== 'no_expiry' && SUPPORTED_CONTRACT_TYPES.has(item.contract_type),
+          optionKey: `${item.contract_type}:${item.expiry_type}:${index}`
+        }));
+      if (!state.marketContracts.some((item) => item.supported)) throw new Error('No supported expiring contract types are available for this market.');
+      renderContractChoices();
+      state.sessionIssue = '';
+      state.sessionReady = true;
+      setConnectionState(getAccountType(state.account), 'Connected');
+      renderBots();
+      if (notify) logActivity('Contract types ready', `${state.marketContracts.length} contract choices loaded for ${symbol}.`);
+      return true;
+    } catch (error) {
+      if (requestId !== state.marketRequestSequence) return false;
+      state.sessionIssue = 'Contract types unavailable';
+      state.sessionReady = false;
+      setConnectionState(getAccountType(state.account), 'Connected · contract types unavailable');
+      renderContractChoices();
+      renderBots();
+      if (notify) {
+        logActivity('Contract types unavailable', `${symbol}: ${error.message}`, 'error');
+        showToast(error.message, 'error');
+      }
+      return false;
+    }
+  }
+
+  function renderContractChoices() {
+    const groups = new Map();
+    for (const optionData of state.marketContracts) {
+      const category = optionData.contract_category || 'other';
+      if (!groups.has(category)) groups.set(category, document.createElement('optgroup'));
+      const option = document.createElement('option');
+      option.value = optionData.optionKey;
+      const contractName = CONTRACT_NAMES[optionData.contract_type] || friendlyLabel(optionData.contract_type);
+      const unsupportedReason = optionData.expiry_type === 'no_expiry' ? 'non-expiring type not supported' : 'advanced type not supported';
+      option.textContent = `${contractName} · ${expiryLabel(optionData.expiry_type)}${optionData.supported ? '' : ` · ${unsupportedReason}`}`;
+      option.disabled = !optionData.supported;
+      groups.get(category).append(option);
+    }
+    els.contractType.replaceChildren();
+    for (const [category, group] of groups) {
+      group.label = CONTRACT_GROUP_NAMES[category] || friendlyLabel(category);
+      els.contractType.append(group);
+    }
+    const supportedOptions = state.marketContracts.filter((item) => item.supported);
+    els.contractType.disabled = supportedOptions.length === 0 || els.tradeMode.value === 'hedge';
+    if (supportedOptions.length) els.contractType.value = supportedOptions[0].optionKey;
+    const pairByExpiry = new Map();
+    for (const higher of supportedOptions.filter((item) => item.contract_type === 'HIGHER')) {
+      const lower = supportedOptions.find((item) => item.contract_type === 'LOWER' && item.expiry_type === higher.expiry_type);
+      if (lower && !pairByExpiry.has(higher.expiry_type)) pairByExpiry.set(higher.expiry_type, { higher, lower });
+    }
+    state.hedgeOptions = [...pairByExpiry.values()];
+    els.hedgeExpiry.replaceChildren();
+    for (const pair of state.hedgeOptions) {
+      const option = document.createElement('option');
+      option.value = pair.higher.expiry_type;
+      option.textContent = expiryLabel(pair.higher.expiry_type);
+      els.hedgeExpiry.append(option);
+    }
+    els.hedgeExpiry.disabled = state.hedgeOptions.length === 0;
+    if (!state.hedgeOptions.length) {
+      els.hedgeExpiry.replaceChildren(new Option('Higher/Lower hedge unavailable for this market', ''));
+    }
+    updateTradeTypeFields(true);
+  }
+
+  function expiryLabel(expiryType) {
+    return ({ tick: 'Ticks', intraday: 'Intraday', daily: 'Daily' })[expiryType] || friendlyLabel(expiryType);
+  }
+
+  function selectedContractMetadata() {
+    if (els.tradeMode.value === 'hedge') {
+      const pair = state.hedgeOptions.find((item) => item.higher.expiry_type === els.hedgeExpiry.value);
+      return pair ? pair.higher : null;
+    }
+    return state.marketContracts.find((item) => item.optionKey === els.contractType.value && item.supported) || null;
+  }
+
+  function selectedHedgePair() {
+    return state.hedgeOptions.find((item) => item.higher.expiry_type === els.hedgeExpiry.value) || null;
+  }
+
+  function durationRange(metadata) {
+    const parse = (value) => {
+      const match = String(value || '').match(/^(\d+)([tsmhd])$/);
+      return match ? { value: Number(match[1]), unit: match[2], base: Number(match[1]) * DURATION_FACTORS[match[2]] } : null;
+    };
+    const minimum = parse(metadata && metadata.min_contract_duration);
+    const maximum = parse(metadata && metadata.max_contract_duration);
+    return minimum && maximum ? { minimum, maximum } : null;
+  }
+
+  function durationUnits(metadata) {
+    if (!metadata) return [];
+    if (metadata.expiry_type === 'tick') return ['t'];
+    if (metadata.expiry_type === 'daily') return ['d'];
+    if (metadata.expiry_type === 'intraday') return ['s', 'm', 'h', 'd'];
+    return [];
+  }
+
+  function updateDurationConstraints(metadata) {
+    const units = durationUnits(metadata);
+    const previousUnit = els.durationUnit.value;
+    els.durationUnit.replaceChildren();
+    for (const unit of units) {
+      const option = document.createElement('option');
+      option.value = unit;
+      option.textContent = ({ t: 'Ticks', s: 'Seconds', m: 'Minutes', h: 'Hours', d: 'Days' })[unit];
+      els.durationUnit.append(option);
+    }
+    if (!units.length) {
+      els.durationUnit.disabled = true;
+      els.duration.disabled = true;
+      return false;
+    }
+    els.durationUnit.value = units.includes(previousUnit) ? previousUnit : units[0];
+    els.durationUnit.disabled = false;
+    els.duration.disabled = false;
+    const range = durationRange(metadata);
+    const factor = DURATION_FACTORS[els.durationUnit.value];
+    if (range) {
+      els.duration.min = String(Math.ceil(range.minimum.base / factor));
+      els.duration.max = String(Math.floor(range.maximum.base / factor));
+      const current = Number(els.duration.value);
+      if (!Number.isFinite(current) || current < Number(els.duration.min) || current > Number(els.duration.max)) {
+        els.duration.value = els.duration.min;
+      }
+    }
+    return true;
+  }
+
+  function contractBarrierCount(metadata) {
+    const category = metadata && metadata.contract_category;
+    if (!metadata || ['callput', 'updown', 'asian', 'reset', 'run', 'turbos'].includes(category)) return 0;
+    if (metadata.contract_type === 'DIGITEVEN' || metadata.contract_type === 'DIGITODD') return 0;
+    return Math.max(0, Number(metadata.barriers) || 0);
+  }
+
+  function updateTradeTypeFields(resetBarriers = false) {
+    const hedgeMode = els.tradeMode.value === 'hedge';
+    els.contractType.disabled = !state.marketContracts.some((item) => item.supported) || hedgeMode;
+    els.hedgeExpiry.disabled = !state.hedgeOptions.length;
+    els.singleContractFields.hidden = hedgeMode;
+    els.hedgeContractFields.hidden = !hedgeMode;
+    els.stakeLabel.textContent = hedgeMode ? 'Total stake per pair' : 'Stake per contract';
+    if (resetBarriers) {
+      els.barrier.value = '';
+      els.barrierTwo.value = '';
+    }
+    const metadata = selectedContractMetadata();
+    if (!metadata) {
+      els.duration.disabled = true;
+      els.durationUnit.disabled = true;
+      els.barrierFields.hidden = true;
+      els.barrier.required = false;
+      els.barrierTwo.required = false;
+      return;
+    }
+    if (resetBarriers && !els.stake.dataset.userEdited) {
+      const suggestedStake = Number(metadata.default_stake);
+      if (Number.isFinite(suggestedStake) && suggestedStake > 0) {
+        els.stake.value = String(hedgeMode ? suggestedStake * 2 : suggestedStake);
+      }
+    }
+    updateDurationConstraints(metadata);
+    const barrierCount = contractBarrierCount(metadata);
+    els.barrierFields.hidden = barrierCount === 0;
+    els.barrierTwoField.hidden = barrierCount < 2;
+    if (barrierCount > 0) {
+      const digitContract = metadata.contract_category === 'digits';
+      els.barrier.placeholder = digitContract ? '0–9' : 'e.g. +0.5';
+      if (!els.barrier.value) els.barrier.value = metadata.barrier || metadata.high_barrier || (digitContract ? '5' : '');
+      els.barrier.required = true;
+    } else {
+      els.barrier.value = '';
+      els.barrier.required = false;
+    }
+    if (barrierCount > 1) {
+      els.barrierTwo.placeholder = 'Second barrier';
+      if (!els.barrierTwo.value) els.barrierTwo.value = metadata.low_barrier || '';
+      els.barrierTwo.required = true;
+    } else {
+      els.barrierTwo.value = '';
+      els.barrierTwo.required = false;
+    }
+  }
+
+  function updateBalance(balance) {
+    const amount = Number(balance.balance);
+    if (Number.isFinite(amount)) {
+      state.balance = amount;
+      const currency = balance.currency || state.currency;
+      if (currency) state.currency = currency;
+      els.balance.textContent = formatMoney(amount, currency);
+      updateCurrencyLabels();
+    }
+  }
+
+  function updateCurrencyLabels() {
+    els.currencyPrefix.textContent = state.currency || '—';
+    els.riskCurrencyPrefix.textContent = state.currency || '—';
+    els.pnl.textContent = formatMoney(state.sessionPnl, state.currency);
+    els.pnl.classList.toggle('negative', state.sessionPnl < 0);
+  }
+
+  function formatMoney(amount, currency) {
+    if (!Number.isFinite(amount)) return '—';
+    if (!currency) return amount.toFixed(2);
+    try {
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount);
+    } catch {
+      return `${amount.toFixed(2)} ${currency}`;
+    }
+  }
+
+  function updateSummary() {
+    const running = state.bots.filter((bot) => bot.status === 'running').length;
+    els.activeBots.textContent = String(running);
+    els.botSummary.textContent = running ? `${running} bot${running === 1 ? '' : 's'} running` : 'No bots running';
+    els.positions.innerHTML = `${state.openPositions} <span class="metric-unit">/ ${state.maxPositions}</span>`;
+    els.positionLimit.textContent = String(state.maxPositions);
+    els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
+    els.pnl.classList.toggle('negative', state.sessionPnl < 0);
+    els.botCount.textContent = String(state.bots.length);
+    els.botsHeadingCount.textContent = String(state.bots.length);
+  }
+
+  function renderOpenContracts() {
+    const records = [...state.contracts.entries()]
+      .filter(([, record]) => !record.settled)
+      .map(([id, record]) => ({ id, record }));
+    els.openContractCount.textContent = `${records.length}/${state.maxPositions}`;
+    els.openContractList.replaceChildren();
+    if (!records.length) {
+      const empty = document.createElement('p');
+      empty.className = 'open-contract-empty';
+      empty.textContent = state.connected
+        ? 'No open contracts. Starting a bot opens its contract immediately.'
+        : 'Connect an account to monitor open contracts.';
+      els.openContractList.append(empty);
+      return;
+    }
+    for (const { id, record } of records) {
+      const card = document.createElement('article');
+      card.className = 'open-contract-card';
+      const top = document.createElement('div');
+      top.className = 'open-contract-card-top';
+      const title = document.createElement('div');
+      title.className = 'open-contract-title';
+      const heading = document.createElement('strong');
+      heading.textContent = `${record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      const subtitle = document.createElement('small');
+      const bot = state.bots.find((item) => item.id === record.botId);
+      subtitle.textContent = bot ? `${bot.name} · #${id}` : `Existing position · #${id}`;
+      title.append(heading, subtitle);
+      const status = document.createElement('span');
+      status.className = `open-contract-status${record.existing ? ' existing' : ''}`;
+      status.textContent = record.status || 'Open';
+      top.append(title, status);
+      const metrics = document.createElement('div');
+      metrics.className = 'open-contract-metrics';
+      const values = [
+        ['Stake', formatMoney(record.stake, state.currency)],
+        ['Unrealized P&L', formatMoney(record.profit || 0, state.currency)],
+        ['Expires', record.expiry ? new Date(Number(record.expiry) * 1000).toLocaleTimeString() : '—']
+      ];
+      for (const [label, value] of values) {
+        const metric = document.createElement('div');
+        metric.className = 'open-contract-metric';
+        const small = document.createElement('span');
+        small.textContent = label;
+        const strong = document.createElement('strong');
+        strong.textContent = value;
+        if (label === 'Unrealized P&L' && Number(record.profit) < 0) strong.className = 'negative';
+        metric.append(small, strong);
+        metrics.append(metric);
+      }
+      card.append(top, metrics);
+      els.openContractList.append(card);
+    }
+  }
+
+  function renderBots() {
+    for (const oldCard of els.botList.querySelectorAll('.bot-card')) oldCard.remove();
+    els.botEmpty.hidden = state.bots.length > 0;
+    for (const bot of state.bots) {
+      const card = document.createElement('article');
+      card.className = 'bot-card';
+      card.dataset.botId = bot.id;
+
+      const top = document.createElement('div');
+      top.className = 'bot-card-top';
+      const avatar = document.createElement('span');
+      avatar.className = 'bot-avatar';
+      avatar.textContent = '∿';
+      const title = document.createElement('div');
+      title.className = 'bot-title';
+      const name = document.createElement('strong');
+      name.textContent = bot.name;
+      const market = document.createElement('small');
+      market.textContent = bot.symbolName;
+      title.append(name, market);
+      const badge = document.createElement('span');
+      badge.className = `bot-state ${bot.status}`;
+      badge.textContent = bot.status === 'running' ? 'Running' : bot.status === 'paused' ? 'Paused' : 'Stopped';
+      top.append(avatar, title, badge);
+
+      const details = document.createElement('div');
+      details.className = 'bot-card-details';
+      const contractSummary = bot.tradeMode === 'hedge'
+        ? 'Higher + Lower'
+        : CONTRACT_NAMES[bot.contractType] || friendlyLabel(bot.contractType);
+      const detailValues = [
+        [bot.tradeMode === 'hedge' ? 'TOTAL STAKE' : 'STAKE', formatMoney(bot.stake, state.currency)],
+        ['CONTRACT', contractSummary],
+        ['DURATION', `${bot.duration} ${bot.durationUnit.toUpperCase()}`]
+      ];
+      for (const [label, value] of detailValues) {
+        const detail = document.createElement('div');
+        detail.className = 'bot-detail';
+        const small = document.createElement('span');
+        small.textContent = label;
+        const strong = document.createElement('strong');
+        strong.textContent = value;
+        detail.append(small, strong);
+        details.append(detail);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'bot-card-actions';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = `bot-action ${bot.status === 'running' ? 'stop' : 'start'}`;
+      toggle.textContent = bot.status === 'running' ? 'Stop bot' : 'Start bot';
+      toggle.disabled = bot.status !== 'running' && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
+      toggle.addEventListener('click', () => bot.status === 'running' ? stopBot(bot, 'Paused by user.') : startBot(bot));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'bot-action';
+      remove.textContent = 'Remove';
+      remove.disabled = bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0;
+      remove.addEventListener('click', () => removeBot(bot.id));
+      const count = document.createElement('span');
+      count.className = 'trade-count';
+      count.textContent = `${bot.trades}/${bot.maxTrades} contracts`;
+      actions.append(toggle, remove, count);
+      card.append(top, details, actions);
+      els.botList.append(card);
+    }
+    updateSummary();
+  }
+
+  function addBot(event) {
+    event.preventDefault();
+    const name = els.botName.value.trim();
+    const symbol = els.market.value;
+    const stake = Number(els.stake.value);
+    const duration = Number(els.duration.value);
+    const durationUnit = els.durationUnit.value;
+    const tradeMode = els.tradeMode.value;
+    const maxTrades = Number(els.tradeLimit.value);
+    const lossLimit = Number(els.lossLimit.value);
+    const metadata = selectedContractMetadata();
+    const barrierCount = contractBarrierCount(metadata);
+    const barrier = els.barrier.value.trim();
+    const barrierTwo = els.barrierTwo.value.trim();
+
+    if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
+    if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
+    if (!name || !symbol || !state.symbols.some((item) => item.symbol === symbol)) return showToast('Enter a name and choose an active market.', 'error');
+    if (!metadata || !durationUnits(metadata).includes(durationUnit)) return showToast('Choose a contract type and valid duration unit for this market.', 'error');
+    if (!Number.isFinite(stake) || stake <= 0 || !Number.isInteger(duration) || duration < 1) return showToast('Stake and duration must be valid positive values.', 'error');
+    const range = durationRange(metadata);
+    const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+    if (range && (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
+      return showToast(`This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.`, 'error');
+    }
+    if (tradeMode === 'hedge') {
+      const pair = selectedHedgePair();
+      const lowerRange = durationRange(pair && pair.lower);
+      if (lowerRange && (durationInBaseUnits < lowerRange.minimum.base || durationInBaseUnits > lowerRange.maximum.base)) {
+        return showToast('The selected duration is not available for both legs of this hedge.', 'error');
+      }
+      let fractionDigits = 2;
+      try {
+        fractionDigits = new Intl.NumberFormat(undefined, { style: 'currency', currency: state.currency }).resolvedOptions().maximumFractionDigits;
+      } catch {
+        fractionDigits = 2;
+      }
+      const minorUnits = Math.round(stake * (10 ** fractionDigits));
+      if (Math.abs(stake * (10 ** fractionDigits) - minorUnits) > 0.000001 || minorUnits % 2 !== 0) {
+        return showToast(`The total stake must split evenly into two ${fractionDigits}-decimal amounts in ${state.currency}.`, 'error');
+      }
+    }
+    if (!Number.isInteger(maxTrades) || maxTrades < (tradeMode === 'hedge' ? 2 : 1) || maxTrades > 100) {
+      return showToast(`Max purchased contracts must be from ${tradeMode === 'hedge' ? '2' : '1'} to 100.`, 'error');
+    }
+    if (!Number.isFinite(lossLimit) || lossLimit <= 0) return showToast('Set a session loss limit greater than zero before adding a bot.', 'error');
+    if (tradeMode === 'hedge' && !selectedHedgePair()) return showToast('Higher/Lower hedge contracts are not available for this market and duration group.', 'error');
+    if (barrierCount > 0 && (!barrier || !Number.isFinite(Number(barrier)))) return showToast('Enter a numeric barrier required by this contract.', 'error');
+    if (metadata.contract_category === 'digits' && barrierCount > 0 && (!Number.isInteger(Number(barrier)) || Number(barrier) < 0 || Number(barrier) > 9)) {
+      return showToast('Digit contract barriers must be a whole number from 0 to 9.', 'error');
+    }
+    if (barrierCount > 1 && (!barrierTwo || !Number.isFinite(Number(barrierTwo)))) return showToast('Enter a numeric second barrier required by this contract.', 'error');
+    if (tradeMode === 'hedge' && stake / 2 <= 0) return showToast('The total stake must be large enough to split between both contracts.', 'error');
+
+    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
+    if (!symbolInfo.exchangeOpen) return showToast('This market is currently closed. Choose an open market before creating a bot.', 'error');
+    state.lossLimit = lossLimit;
+    const bot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      symbol,
+      symbolName: symbolInfo.name,
+      tradeMode,
+      contractType: tradeMode === 'hedge' ? 'HIGHER+LOWER' : metadata.contract_type,
+      expiryType: metadata.expiry_type,
+      stake,
+      duration,
+      durationUnit,
+      barrier: barrierCount > 0 ? barrier : '',
+      barrierTwo: barrierCount > 1 ? barrierTwo : '',
+      maxTrades,
+      trades: 0,
+      openPositions: 0,
+      status: 'stopped',
+      pendingOrders: 0,
+      pendingLegs: {},
+      legsOpen: { HIGHER: 0, LOWER: 0 },
+      pairOpening: false
+    };
+    state.bots.push(bot);
+    els.botName.value = 'Trend scout';
+    renderBots();
+    logActivity('Bot created', `${bot.name} · ${bot.symbolName} · ${tradeMode === 'hedge' ? 'Higher + Lower' : contractSummary(metadata)} · ${formatMoney(stake, state.currency)} ${tradeMode === 'hedge' ? 'total stake' : 'stake'}.`);
+    showToast(`${bot.name} added. Review its settings before starting.`, 'success');
+  }
+
+  function contractSummary(metadata) {
+    return CONTRACT_NAMES[metadata.contract_type] || friendlyLabel(metadata.contract_type);
+  }
+
+  async function startBot(bot) {
+    if (!state.connected) return showToast('Connect a Deriv account before starting a bot.', 'error');
+    if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity before starting a bot.', 'error');
+    if (state.riskLocked) return showToast('The session risk guard has stopped bot trading.', 'error');
+    const market = state.symbols.find((item) => item.symbol === bot.symbol);
+    if (market && !market.exchangeOpen) return showToast('This market is currently closed. Choose an open market and create a new bot.', 'error');
+    const limit = Number(els.lossLimit.value);
+    if (!Number.isFinite(limit) || limit <= 0) return showToast('Set a session loss limit greater than zero before starting a bot.', 'error');
+    const initialOrders = bot.tradeMode === 'hedge' ? 2 : 1;
+    if (bot.trades >= bot.maxTrades) return showToast('This bot reached its contract purchase limit. Remove and rebuild it to reset the limit.', 'error');
+    if (bot.trades + initialOrders > bot.maxTrades) return showToast('The purchase limit must allow both legs of the initial hedge.', 'error');
+    if (state.openPositions + state.pendingPurchases + initialOrders > state.maxPositions) {
+      return showToast(`This bot needs ${initialOrders} free position slot${initialOrders === 1 ? '' : 's'} before it can start.`, 'error');
+    }
+
+    if (getAccountType(state.account) === 'real') {
+      const orders = bot.tradeMode === 'hedge'
+        ? `Immediately buy HIGHER and LOWER contracts for ${bot.symbolName}, splitting the ${formatMoney(bot.stake, state.currency)} total stake equally.`
+        : `Immediately buy a ${bot.contractType} contract for ${bot.symbolName} with a ${formatMoney(bot.stake, state.currency)} stake.`;
+      const accepted = window.confirm(`Start "${bot.name}" on a REAL account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} total purchases). The session loss limit is ${formatMoney(limit, state.currency)}. Contracts can lose the full stake.`);
+      if (!accepted) return;
+      state.liveConfirmed = true;
+    } else if (!state.liveConfirmed && getAccountType(state.account) === 'demo') {
+      const orders = bot.tradeMode === 'hedge'
+        ? `Immediately buy HIGHER and LOWER contracts, splitting the ${formatMoney(bot.stake, state.currency)} total stake equally.`
+        : `Immediately buy ${bot.contractType} contracts at ${formatMoney(bot.stake, state.currency)} per contract.`;
+      const accepted = window.confirm(`Start "${bot.name}" on a DEMO account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} total purchases).`);
+      if (!accepted) return;
+      state.liveConfirmed = true;
+    }
+
+    state.lossLimit = limit;
+    bot.status = 'running';
+    renderBots();
+    logActivity('Bot started', `${bot.name} · placing ${bot.tradeMode === 'hedge' ? 'Higher + Lower hedge' : bot.contractType} immediately.`);
+    showToast(`${bot.name} started. Placing the initial contract${bot.tradeMode === 'hedge' ? ' pair' : ''} now.`, 'success');
+    try {
+      if (bot.tradeMode === 'hedge') await openHedgePair(bot);
+      else await executeTrade(bot, bot.contractType, bot.stake, null);
+    } catch (error) {
+      stopBot(bot, 'Initial contract purchase failed.');
+      showToast(error.message, 'error');
+      logActivity('Trade request failed', `${bot.name}: ${error.message}`, 'error');
+    }
+  }
+
+  async function openHedgePair(bot) {
+    if (state.openPositions + state.pendingPurchases + 2 > state.maxPositions) {
+      throw new Error('Two free position slots are required to start a hedge.');
+    }
+    if (bot.trades + 2 > bot.maxTrades) throw new Error('The bot purchase limit does not allow both legs of the hedge.');
+    state.pendingPurchases += 2;
+    bot.pairOpening = true;
+    try {
+      const stakePerLeg = bot.stake / 2;
+      const higherPurchased = await executeTrade(bot, 'HIGHER', stakePerLeg, 'HIGHER', true);
+      if (!higherPurchased) throw new Error('The Higher leg was not purchased.');
+      if (bot.status !== 'running') throw new Error('The bot stopped before the second hedge leg was placed.');
+      const lowerPurchased = await executeTrade(bot, 'LOWER', stakePerLeg, 'LOWER', true);
+      if (!lowerPurchased) throw new Error('The Lower leg was not purchased.');
+      logActivity('Hedge opened', `${bot.name} · Higher + Lower · ${formatMoney(stakePerLeg, state.currency)} per leg.`, 'trade');
+    } catch (error) {
+      stopBot(bot, 'Hedge pair could not be completed; any purchased leg remains open.');
+      throw new Error(`Hedge pair incomplete. Check open positions in Deriv; any confirmed leg remains open. ${error.message}`);
+    } finally {
+      bot.pairOpening = false;
+      state.pendingPurchases = Math.max(0, state.pendingPurchases - 2);
+      renderBots();
+    }
+    await maintainHedgeLeg(bot, 'HIGHER');
+    await maintainHedgeLeg(bot, 'LOWER');
+  }
+
+  function stopBot(bot, reason) {
+    if (bot.status !== 'running') return;
+    bot.status = 'stopped';
+    renderBots();
+    logActivity('Bot stopped', `${bot.name} · ${reason}`);
+  }
+
+  function stopAllBots(reason) {
+    let stopped = 0;
+    for (const bot of state.bots) {
+      if (bot.status === 'running') {
+        bot.status = 'stopped';
+        stopped += 1;
+      }
+    }
+    if (stopped) {
+      logActivity('All bots stopped', reason, 'error');
+      renderBots();
+    }
+  }
+
+  function removeBot(id) {
+    const bot = state.bots.find((item) => item.id === id);
+    if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0) return;
+    state.bots = state.bots.filter((item) => item.id !== id);
+    renderBots();
+    logActivity('Bot removed', bot.name);
+  }
+
+  async function executeTrade(bot, contractType, stake, leg = null, reservedSlot = false) {
+    if (!state.connected || !state.socket || state.riskLocked || bot.status !== 'running') return;
+    if (bot.trades >= bot.maxTrades) {
+      stopBot(bot, 'Per-bot contract purchase limit reached.');
+      throw new Error('The per-bot contract purchase limit has been reached.');
+    }
+    if (!reservedSlot && state.openPositions + state.pendingPurchases >= state.maxPositions) {
+      throw new Error('The global open-position limit has no free slot for this contract.');
+    }
+    bot.pendingOrders += 1;
+    if (!reservedSlot) state.pendingPurchases += 1;
+    renderBots();
+    try {
+      const proposalRequest = {
+        proposal: 1,
+        amount: stake,
+        basis: 'stake',
+        contract_type: contractType,
+        currency: state.currency,
+        duration: bot.duration,
+        duration_unit: bot.durationUnit,
+        underlying_symbol: bot.symbol
+      };
+      if (bot.barrier) proposalRequest.barrier = bot.barrier;
+      if (bot.barrierTwo) proposalRequest.barrier2 = bot.barrierTwo;
+      if (contractType === 'TICKHIGH' || contractType === 'TICKLOW') proposalRequest.selected_tick = bot.duration;
+      const proposalResponse = await socketRequest({
+        ...proposalRequest
+      });
+      const proposal = proposalResponse.proposal;
+      if (!proposal || !proposal.id || !Number.isFinite(Number(proposal.ask_price))) {
+        throw new Error('Deriv did not return a valid price proposal; no trade was placed.');
+      }
+      if (!state.connected || state.riskLocked || bot.status !== 'running') return;
+      if (!reservedSlot && state.openPositions + state.pendingPurchases > state.maxPositions) {
+        throw new Error('The global open-position limit was reached before purchase; no trade was placed.');
+      }
+      let buyResponse;
+      try {
+        buyResponse = await socketRequest({ buy: proposal.id, price: Number(proposal.ask_price) });
+      } catch (error) {
+        state.riskLocked = true;
+        stopAllBots('A purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        if (state.connected) setConnectionState(getAccountType(state.account), 'Connected · verify positions');
+        throw new Error(`Purchase outcome is uncertain; check your Deriv positions before resuming. ${error.message}`);
+      }
+      const bought = buyResponse.buy;
+      if (!bought || !bought.contract_id) {
+        state.riskLocked = true;
+        stopAllBots('A purchase response was incomplete. Verify open positions in Deriv before resuming.');
+        if (state.connected) setConnectionState(getAccountType(state.account), 'Connected · verify positions');
+        throw new Error('Purchase response was incomplete; check your Deriv positions before resuming.');
+      }
+      bot.trades += 1;
+      bot.openPositions += 1;
+      state.openPositions += 1;
+      if (leg) bot.legsOpen[leg] += 1;
+      const symbolInfo = state.symbols.find((item) => item.symbol === bot.symbol);
+      state.contracts.set(String(bought.contract_id), {
+        botId: bot.id,
+        settled: false,
+        trackPnl: true,
+        contractType,
+        symbol: bot.symbol,
+        symbolName: symbolInfo ? symbolInfo.name : bot.symbol,
+        stake,
+        profit: 0,
+        status: 'Open',
+        leg,
+        existing: false
+      });
+      logActivity('Contract purchased', `${bot.name} · ${contractType} · ${formatMoney(stake, state.currency)} · #${bought.contract_id}`, 'trade');
+      renderOpenContracts();
+      if (bot.trades >= bot.maxTrades) {
+        bot.status = 'stopped';
+        logActivity('Bot stopped', `${bot.name} · per-bot contract purchase limit reached.`);
+      }
+      watchContract(bought.contract_id, bot.id).catch((error) => {
+        logActivity('Position update unavailable', `Contract #${bought.contract_id}: ${error.message}. Check it in Deriv.`, 'error');
+      });
+      return true;
+    } finally {
+      if (!reservedSlot) state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
+      bot.pendingOrders = Math.max(0, bot.pendingOrders - 1);
+      renderBots();
+    }
+  }
+
+  async function watchContract(contractId, botId) {
+    const id = String(contractId);
+    if (!state.contracts.has(id)) state.contracts.set(id, {
+      botId,
+      settled: false,
+      trackPnl: botId !== null,
+      contractType: 'Contract',
+      symbolName: 'Existing position',
+      stake: 0,
+      profit: 0,
+      status: 'Open',
+      existing: botId === null
+    });
+    const response = await socketRequest({ proposal_open_contract: 1, contract_id: Number(contractId), subscribe: 1 });
+    if (response.proposal_open_contract) processContract(response.proposal_open_contract);
+  }
+
+  function processContract(contract) {
+    if (!contract.contract_id) return;
+    const id = String(contract.contract_id);
+    const record = state.contracts.get(id);
+    if (!record) return;
+    const profit = Number(contract.profit);
+    if (Number.isFinite(profit)) record.profit = profit;
+    if (contract.status) record.status = contract.status;
+    if (contract.contract_type) record.contractType = contract.contract_type;
+    if (contract.underlying) {
+      record.symbol = contract.underlying;
+      const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
+      record.symbolName = symbolInfo ? symbolInfo.name : contract.underlying;
+    }
+    if (Number.isFinite(Number(contract.buy_price))) record.stake = Number(contract.buy_price);
+    if (contract.date_expiry) record.expiry = contract.date_expiry;
+    renderOpenContracts();
+    if (!(contract.is_sold === 1 || contract.is_sold === true || contract.is_sold === '1') || record.settled) return;
+    record.settled = true;
+    if (record.trackPnl && Number.isFinite(profit)) state.sessionPnl += profit;
+    state.openPositions = Math.max(0, state.openPositions - 1);
+    const bot = state.bots.find((item) => item.id === record.botId);
+    if (bot) {
+      bot.openPositions = Math.max(0, bot.openPositions - 1);
+      if (record.leg) bot.legsOpen[record.leg] = Math.max(0, bot.legsOpen[record.leg] - 1);
+    }
+    state.contracts.delete(id);
+    updateSummary();
+    renderBots();
+    renderOpenContracts();
+    logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && Number.isFinite(profit) ? formatMoney(profit, state.currency) : 'not included in this session'}`, record.trackPnl && profit < 0 ? 'error' : 'trade');
+
+    if (state.sessionPnl <= -Math.abs(state.lossLimit)) {
+      state.riskLocked = true;
+      stopAllBots(`Realized session loss reached ${formatMoney(state.sessionPnl, state.currency)}.`);
+      setConnectionState(getAccountType(state.account), 'Connected · loss limit reached');
+      showToast('Session loss limit reached. All bots have stopped opening trades.', 'error');
+    } else if (bot && bot.status === 'running') {
+      if (bot.tradeMode === 'hedge') maintainHedgeLeg(bot, record.leg);
+      else replenishSingleContract(bot);
+    }
+  }
+
+  async function replenishSingleContract(bot) {
+    if (bot.status !== 'running') return;
+    if (bot.trades >= bot.maxTrades) {
+      stopBot(bot, 'Per-bot contract purchase limit reached.');
+      return;
+    }
+    try {
+      await executeTrade(bot, bot.contractType, bot.stake, null);
+    } catch (error) {
+      stopBot(bot, 'A replacement contract could not be purchased.');
+      logActivity('Repeat stopped', `${bot.name}: ${error.message}`, 'error');
+      showToast(`${bot.name}: ${error.message}`, 'error');
+    }
+  }
+
+  async function maintainHedgeLeg(bot, leg) {
+    if (bot.status !== 'running' || bot.pairOpening || !leg || bot.legsOpen[leg] > 0 || bot.pendingLegs[leg]) return;
+    if (bot.trades >= bot.maxTrades) {
+      stopBot(bot, 'Per-bot contract purchase limit reached; remaining open legs will settle normally.');
+      return;
+    }
+    if (state.openPositions + state.pendingPurchases >= state.maxPositions) {
+      stopBot(bot, 'Global position limit prevented restoring both hedge legs.');
+      logActivity('Hedge replenishment stopped', `${bot.name} · no free position slot for ${leg}.`, 'error');
+      return;
+    }
+    bot.pendingLegs[leg] = true;
+    try {
+      await executeTrade(bot, leg, bot.stake / 2, leg);
+    } catch (error) {
+      stopBot(bot, `${leg} hedge leg could not be replenished.`);
+      logActivity('Hedge replenishment failed', `${bot.name}: ${error.message}`, 'error');
+      showToast(`${bot.name}: ${error.message}`, 'error');
+    } finally {
+      delete bot.pendingLegs[leg];
+      renderBots();
+    }
+  }
+
+  function handleDisconnect(reason) {
+    const openAtDisconnect = state.openPositions;
+    state.connected = false;
+    state.connecting = false;
+    state.sessionReady = false;
+    state.sessionIssue = '';
+    state.socket = null;
+    state.marketRequestSequence += 1;
+    state.symbols = [];
+    state.marketContracts = [];
+    state.hedgeOptions = [];
+    state.contracts.clear();
+    state.openPositions = 0;
+    state.pendingPurchases = 0;
+    for (const bot of state.bots) {
+      if (bot.status === 'running') bot.status = 'stopped';
+      bot.pendingOrders = 0;
+      bot.openPositions = 0;
+      bot.pendingLegs = {};
+      bot.legsOpen = { HIGHER: 0, LOWER: 0 };
+      bot.pairOpening = false;
+    }
+    state.account = null;
+    state.balance = null;
+    els.balance.textContent = '—';
+    els.accountLabel.textContent = 'Connect an account to begin';
+    els.connectionForm.hidden = false;
+    els.connectedSummary.hidden = true;
+    els.accountPick.hidden = state.accounts.length === 0;
+    els.market.disabled = true;
+    els.market.replaceChildren(new Option('Connect to load markets', ''));
+    els.contractType.replaceChildren(new Option('Connect to load contract types', ''));
+    els.contractType.disabled = true;
+    els.hedgeExpiry.replaceChildren(new Option('Connect to load hedge durations', ''));
+    els.hedgeExpiry.disabled = true;
+    els.duration.disabled = true;
+    els.durationUnit.disabled = true;
+    els.barrierFields.hidden = true;
+    els.barrier.required = false;
+    els.barrierTwo.required = false;
+    renderOpenContracts();
+    setConnectionState('idle', 'Not connected');
+    renderBots();
+    updateSummary();
+    if (reason) {
+      const openNote = openAtDisconnect ? ` Check ${openAtDisconnect} open position${openAtDisconnect === 1 ? '' : 's'} in Deriv; existing contracts are not closed by disconnecting.` : '';
+      logActivity('Disconnected', `${reason}${openNote}`, 'error');
+    }
+  }
+
+  function disconnect() {
+    state.disconnectRequested = true;
+    state.token = '';
+    els.token.value = '';
+    stopAllBots('Connection closed by user.');
+    if (state.socket) state.socket.close();
+    else handleDisconnect('Disconnected by user.');
+  }
+
+  function updateLossLimit() {
+    const value = Number(els.lossLimit.value);
+    if (!Number.isFinite(value) || value <= 0) {
+      els.lossLimit.value = String(state.lossLimit);
+      showToast('The session loss limit must stay greater than zero.', 'error');
+      return;
+    }
+    state.lossLimit = value;
+    if (state.connected && state.sessionPnl <= -value) {
+      state.riskLocked = true;
+      stopAllBots(`The configured loss limit is already reached at ${formatMoney(state.sessionPnl, state.currency)}.`);
+      setConnectionState(getAccountType(state.account), 'Connected · loss limit reached');
+      showToast('The updated session loss limit has already been reached. All bots were stopped.', 'error');
+    }
+  }
+
+  function setPositionLimit(next) {
+    state.maxPositions = Math.max(1, Math.min(10, next));
+    updateSummary();
+    renderOpenContracts();
+  }
+
+  els.form.addEventListener('submit', handleLoadAccounts);
+  els.connect.addEventListener('click', connectAccount);
+  els.botForm.addEventListener('submit', addBot);
+  els.market.addEventListener('change', () => loadMarketContracts(true));
+  els.tradeMode.addEventListener('change', () => updateTradeTypeFields(true));
+  els.contractType.addEventListener('change', () => updateTradeTypeFields(true));
+  els.hedgeExpiry.addEventListener('change', () => updateTradeTypeFields(true));
+  els.durationUnit.addEventListener('change', () => updateDurationConstraints(selectedContractMetadata()));
+  els.stake.addEventListener('input', () => { els.stake.dataset.userEdited = 'true'; });
+  els.disconnect.addEventListener('click', disconnect);
+  els.lossLimit.addEventListener('change', updateLossLimit);
+  $('#position-minus').addEventListener('click', () => setPositionLimit(state.maxPositions - 1));
+  $('#position-plus').addEventListener('click', () => setPositionLimit(state.maxPositions + 1));
+  $('#clear-activity-button').addEventListener('click', () => {
+    els.activity.replaceChildren();
+    const empty = document.createElement('li');
+    empty.className = 'activity-empty';
+    empty.textContent = 'Activity will appear here when you connect and run a bot.';
+    els.activity.append(empty);
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (state.connected && state.bots.some((bot) => bot.status === 'running')) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+
+  updateSummary();
+  renderOpenContracts();
+})();

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F4F4F6">
+  <meta name="description" content="Standalone simulated bot execution and monitoring drawer.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+  <title>Bot execution monitor — Orbit</title>
+  <link rel="stylesheet" href="execution-drawer.css">
+  <script src="execution-drawer.js" defer></script>
+</head>
+<body>
+  <main class="demo-shell">
+    <header class="demo-heading">
+      <a class="brand-link" href="index.html" aria-label="Return to Orbit dashboard">
+        <span class="brand-mark" aria-hidden="true">O</span>
+        <span><strong>orbit</strong><small>BOT EXECUTION</small></span>
+      </a>
+      <span class="simulation-badge"><span aria-hidden="true"></span> SIMULATION ONLY</span>
+    </header>
+
+    <section class="execution-drawer" id="execution-drawer" aria-label="Bot execution and monitoring">
+      <header class="drawer-header">
+        <div class="drawer-title">
+          <span class="drawer-title-icon" aria-hidden="true">⌘</span>
+          <span>Execution monitor</span>
+        </div>
+        <button class="collapse-toggle" id="collapse-toggle" type="button" aria-label="Collapse drawer" aria-expanded="true" aria-controls="drawer-content">
+          <span aria-hidden="true">⌄</span>
+        </button>
+        <button class="reset-button" id="reset-button" type="button">Reset</button>
+      </header>
+
+      <div class="drawer-content" id="drawer-content">
+        <nav class="drawer-tabs" role="tablist" aria-label="Execution details">
+          <button class="drawer-tab is-active" id="tab-summary" type="button" role="tab" aria-selected="true" aria-controls="panel-summary" tabindex="0">Summary</button>
+          <button class="drawer-tab" id="tab-transactions" type="button" role="tab" aria-selected="false" aria-controls="panel-transactions" tabindex="-1">Transactions</button>
+          <button class="drawer-tab" id="tab-journal" type="button" role="tab" aria-selected="false" aria-controls="panel-journal" tabindex="-1">Journal</button>
+        </nav>
+
+        <div class="drawer-viewport">
+          <section class="tab-panel summary-panel" id="panel-summary" role="tabpanel" aria-labelledby="tab-summary">
+            <div class="summary-message">
+              <span class="message-mark" aria-hidden="true"><span></span></span>
+              <p>When you're ready to trade, hit <strong>Run</strong>. You'll be able to track your bot's performance here.</p>
+            </div>
+
+            <div class="kpi-container">
+              <div class="kpi-heading">
+                <span class="kpi-eyebrow">BOT PERFORMANCE</span>
+                <div class="metrics-info">
+                  <button class="info-link" id="metrics-info-button" type="button" aria-expanded="false" aria-controls="metrics-tooltip">What's this?</button>
+                  <div class="metrics-tooltip" id="metrics-tooltip" role="tooltip" hidden>
+                    <strong>About these metrics</strong>
+                    <p>Stake is the amount simulated as placed. Payout is returned stake plus any simulated profit. Profit/loss is payout minus stake; wins and losses count completed simulated contracts.</p>
+                  </div>
+                </div>
+              </div>
+
+              <dl class="kpi-grid" aria-live="polite">
+                <div class="kpi-item">
+                  <dt>Total stake</dt>
+                  <dd id="metric-stake">0.00 USD</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Total payout</dt>
+                  <dd id="metric-payout">0.00 USD</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>No. of runs</dt>
+                  <dd id="metric-runs">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Contracts lost</dt>
+                  <dd id="metric-lost">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Contracts won</dt>
+                  <dd id="metric-won">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Total profit/loss</dt>
+                  <dd id="metric-profit-loss">0.00 USD</dd>
+                </div>
+              </dl>
+            </div>
+          </section>
+
+          <section class="tab-panel data-panel" id="panel-transactions" role="tabpanel" aria-labelledby="tab-transactions" hidden>
+            <div class="data-panel-heading">
+              <div>
+                <span class="kpi-eyebrow">SIMULATED ACTIVITY</span>
+                <h2>Transactions</h2>
+              </div>
+              <span class="row-count" id="transaction-count">0</span>
+            </div>
+            <div class="transaction-table-wrap">
+              <table class="transaction-table">
+                <thead>
+                  <tr><th scope="col">Time</th><th scope="col">Contract</th><th scope="col">Stake</th><th scope="col">Payout</th><th scope="col">Result</th></tr>
+                </thead>
+                <tbody id="transaction-rows">
+                  <tr class="empty-row"><td colspan="5">No simulated transactions yet. Press Run to begin.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="tab-panel data-panel" id="panel-journal" role="tabpanel" aria-labelledby="tab-journal" hidden>
+            <div class="data-panel-heading">
+              <div>
+                <span class="kpi-eyebrow">EXECUTION EVENTS</span>
+                <h2>Journal</h2>
+              </div>
+              <span class="row-count" id="journal-count">0</span>
+            </div>
+            <ol class="journal-list" id="journal-entries" aria-live="polite">
+              <li class="journal-empty">Execution events will appear here when you run the simulation.</li>
+            </ol>
+          </section>
+        </div>
+
+        <footer class="execution-control-shell">
+          <div class="execution-control-card">
+            <button class="run-button" id="run-toggle" type="button">
+              <svg class="play-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5 3.2c0-.55.6-.88 1.06-.58l7.1 4.5a1.02 1.02 0 0 1 0 1.72l-7.1 4.5A.68.68 0 0 1 5 12.76V3.2Z" fill="currentColor"/>
+              </svg>
+              <span class="button-label">Run</span>
+            </button>
+            <div class="execution-status">
+              <strong class="status-text" id="execution-status-text">Bot is not running</strong>
+              <div class="progress-track" id="execution-progress" role="progressbar" aria-label="Bot execution progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Bot is not running">
+                <span class="progress-cap progress-cap-start" aria-hidden="true"></span>
+                <span class="progress-fill" aria-hidden="true"></span>
+                <span class="progress-cap progress-cap-end" aria-hidden="true"></span>
+              </div>
+            </div>
+          </div>
+          <p class="simulation-note">Simulated trades only — no Deriv account or real orders are used.</p>
+        </footer>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
