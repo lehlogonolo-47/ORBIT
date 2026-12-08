@@ -187,6 +187,10 @@
       const detail = body.trim().replace(/\s+/g, ' ')
         .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
         .replace(/(access_token[=:]\s*)[^\s&,]+/gi, '$1[redacted]');
+      if (fallbackMessage.startsWith('Deriv returned') &&
+          response.status === 401 && /invalid application/i.test(detail)) {
+        throw new Error('Deriv rejected this App ID as an invalid application. Enter the numeric App ID registered for your Deriv application, not its name or OAuth client ID.');
+      }
       const excerpt = detail && !isHtml ? ` Response: ${detail.slice(0, 180)}` : '';
       throw new Error(`${fallbackMessage} (HTTP ${response.status}, ${contentType}).${excerpt}`);
     }
@@ -339,8 +343,13 @@
     event.preventDefault();
     const appId = els.appId.value.trim();
     const token = els.token.value.trim();
-    if (!appId || appId.length > 128 || /[\u0000-\u001F\u007F]/.test(appId)) {
-      showToast('Enter the App ID for your registered Deriv application.', 'error');
+    if (!/^\d+$/.test(appId)) {
+      showToast('Enter the numeric App ID for your registered Deriv application. Do not use the app name or OAuth client ID.', 'error');
+      els.appId.focus();
+      return;
+    }
+    if (appId.length > 128 || /[\u0000-\u001F\u007F]/.test(appId)) {
+      showToast('The App ID is invalid. Check the numeric ID shown for your registered Deriv application.', 'error');
       els.appId.focus();
       return;
     }

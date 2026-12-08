@@ -137,8 +137,8 @@
             <details class="pat-fallback">
               <summary>Use a Personal Access Token instead</summary>
               <form class="connect-form" id="credentials-form">
-                <label for="app-id">Deriv App ID</label>
-                <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" placeholder="Your registered App ID" required>
+                <label for="app-id">Numeric Deriv App ID</label>
+                <input id="app-id" name="appId" type="text" inputmode="numeric" maxlength="128" autocomplete="off" placeholder="Numeric ID from your registered application" required>
                 <label for="api-token">Personal Access Token</label>
                 <div class="token-input">
                   <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste a trade-scoped token" required>
@@ -150,7 +150,7 @@
                 </label>
                 <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
                 <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
-                <p class="form-hint">Create an App ID and token at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
+                <p class="form-hint">Use the numeric App ID for your registered application, not its name or OAuth client ID. Create or find it at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
               </form>
             </details>
           </div>
