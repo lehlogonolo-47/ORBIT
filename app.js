@@ -62,7 +62,6 @@
   const state = {
     appId: '',
     token: '',
-    authMode: '',
     accounts: [],
     account: null,
     socket: null,
@@ -102,8 +101,6 @@
     loadAccounts: $('#load-accounts-button'),
     rememberToken: $('#remember-token'),
     forgetSavedCredentials: $('#forget-saved-credentials'),
-    oauthLogin: $('#oauth-login-button'),
-    oauthLogout: $('#oauth-logout-button'),
     accountPick: $('#account-pick'),
     accountSelect: $('#account-select'),
     connect: $('#connect-button'),
@@ -187,10 +184,6 @@
       const detail = body.trim().replace(/\s+/g, ' ')
         .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
         .replace(/(access_token[=:]\s*)[^\s&,]+/gi, '$1[redacted]');
-      if (fallbackMessage.startsWith('Deriv returned') &&
-          response.status === 401 && /invalid application/i.test(detail)) {
-        throw new Error('Deriv rejected this App ID as an invalid application. Enter the numeric App ID registered for your Deriv application, not its name or OAuth client ID.');
-      }
       const excerpt = detail && !isHtml ? ` Response: ${detail.slice(0, 180)}` : '';
       throw new Error(`${fallbackMessage} (HTTP ${response.status}, ${contentType}).${excerpt}`);
     }
@@ -228,7 +221,6 @@
     els.token.value = token;
     els.rememberToken.checked = true;
     els.forgetSavedCredentials.hidden = false;
-    document.querySelector('.pat-fallback').open = true;
     await handleLoadAccounts({ preventDefault() {} }, true);
   }
 
@@ -298,37 +290,16 @@
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      let requestUrl = `${API_BASE}${path}`;
-      let requestOptions;
-      if (state.authMode === 'oauth') {
-        const accountMatch = path.match(/^\/trading\/v1\/options\/accounts\/([^/]+)\/otp$/);
-        if (path === '/trading/v1/options/accounts') {
-          requestUrl = '/api/deriv/accounts';
-          requestOptions = { method: 'GET', credentials: 'same-origin' };
-        } else if (accountMatch) {
-          requestUrl = '/api/deriv/otp';
-          requestOptions = {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accountId: decodeURIComponent(accountMatch[1]) })
-          };
-        } else {
-          throw new Error('This Deriv request is not available for OAuth sign-in.');
+      const response = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Deriv-App-ID': appId,
+          ...(options.headers || {})
         }
-      } else {
-        requestOptions = {
-          ...options,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Deriv-App-ID': appId,
-            ...(options.headers || {})
-          }
-        };
-      }
-      const response = await fetch(requestUrl, { ...requestOptions, signal: controller.signal });
-      const service = requestUrl.startsWith('/api/') ? 'Orbit’s server API' : 'Deriv';
-      const payload = await readJsonResponse(response, `${service} returned a response that was not valid JSON`);
+      });
+      const payload = await readJsonResponse(response, 'Deriv returned a response that was not valid JSON');
       if (!response.ok) {
         const detail = payload.error || (payload.errors && payload.errors[0] && payload.errors[0].message);
         throw new Error(detail || `Deriv request failed (${response.status}).`);
@@ -343,13 +314,8 @@
     event.preventDefault();
     const appId = els.appId.value.trim();
     const token = els.token.value.trim();
-    if (!/^\d+$/.test(appId)) {
-      showToast('Enter the numeric App ID for your registered Deriv application. Do not use the app name or OAuth client ID.', 'error');
-      els.appId.focus();
-      return;
-    }
     if (appId.length > 128 || /[\u0000-\u001F\u007F]/.test(appId)) {
-      showToast('The App ID is invalid. Check the numeric ID shown for your registered Deriv application.', 'error');
+      showToast('The App ID is invalid. Check the ID shown for your registered Deriv application.', 'error');
       els.appId.focus();
       return;
     }
@@ -361,7 +327,6 @@
 
     els.loadAccounts.disabled = true;
     els.loadAccounts.textContent = 'Loading accounts…';
-    state.authMode = 'pat';
     try {
       const payload = await apiRequest('/trading/v1/options/accounts', token, appId);
       const accounts = getAccountsFromResponse(payload)
@@ -411,7 +376,6 @@
     }
 
     els.accountPick.hidden = false;
-    els.oauthLogout.hidden = state.authMode !== 'oauth';
   }
 
   function forgetPatSession() {
@@ -432,152 +396,12 @@
     showToast('Saved App ID and token cleared from this tab.', 'success');
   }
 
-  function base64Url(bytes) {
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-
-  async function beginOAuthLogin() {
-    els.oauthLogin.disabled = true;
-    try {
-      const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-      const config = await readJsonResponse(configResponse, 'OAuth sign-in needs the hosted site with its server functions deployed.');
-      if (!configResponse.ok) throw new Error(config.error || 'OAuth is not configured on this deployment.');
-
-      const verifierBytes = crypto.getRandomValues(new Uint8Array(64));
-      const codeVerifier = Array.from(verifierBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const stateBytes = crypto.getRandomValues(new Uint8Array(32));
-      const oauthState = Array.from(stateBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
-      const codeChallenge = base64Url(new Uint8Array(digest));
-      sessionStorage.setItem('deriv_oauth_verifier', codeVerifier);
-      sessionStorage.setItem('deriv_oauth_state', oauthState);
-
-      const authorizationUrl = new URL('https://auth.deriv.com/oauth2/auth');
-      authorizationUrl.search = new URLSearchParams({
-        response_type: 'code',
-        client_id: config.clientId,
-        redirect_uri: config.redirectUri,
-        scope: 'trade',
-        state: oauthState,
-        code_challenge: codeChallenge,
-        code_challenge_method: 'S256'
-      }).toString();
-      window.location.assign(authorizationUrl);
-    } catch (error) {
-      els.oauthLogin.disabled = false;
-      showToast(error.message || 'Could not start Deriv sign-in.', 'error');
-      logActivity('Sign-in unavailable', error.message || 'Could not start Deriv sign-in.', 'error');
-    }
-  }
-
-  async function loadOAuthAccounts() {
-    const response = await fetch('/api/deriv/accounts', { credentials: 'same-origin' });
-    const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-    if (!response.ok) throw new Error(payload.error || 'Could not load your Deriv accounts.');
-    const accounts = getAccountsFromResponse(payload)
-      .filter((account) => getAccountId(account))
-      .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
-    if (!accounts.length) throw new Error('No Options accounts were returned. Confirm that your Deriv authorization includes trade access.');
-
-    state.authMode = 'oauth';
-    state.appId = '';
-    state.token = '';
-    clearSavedPat();
-    els.token.value = '';
-    els.forgetSavedCredentials.hidden = true;
-    els.rememberToken.checked = false;
-    populateAccountPicker(accounts);
-    els.connectionForm.hidden = true;
-    els.oauthLogout.hidden = false;
-    setConnectionState('idle', 'Signed in · choose an account');
-  }
-
-  async function initializeOAuth() {
-    const callbackUrl = new URL(window.location.href);
-    const code = callbackUrl.searchParams.get('code');
-    const returnedState = callbackUrl.searchParams.get('state');
-    const oauthError = callbackUrl.searchParams.get('error');
-    if (oauthError) {
-      callbackUrl.search = '';
-      window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
-      sessionStorage.removeItem('deriv_oauth_verifier');
-      sessionStorage.removeItem('deriv_oauth_state');
-      showToast('Deriv sign-in was cancelled or denied.', 'error');
-      return;
-    }
-
-    if (code || returnedState) {
-      const expectedState = sessionStorage.getItem('deriv_oauth_state');
-      const codeVerifier = sessionStorage.getItem('deriv_oauth_verifier');
-      callbackUrl.search = '';
-      window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
-      sessionStorage.removeItem('deriv_oauth_state');
-      sessionStorage.removeItem('deriv_oauth_verifier');
-      if (!code || !returnedState || returnedState !== expectedState || !codeVerifier) {
-        showToast('Deriv sign-in could not be verified. Please try again.', 'error');
-        return;
-      }
-
-      try {
-        const response = await fetch('/api/oauth/exchange', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, codeVerifier })
-        });
-        const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-        if (!response.ok) throw new Error(payload.error || 'Could not complete Deriv sign-in.');
-        await loadOAuthAccounts();
-        showToast('Signed in with Deriv. Choose an account to connect.', 'success');
-        logActivity('Signed in', 'Deriv OAuth sign-in completed.');
-      } catch (error) {
-        showToast(error.message || 'Could not complete Deriv sign-in.', 'error');
-        logActivity('Sign-in failed', error.message || 'Could not complete Deriv sign-in.', 'error');
-      }
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/oauth/session', { credentials: 'same-origin' });
-      if (!response.ok) return;
-      const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-      if (payload.authenticated) await loadOAuthAccounts();
-    } catch {
-      // Local file previews do not provide the OAuth server routes.
-    }
-  }
-
-  async function signOutOAuth() {
-    try {
-      const response = await fetch('/api/oauth/logout', {
-        method: 'POST',
-        credentials: 'same-origin'
-      });
-      const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-      if (!response.ok) throw new Error(payload.error || 'Could not sign out.');
-      state.authMode = '';
-      state.appId = '';
-      state.token = '';
-      state.accounts = [];
-      els.accountSelect.replaceChildren();
-      els.accountPick.hidden = true;
-      els.connectionForm.hidden = false;
-      els.oauthLogout.hidden = true;
-      setConnectionState('idle', 'Not connected');
-      showToast('Signed out of Deriv.', 'success');
-    } catch (error) {
-      showToast(error.message || 'Could not sign out.', 'error');
-    }
-  }
-
   function selectedAccount() {
     return state.accounts.find((account) => getAccountId(account) === els.accountSelect.value) || null;
   }
 
   function rememberSelectedAccount() {
-    if (state.authMode !== 'pat' || !els.rememberToken.checked || !els.accountSelect.value) return;
+    if (!els.rememberToken.checked || !els.accountSelect.value) return;
     try {
       sessionStorage.setItem(PAT_SESSION_KEYS.accountId, els.accountSelect.value);
     } catch {
@@ -652,7 +476,7 @@
     }
     const type = getAccountType(account);
     if (type === 'real' && !window.confirm('You selected a REAL Deriv account. Bots you start may place trades using real funds. Continue connecting?')) return;
-    if (state.authMode !== 'oauth' && (!state.token || !state.appId)) {
+    if (!state.token || !state.appId) {
       showToast('Load your saved accounts before connecting. If your token expired, enter it again.', 'error');
       return;
     }
@@ -2198,8 +2022,6 @@
     }
   });
   els.forgetSavedCredentials.addEventListener('click', forgetPatSession);
-  els.oauthLogin.addEventListener('click', beginOAuthLogin);
-  els.oauthLogout.addEventListener('click', signOutOAuth);
   els.connect.addEventListener('click', connectAccount);
   els.botForm.addEventListener('submit', addBot);
   els.market.addEventListener('change', () => loadMarketContracts(true));
@@ -2244,8 +2066,7 @@
   renderOpenContracts();
   (async () => {
     try {
-      await initializeOAuth();
-      if (state.authMode !== 'oauth') await restorePatSession();
+      await restorePatSession();
     } catch (error) {
       showToast(error.message || 'Could not restore the saved tab session.', 'error');
       logActivity('Tab session restore failed', error.message || 'Could not restore the saved tab session.', 'error');

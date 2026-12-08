@@ -10,29 +10,11 @@ Serve this folder with a local static web server (for example, VS Code Live Serv
 
 Open `execution-drawer.html` through the same local server to view the independent execution-monitor demo. Its Run button generates simulated trades and updates the Summary, Transactions, and Journal tabs; Reset clears the simulation. This page does not connect to Deriv or place real orders.
 
-## Connect with Deriv OAuth
+## Connect with an App ID and Personal Access Token
 
-The preferred sign-in redirects to Deriv. Users enter their email and password only on Deriv's website and approve the requested `trade` access there.
+Enter the Deriv App ID associated with your Personal Access Token, then select **Load my accounts**. The app sends both values directly to Deriv to retrieve the accounts authorized by that token. When “Remember App ID and token until this tab closes” is checked, the values are stored in `sessionStorage` and account loading resumes after a reload in that tab. They are cleared when the tab session ends or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. Disable the checkbox to keep credentials in memory only.
 
-1. Register an OAuth 2.0 app in [Deriv for Developers](https://developers.deriv.com/). Add this exact redirect URI: `https://orbit-mu-one-87.vercel.app/`. Do not include a `#` fragment. Request only the `trade` scope.
-2. In the Vercel project settings, add these environment variables:
-   - `DERIV_CLIENT_ID`: the client ID for the registered OAuth app.
-   - `DERIV_REDIRECT_URI`: `https://orbit-mu-one-87.vercel.app/` (must exactly match Deriv).
-   - `SESSION_SECRET`: a newly generated 32-byte secret encoded as 64 hexadecimal characters. For PowerShell, generate one with:
-     ```powershell
-     $bytes = New-Object byte[] 32
-     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-     [BitConverter]::ToString($bytes).Replace('-', '').ToLower()
-     ```
-     Keep this secret in Vercel environment settings; never commit it.
-3. Redeploy the Vercel project so the static app and its `/api` functions are deployed together.
-4. Open the hosted site, choose **Continue with Deriv**, authorize on Deriv, and select a **demo account** before testing bots.
-
-OAuth access tokens are encrypted into a `Secure`, `HttpOnly`, `SameSite=Lax` cookie by the serverless API. The browser never stores the token in local storage and the app proxies authenticated account-list/OTP requests through its backend. The session survives page reloads until the token expires or you sign out. Deriv does not issue refresh tokens, so expired sessions require signing in again.
-
-The **Personal Access Token** option remains available as a fallback. Enter the numeric App ID for the registered Deriv application; do not use its name or OAuth client ID. A `401 invalid application` response means Deriv does not recognize the supplied App ID for this PAT request. When “Remember App ID and token until this tab closes” is checked, the App ID and token are stored in `sessionStorage` and account loading resumes after a reload in that tab. The values are cleared when the tab session ends or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. The checkbox can be disabled to keep credentials in memory only.
-
-If an account request receives a non-JSON response, the app reports the responding service, HTTP status, content type, and a short sanitized response excerpt to help distinguish an authentication problem from a missing deployment endpoint. Never share your PAT when asking for help.
+If Deriv rejects the App ID or token, the app displays the response details to help diagnose the connection. Never share your PAT when asking for help.
 
 ## Trading behavior and safeguards
 
