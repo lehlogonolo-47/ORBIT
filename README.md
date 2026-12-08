@@ -32,6 +32,8 @@ OAuth access tokens are encrypted into a `Secure`, `HttpOnly`, `SameSite=Lax` co
 
 The **Personal Access Token** option remains available as a fallback. When “Remember App ID and token until this tab closes” is checked, they are stored in `sessionStorage` and account loading resumes after a reload in that tab. The values are cleared when the tab session ends or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. The checkbox can be disabled to keep credentials in memory only.
 
+If an account request receives a non-JSON response, the app reports the responding service, HTTP status, content type, and a short sanitized response excerpt to help distinguish an authentication problem from a missing deployment endpoint. Never share your PAT when asking for help.
+
 ## Trading behavior and safeguards
 
 - Starting a bot immediately requests and buys its configured contract; it does not wait for a technical-analysis signal.

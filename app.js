@@ -178,10 +178,17 @@
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
   async function readJsonResponse(response, fallbackMessage) {
+    const body = await response.text();
     try {
-      return await response.json();
+      return JSON.parse(body);
     } catch {
-      throw new Error(fallbackMessage);
+      const contentType = response.headers.get('content-type') || 'unknown content type';
+      const isHtml = /text\/html/i.test(contentType) || /^\s*</.test(body);
+      const detail = body.trim().replace(/\s+/g, ' ')
+        .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+        .replace(/(access_token[=:]\s*)[^\s&,]+/gi, '$1[redacted]');
+      const excerpt = detail && !isHtml ? ` Response: ${detail.slice(0, 180)}` : '';
+      throw new Error(`${fallbackMessage} (HTTP ${response.status}, ${contentType}).${excerpt}`);
     }
   }
 
@@ -316,12 +323,8 @@
         };
       }
       const response = await fetch(requestUrl, { ...requestOptions, signal: controller.signal });
-      let payload;
-      try {
-        payload = await response.json();
-      } catch {
-        throw new Error('Deriv returned a response that was not valid JSON.');
-      }
+      const service = requestUrl.startsWith('/api/') ? 'Orbit’s server API' : 'Deriv';
+      const payload = await readJsonResponse(response, `${service} returned a response that was not valid JSON`);
       if (!response.ok) {
         const detail = payload.error || (payload.errors && payload.errors[0] && payload.errors[0].message);
         throw new Error(detail || `Deriv request failed (${response.status}).`);
