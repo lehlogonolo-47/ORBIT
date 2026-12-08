@@ -54,6 +54,11 @@
     RUNLOW: 'Run Low'
   };
   const DURATION_FACTORS = { t: 1, s: 1, m: 60, h: 3600, d: 86400 };
+  const PAT_SESSION_KEYS = {
+    appId: 'orbit_pat_app_id',
+    token: 'orbit_pat_token',
+    accountId: 'orbit_pat_account_id'
+  };
   const state = {
     appId: '',
     token: '',
@@ -91,6 +96,8 @@
     appId: $('#app-id'),
     token: $('#api-token'),
     loadAccounts: $('#load-accounts-button'),
+    rememberToken: $('#remember-token'),
+    forgetSavedCredentials: $('#forget-saved-credentials'),
     oauthLogin: $('#oauth-login-button'),
     oauthLogout: $('#oauth-logout-button'),
     accountPick: $('#account-pick'),
@@ -160,6 +167,34 @@
     toast.textContent = message;
     els.toastRegion.append(toast);
     window.setTimeout(() => toast.remove(), 5500);
+  }
+
+  function clearSavedPat() {
+    for (const key of Object.values(PAT_SESSION_KEYS)) sessionStorage.removeItem(key);
+  }
+
+  function savePatCredentials(appId, token) {
+    if (!els.rememberToken.checked) {
+      clearSavedPat();
+      els.forgetSavedCredentials.hidden = true;
+      return;
+    }
+    sessionStorage.setItem(PAT_SESSION_KEYS.appId, appId);
+    sessionStorage.setItem(PAT_SESSION_KEYS.token, token);
+    els.forgetSavedCredentials.hidden = false;
+  }
+
+  async function restorePatSession() {
+    const appId = sessionStorage.getItem(PAT_SESSION_KEYS.appId);
+    const token = sessionStorage.getItem(PAT_SESSION_KEYS.token);
+    if (!appId || !token) return;
+
+    els.appId.value = appId;
+    els.token.value = token;
+    els.rememberToken.checked = true;
+    els.forgetSavedCredentials.hidden = false;
+    document.querySelector('.pat-fallback').open = true;
+    await handleLoadAccounts({ preventDefault() {} }, true);
   }
 
   function logActivity(type, detail, tone = 'info') {
@@ -273,7 +308,7 @@
     }
   }
 
-  async function handleLoadAccounts(event) {
+  async function handleLoadAccounts(event, restored = false) {
     event.preventDefault();
     const appId = els.appId.value.trim();
     const token = els.token.value.trim();
@@ -301,8 +336,20 @@
       state.appId = appId;
       state.token = token;
       populateAccountPicker(accounts);
-      showToast(`${accounts.length} account${accounts.length === 1 ? '' : 's'} loaded. Choose an account to connect.`, 'success');
-      logActivity('Accounts loaded', `${accounts.length} Deriv account${accounts.length === 1 ? '' : 's'} available.`);
+      try {
+        savePatCredentials(appId, token);
+      } catch {
+        els.forgetSavedCredentials.hidden = true;
+        showToast('Accounts loaded, but this browser could not save the token for this tab.', 'error');
+      }
+      const savedAccountId = sessionStorage.getItem(PAT_SESSION_KEYS.accountId);
+      if (savedAccountId && state.accounts.some((account) => getAccountId(account) === savedAccountId)) {
+        els.accountSelect.value = savedAccountId;
+      }
+      showToast(restored ? 'Saved tab session restored. Choose your account to reconnect.' :
+        `${accounts.length} account${accounts.length === 1 ? '' : 's'} loaded. Choose an account to connect.`, 'success');
+      logActivity(restored ? 'Tab session restored' : 'Accounts loaded',
+        `${accounts.length} Deriv account${accounts.length === 1 ? '' : 's'} available.`);
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv account request timed out. Check your connection and try again.' : error.message;
       showToast(message, 'error');
@@ -326,8 +373,27 @@
       option.dataset.type = type;
       els.accountSelect.append(option);
     }
+
     els.accountPick.hidden = false;
     els.oauthLogout.hidden = state.authMode !== 'oauth';
+  }
+
+  function forgetPatSession() {
+    try {
+      clearSavedPat();
+    } catch {
+      showToast('This browser could not clear the saved tab credentials. Close this tab to end its session.', 'error');
+      return;
+    }
+    state.appId = '';
+    state.token = '';
+    state.accounts = [];
+    els.appId.value = '';
+    els.token.value = '';
+    els.rememberToken.checked = false;
+    els.accountPick.hidden = true;
+    els.forgetSavedCredentials.hidden = true;
+    showToast('Saved App ID and token cleared from this tab.', 'success');
   }
 
   function base64Url(bytes) {
@@ -382,7 +448,10 @@
     state.authMode = 'oauth';
     state.appId = '';
     state.token = '';
+    clearSavedPat();
     els.token.value = '';
+    els.forgetSavedCredentials.hidden = true;
+    els.rememberToken.checked = false;
     populateAccountPicker(accounts);
     els.connectionForm.hidden = true;
     els.oauthLogout.hidden = false;
@@ -471,6 +540,15 @@
     return state.accounts.find((account) => getAccountId(account) === els.accountSelect.value) || null;
   }
 
+  function rememberSelectedAccount() {
+    if (state.authMode !== 'pat' || !els.rememberToken.checked || !els.accountSelect.value) return;
+    try {
+      sessionStorage.setItem(PAT_SESSION_KEYS.accountId, els.accountSelect.value);
+    } catch {
+      showToast('Could not remember the selected account for this tab.', 'error');
+    }
+  }
+
   function socketRequest(payload, timeoutMs = 12000) {
     if (!state.socket || state.socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('Deriv connection is not open.'));
@@ -530,6 +608,7 @@
 
   async function connectAccount() {
     if (state.connecting || state.connected) return;
+    rememberSelectedAccount();
     const account = selectedAccount();
     if (!account) {
       showToast('Choose a Deriv account first.', 'error');
@@ -538,7 +617,7 @@
     const type = getAccountType(account);
     if (type === 'real' && !window.confirm('You selected a REAL Deriv account. Bots you start may place trades using real funds. Continue connecting?')) return;
     if (state.authMode !== 'oauth' && (!state.token || !state.appId)) {
-      showToast('Reload your accounts before connecting. Your token is only held in memory.', 'error');
+      showToast('Load your saved accounts before connecting. If your token expired, enter it again.', 'error');
       return;
     }
 
@@ -1628,6 +1707,17 @@
   }
 
   els.form.addEventListener('submit', handleLoadAccounts);
+  els.accountSelect.addEventListener('change', rememberSelectedAccount);
+  els.rememberToken.addEventListener('change', () => {
+    if (els.rememberToken.checked) return;
+    try {
+      clearSavedPat();
+      els.forgetSavedCredentials.hidden = true;
+    } catch {
+      showToast('Could not clear the saved tab credentials.', 'error');
+    }
+  });
+  els.forgetSavedCredentials.addEventListener('click', forgetPatSession);
   els.oauthLogin.addEventListener('click', beginOAuthLogin);
   els.oauthLogout.addEventListener('click', signOutOAuth);
   els.connect.addEventListener('click', connectAccount);
@@ -1658,5 +1748,13 @@
 
   updateSummary();
   renderOpenContracts();
-  initializeOAuth();
+  (async () => {
+    try {
+      await initializeOAuth();
+      if (state.authMode !== 'oauth') await restorePatSession();
+    } catch (error) {
+      showToast(error.message || 'Could not restore the saved tab session.', 'error');
+      logActivity('Tab session restore failed', error.message || 'Could not restore the saved tab session.', 'error');
+    }
+  })();
 })();

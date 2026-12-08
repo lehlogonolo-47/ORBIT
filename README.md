@@ -30,7 +30,7 @@ The preferred sign-in redirects to Deriv. Users enter their email and password o
 
 OAuth access tokens are encrypted into a `Secure`, `HttpOnly`, `SameSite=Lax` cookie by the serverless API. The browser never stores the token in local storage and the app proxies authenticated account-list/OTP requests through its backend. The session survives page reloads until the token expires or you sign out. Deriv does not issue refresh tokens, so expired sessions require signing in again.
 
-The **Personal Access Token** option remains available as a fallback, but its token is held in page memory only and must be entered again after a reload. Do not enter a PAT on a public or shared computer.
+The **Personal Access Token** option remains available as a fallback. When “Remember App ID and token until this tab closes” is checked, they are stored in `sessionStorage` and account loading resumes after a reload in that tab. The values are cleared when the tab session ends or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. The checkbox can be disabled to keep credentials in memory only.
 
 ## Trading behavior and safeguards
 

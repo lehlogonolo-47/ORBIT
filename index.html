@@ -59,6 +59,7 @@
         <div class="topbar-actions">
           <span class="environment-pill"><span class="environment-dot"></span><span id="environment-label">NOT CONNECTED</span></span>
           <button class="button button-quiet button-small" id="disconnect-button" type="button" hidden>Disconnect</button>
+          <button class="button button-quiet button-small" id="forget-saved-credentials" type="button" hidden>Forget saved PAT</button>
           <a class="help-link" href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">Deriv API docs <span aria-hidden="true">↗</span></a>
         </div>
       </header>
@@ -143,6 +144,11 @@
                   <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste a trade-scoped token" required>
                   <span class="lock-icon" aria-hidden="true">⌑</span>
                 </div>
+                <label class="remember-token" for="remember-token">
+                  <input id="remember-token" type="checkbox" checked>
+                  <span>Remember App ID and token until this tab closes</span>
+                </label>
+                <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
                 <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
                 <p class="form-hint">Create an App ID and token at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
               </form>

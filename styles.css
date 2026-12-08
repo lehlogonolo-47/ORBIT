@@ -343,3 +343,153 @@ h1 { margin: 0; font: 700 27px 'Manrope', sans-serif; letter-spacing: -.9px; }
   .activity-type, .activity-detail { font-size: 8px; }
   .page-footer { flex-direction: column; }
 }
+
+/* Refined Deriv-inspired workspace surfaces and control hierarchy. */
+:root {
+  --ink: #333333;
+  --ink-soft: #555b60;
+  --muted: #737a80;
+  --line: #e6e9e9;
+  --line-dark: #d6dadb;
+  --surface: #ffffff;
+  --wash: #f4f4f6;
+  --green: #ff444f;
+  --green-dark: #e83d47;
+  --green-light: #fff0f1;
+  --lime: #ff737c;
+  --navy: #ffffff;
+  --shadow: 0 1px 2px rgba(27, 35, 38, .035), 0 5px 16px rgba(27, 35, 38, .045);
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+}
+
+body { background: var(--wash); color: var(--ink); }
+.sidebar { padding-top: 24px; box-shadow: 2px 0 10px rgba(22, 30, 34, .025); }
+.brand-copy strong { font-family: Inter, "Segoe UI", Arial, sans-serif; font-size: 22px; }
+.side-label, .eyebrow, .brand-copy small, .environment-pill, .metric-label,
+.activity-table-head, .activity-time, .open-contract-status, .bot-state {
+  font-family: "Segoe UI", Arial, sans-serif;
+  letter-spacing: .65px;
+}
+.side-label { margin-top: 48px; color: #8b9296; }
+.nav-link { min-height: 42px; border-radius: 6px; font-size: 12px; }
+.nav-link.active { border-left-width: 3px; border-radius: 5px; background: #fff1f2; }
+.connection-card { border-radius: 7px; background: #f8f9fa; }
+.connection-card p { color: #70777b; font-size: 11px; }
+.main-content { background: var(--wash); }
+.topbar { height: 62px; background: rgba(255,255,255,.96); }
+.breadcrumb { color: #7d858a; font-size: 12px; }
+.breadcrumb strong { color: #333; }
+.content-wrap { width: min(1240px, 100%); padding-top: 34px; }
+.eyebrow { color: #7b8388; font-size: 10px; font-weight: 650; }
+h1 { color: #25292c; font-size: 30px; }
+h2 { color: #282d30; }
+.heading-subtitle { color: #697176; font-size: 13px; }
+.button { min-height: 40px; border-radius: 6px; font-size: 12px; }
+.button-primary, .button-dark { background: var(--green); box-shadow: 0 2px 5px rgba(255,68,79,.14); }
+.button-primary:hover:not(:disabled), .button-dark:hover:not(:disabled) { background: var(--green-dark); }
+.button-outline { border-color: #e2bfc2; }
+.risk-banner { min-height: 62px; border-color: #f1d9d4; border-radius: 8px; background: #fff8f6; }
+.risk-banner strong { color: #714942; font-size: 11px; }
+.risk-banner > div span { color: #856d68; font-size: 10px; }
+.metric-grid { gap: 14px; margin: 16px 0 24px; }
+.metric-card { min-height: 118px; padding: 17px; border-radius: 8px; }
+.metric-label { color: #747d82; font-size: 10px; font-weight: 650; }
+.metric-value { color: #292e31; font-size: 25px; }
+.metric-note { color: #737c81; font-size: 10px; }
+.panel { border-color: var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+.connection-section, .risk-section { padding: 20px; }
+.section-heading h2 { font-size: 18px; }
+.panel-kicker, .risk-status { color: #687176; font-size: 11px; }
+.connection-content, .account-pick { border: 1px solid #eceeee; border-radius: 7px; background: #f8f9fa; }
+.connection-copy h3, .account-pick h3 { font-size: 15px; }
+.connection-copy > p, .account-pick p { color: #636b70; font-size: 12px; }
+.security-note { color: #697277; font-size: 10px; }
+.connect-form label, .builder-panel label { color: #4a5257; font-size: 11px; }
+.connect-form input, .builder-panel input, .builder-panel select, .account-pick select {
+  height: 38px;
+  border-color: #d9dede;
+  border-radius: 6px;
+  color: #333;
+  font-size: 12px;
+}
+.connect-form input:focus, .builder-panel input:focus, .builder-panel select:focus, .account-pick select:focus {
+  border-color: #ff858d;
+  outline: 3px solid rgba(255,68,79,.12);
+  outline-offset: 0;
+}
+.form-hint { color: #737c81; font-size: 10px; }
+.remember-token { display: flex; align-items: center; gap: 8px; margin-top: 6px !important; color: #4a5257; cursor: pointer; font-size: 10px !important; font-weight: 600 !important; }
+.remember-token input { width: 15px !important; height: 15px !important; margin: 0; accent-color: #ff444f; }
+.remember-warning { margin: -2px 0 2px 23px; font-size: 9px; }
+.pat-fallback { border-color: #e1e5e5; }
+.pat-fallback summary { color: #626b70; font-size: 11px; }
+.account-pick select { height: 40px; }
+.connected-summary { border-color: #d8ebe4; border-radius: 7px; background: #f4faf7; }
+.connected-summary strong { font-size: 11px; }
+.connected-summary small, .connected-note { font-size: 10px; }
+.live-contracts-section { padding: 19px; }
+.open-contract-empty { color: #747d82; font-size: 11px; }
+.open-contract-card, .bot-card { border-color: #e6e9e9; border-radius: 7px; }
+.open-contract-title strong, .bot-title strong { color: #333b3f; font-size: 12px; }
+.open-contract-title small, .bot-title small { color: #70797e; font-size: 10px; }
+.open-contract-metric span, .bot-detail span { color: #7c858a; font-size: 9px; }
+.open-contract-metric strong, .bot-detail strong { color: #4c565b; font-size: 10px; }
+.bot-layout { gap: 16px; }
+.bot-list { padding: 16px; }
+.builder-panel { padding: 19px; }
+.builder-heading { border-color: #e8ebeb; }
+.builder-heading h3 { font-size: 15px; }
+.builder-panel form { gap: 9px; }
+.builder-panel input, .builder-panel select { height: 37px; }
+.input-with-suffix { height: 37px; border-color: #d9dede; border-radius: 6px; }
+.input-with-suffix input { height: 100%; }
+.strategy-card { border-color: #f2dfe0; border-radius: 6px; background: #fff8f8; }
+.strategy-copy strong { color: #3c4448; font-size: 10px; }
+.strategy-copy span { color: #6f787d; font-size: 9px; }
+.builder-footnote { color: #6e787d; font-size: 9px; }
+.bot-card { padding: 15px; }
+.bot-card + .bot-card { margin-top: 12px; }
+.bot-card-details { border-color: #e9eded; }
+.bot-action { min-height: 31px; border-color: #dce1e1; border-radius: 5px; color: #4c565b; font-size: 10px; }
+.bot-action.start { border-color: #ffd2d5; background: #fff1f2; color: #d93643; }
+.risk-intro { color: #687176; font-size: 11px; }
+.risk-setting { border-color: #e4e8e8; border-radius: 7px; }
+.risk-setting strong { color: #424a4f; font-size: 10px; }
+.risk-setting small { color: #70797e; font-size: 9px; }
+.stepper button { border-color: #d7dede; border-radius: 6px; color: #4d585d; }
+.activity-panel { border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: var(--shadow); }
+.activity-table-head { color: #737d82; }
+.activity-item { border-color: #edf0f0; }
+.activity-type { color: #465156; font-size: 10px; }
+.activity-detail { color: #687277; font-size: 10px; }
+.activity-time { color: #778187; }
+.page-footer { color: #70797e; font-size: 9px; }
+.toast { border-radius: 8px; font-size: 12px; }
+
+@media (max-width: 1120px) {
+  .content-wrap { padding-right: 24px; padding-left: 24px; }
+  .topbar { padding-right: 24px; padding-left: 24px; }
+}
+
+@media (max-width: 820px) {
+  .sidebar { box-shadow: none; }
+}
+
+@media (max-width: 580px) {
+  .topbar { height: 54px; }
+  .content-wrap { padding: 22px 13px 18px; }
+  .page-heading { gap: 10px; }
+  h1 { font-size: 25px; }
+  .heading-subtitle { font-size: 11px; }
+  .risk-banner > div span { font-size: 9px; }
+  .metric-card { min-height: 105px; padding: 13px 11px; }
+  .metric-value { font-size: 22px; }
+  .connection-section, .risk-section { padding: 15px 12px; }
+  .live-contracts-section { padding: 14px 11px; }
+  .connection-content { padding: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: .01ms !important; }
+}
