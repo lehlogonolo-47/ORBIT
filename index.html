@@ -125,21 +125,28 @@
           </div>
           <div class="connection-content" id="connection-form-wrap">
             <div class="connection-copy">
-              <h3>Connect directly to Deriv</h3>
-              <p>Use a Personal Access Token with <b>trade</b> scope. Your token is sent to Deriv for authentication and is never saved by this page.</p>
-              <div class="security-note"><span aria-hidden="true">⌑</span> Use this local page only. Don’t enter your token on a public or shared computer.</div>
+              <h3>Sign in securely with Deriv</h3>
+              <p>Continue to Deriv to sign in and approve access. Orbit never asks for your Deriv email password.</p>
+              <div class="security-note"><span aria-hidden="true">⌑</span> Your authorization is held in a secure, HttpOnly session cookie. You can disconnect without signing out.</div>
             </div>
-            <form class="connect-form" id="credentials-form">
-              <label for="app-id">Deriv App ID</label>
-              <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" placeholder="Your registered App ID" required>
-              <label for="api-token">Personal Access Token</label>
-              <div class="token-input">
-                <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste a trade-scoped token" required>
-                <span class="lock-icon" aria-hidden="true">⌑</span>
-              </div>
-              <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
-              <p class="form-hint">Create an App ID and token at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
-            </form>
+            <div class="connect-form">
+              <button class="button button-dark connect-submit" id="oauth-login-button" type="button">Continue with Deriv <span aria-hidden="true">→</span></button>
+              <p class="form-hint">You’ll sign in on Deriv’s secure website and approve the requested trading access.</p>
+            </div>
+            <details class="pat-fallback">
+              <summary>Use a Personal Access Token instead</summary>
+              <form class="connect-form" id="credentials-form">
+                <label for="app-id">Deriv App ID</label>
+                <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" placeholder="Your registered App ID" required>
+                <label for="api-token">Personal Access Token</label>
+                <div class="token-input">
+                  <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste a trade-scoped token" required>
+                  <span class="lock-icon" aria-hidden="true">⌑</span>
+                </div>
+                <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
+                <p class="form-hint">Create an App ID and token at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
+              </form>
+            </details>
           </div>
           <div class="account-pick" id="account-pick" hidden>
             <div>
@@ -149,6 +156,7 @@
             <label class="sr-only" for="account-select">Deriv account</label>
             <select id="account-select"></select>
             <button class="button button-dark" id="connect-button" type="button">Connect account <span aria-hidden="true">→</span></button>
+            <button class="button button-outline" id="oauth-logout-button" type="button" hidden>Sign out</button>
           </div>
           <div class="connected-summary" id="connected-summary" hidden>
             <span class="connected-check" aria-hidden="true">✓</span>
