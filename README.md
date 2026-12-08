@@ -35,12 +35,14 @@ The **Personal Access Token** option remains available as a fallback. When “Re
 ## Trading behavior and safeguards
 
 - Starting a bot immediately requests and buys its configured contract; it does not wait for a technical-analysis signal.
-- **Single** mode buys the selected available contract type. **Hedge** mode opens Higher and Lower contracts together, splitting the configured total stake equally.
+- **Single** mode buys the selected available contract type. **Hedge** mode opens Higher and Lower contracts together, splitting the configured total stake equally. When required by Deriv's metadata, Higher and Lower use independently entered barriers; each value is sent only with its matching contract leg.
+- The builder requests live Deriv proposals to show each contract's possible payout and estimated profit. In Hedge mode the combined figure assumes both legs win; it is not a guaranteed or typical hedge outcome. Estimates can change before purchase.
+- **Manual trade** buttons place a confirmed one-off purchase without creating or starting a bot. Single buys the selected contract once. Hedge offers Higher once, Lower once, or both once; one-leg orders use half the configured pair stake, and a two-leg order splits it equally. Manual positions count toward the global position limit and session P&L/loss guard, and are not replenished.
 - While running, a single bot buys a replacement after settlement. A hedge bot replaces the settled leg to maintain the pair. Stop the bot to prevent future purchases; existing contracts remain open until they expire or are closed in Deriv.
 - Contract types are grouped by category and loaded for the selected market. Duration and barrier inputs follow the metadata returned by Deriv; advanced expiring types the bot cannot configure and non-expiring products needing separate management controls are listed but disabled.
 - The default global open-position limit is two. A hedge requires two free slots to start; the per-bot limit counts every contract purchased, including each hedge leg.
 - If an order fails, the bot stops and reports the error. If only one hedge leg was confirmed, that position remains open; check the open-contract monitor and verify it in Deriv.
-- A session loss guard stops bots from opening new contracts after the observed realized P&L reaches the configured limit. It does not close positions and is not a daily account-wide loss limit.
+- A session loss guard stops new bot and manual orders after the observed realized P&L reaches the configured limit. It does not close positions and is not a daily account-wide loss limit.
 - Bots run only while this tab and the Deriv WebSocket remain open. A browser disconnect may prevent the page from observing a contract settlement; supervise positions in Deriv.
 
 Automated trading is risky and can lose the full stake. A Higher/Lower pair does not guarantee a profit. This is an independent third-party prototype, not affiliated with or endorsed by Deriv. Test on a demo account before considering any real account.

@@ -77,8 +77,8 @@
         <section class="risk-banner" aria-label="Live trading risk notice">
           <span class="banner-icon" aria-hidden="true">!</span>
           <div>
-            <strong>Automated trading can lose money.</strong>
-            <span>Bots submit real orders only after you connect and start them. Use a demo account first; never trade money you can’t afford to lose.</span>
+            <strong>Trading can lose money.</strong>
+            <span>Bots and manual trades can submit real orders after you connect. Use a demo account first; never trade money you can’t afford to lose.</span>
           </div>
           <span class="banner-live"><span></span> YOU’RE IN CONTROL</span>
         </section>
@@ -257,6 +257,61 @@
                   </div>
                 </div>
 
+                <div class="hedge-barrier-fields" id="hedge-barrier-fields" hidden>
+                  <p class="barrier-note">Set each contract’s barrier separately. Values, including +/− signs, are sent exactly as entered.</p>
+                  <div class="hedge-barrier-pair">
+                    <div class="hedge-barrier-leg">
+                      <strong>Higher contract</strong>
+                      <div id="higher-barrier-field">
+                        <label for="higher-barrier-input">Higher barrier</label>
+                        <input id="higher-barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. +0.50">
+                      </div>
+                      <div id="higher-barrier-two-field" hidden>
+                        <label for="higher-barrier-two-input">Second Higher barrier</label>
+                        <input id="higher-barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Second barrier">
+                      </div>
+                    </div>
+                    <div class="hedge-barrier-leg">
+                      <strong>Lower contract</strong>
+                      <div id="lower-barrier-field">
+                        <label for="lower-barrier-input">Lower barrier</label>
+                        <input id="lower-barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. -0.50">
+                      </div>
+                      <div id="lower-barrier-two-field" hidden>
+                        <label for="lower-barrier-two-input">Second Lower barrier</label>
+                        <input id="lower-barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Second barrier">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <section class="quote-manual-panel" id="quote-manual-panel" aria-label="Payout estimate and manual trades">
+                  <div class="quote-panel-header">
+                    <div><p class="eyebrow">LIVE DERIV QUOTE</p><h4>Possible payout</h4></div>
+                    <span class="quote-status" id="quote-status" role="status">Connect an account to see a live estimate.</span>
+                  </div>
+                  <div class="quote-results" id="quote-results" aria-live="polite">
+                    <p class="quote-empty">Choose a market and contract settings to preview the payout.</p>
+                  </div>
+                  <div class="quote-totals" id="quote-totals" hidden>
+                    <div><span>Combined payout if both legs win</span><strong id="quote-total-payout">—</strong></div>
+                    <div><span>Combined profit if both legs win</span><strong id="quote-total-profit">—</strong></div>
+                  </div>
+                  <p class="quote-disclaimer">Estimates use current Deriv quotes. Payout is conditional on winning; quotes can change and are not guaranteed.</p>
+                  <div class="manual-trade-area">
+                    <div class="manual-trade-heading"><strong>Manual trade</strong><span>One-time orders · no repeat</span></div>
+                    <div class="manual-single-actions" id="manual-single-actions">
+                      <button class="button button-outline manual-trade-button" id="manual-single-button" type="button" disabled>Buy selected contract once</button>
+                    </div>
+                    <div class="manual-hedge-actions" id="manual-hedge-actions" hidden>
+                      <button class="button button-outline manual-trade-button" id="manual-higher-button" type="button" disabled>Buy Higher once</button>
+                      <button class="button button-outline manual-trade-button" id="manual-lower-button" type="button" disabled>Buy Lower once</button>
+                      <button class="button button-primary manual-trade-button" id="manual-both-button" type="button" disabled>Buy both once</button>
+                    </div>
+                    <p class="manual-trade-note">A single Hedge leg uses half the total pair stake; Buy both opens Higher and Lower once at half stake each. Existing position and session-loss limits apply.</p>
+                  </div>
+                </section>
+
                 <div class="strategy-card execution-card">
                   <div class="strategy-icon" aria-hidden="true">↗</div>
                   <div class="strategy-copy"><strong>Immediate · repeat until stopped</strong><span>Starting places the selected contract(s) now. Settled positions are replenished while the bot is running and limits allow.</span></div>
@@ -276,18 +331,18 @@
             <div><p class="eyebrow">SESSION GUARDRAILS</p><h2>Risk controls</h2></div>
             <span class="risk-status"><span class="status-dot" id="risk-dot"></span><span id="risk-status-text">Waiting for connection</span></span>
           </div>
-          <p class="risk-intro">These limits apply across every bot. The loss limit is based on realized profit/loss observed during this browser session; it cannot protect trades if this tab disconnects or closes.</p>
+          <p class="risk-intro">These limits apply to new bot and manual orders. The loss limit is based on realized profit/loss observed during this browser session; it cannot protect trades if this tab disconnects or closes.</p>
           <div class="risk-controls-row">
             <div class="risk-setting">
               <div><strong>Session loss limit</strong><small>Stop all bots after realized losses reach this amount.</small></div>
               <div class="input-with-suffix risk-input"><span id="risk-currency-prefix">—</span><input id="loss-limit-input" type="number" min="0.01" step="0.01" value="10" aria-label="Session loss limit"></div>
             </div>
             <div class="risk-setting">
-              <div><strong>Maximum open positions</strong><small>Limits simultaneous trades across your bots.</small></div>
+              <div><strong>Maximum open positions</strong><small>Limits simultaneous bot and manual trades.</small></div>
               <div class="stepper"><button id="position-minus" type="button" aria-label="Decrease position limit">−</button><output id="position-limit-value">2</output><button id="position-plus" type="button" aria-label="Increase position limit">+</button></div>
             </div>
           </div>
-          <div class="risk-warning"><span aria-hidden="true">!</span> Bots stop opening new trades when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
+          <div class="risk-warning"><span aria-hidden="true">!</span> New bot and manual orders stop when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
         </section>
 
         <section class="activity-section" id="activity">

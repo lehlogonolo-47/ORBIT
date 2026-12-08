@@ -87,7 +87,11 @@
     sessionIssue: '',
     liveConfirmed: false,
     riskLocked: false,
-    disconnectRequested: false
+    disconnectRequested: false,
+    quoteTimer: null,
+    quoteRequestSequence: 0,
+    quotePreview: null,
+    manualBusy: false
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -140,6 +144,26 @@
     barrier: $('#barrier-input'),
     barrierTwoField: $('#barrier-two-field'),
     barrierTwo: $('#barrier-two-input'),
+    hedgeBarrierFields: $('#hedge-barrier-fields'),
+    higherBarrierField: $('#higher-barrier-field'),
+    higherBarrier: $('#higher-barrier-input'),
+    higherBarrierTwoField: $('#higher-barrier-two-field'),
+    higherBarrierTwo: $('#higher-barrier-two-input'),
+    lowerBarrierField: $('#lower-barrier-field'),
+    lowerBarrier: $('#lower-barrier-input'),
+    lowerBarrierTwoField: $('#lower-barrier-two-field'),
+    lowerBarrierTwo: $('#lower-barrier-two-input'),
+    quoteStatus: $('#quote-status'),
+    quoteResults: $('#quote-results'),
+    quoteTotals: $('#quote-totals'),
+    quoteTotalPayout: $('#quote-total-payout'),
+    quoteTotalProfit: $('#quote-total-profit'),
+    manualSingleActions: $('#manual-single-actions'),
+    manualHedgeActions: $('#manual-hedge-actions'),
+    manualSingle: $('#manual-single-button'),
+    manualHigher: $('#manual-higher-button'),
+    manualLower: $('#manual-lower-button'),
+    manualBoth: $('#manual-both-button'),
     openContractList: $('#open-contract-list'),
     openContractCount: $('#open-contract-count'),
     tradeLimit: $('#trade-limit-input'),
@@ -668,6 +692,7 @@
         state.connecting = false;
         state.sessionReady = false;
         state.sessionIssue = '';
+        scheduleQuoteUpdate();
         state.liveConfirmed = false;
         state.riskLocked = false;
         state.openPositions = 0;
@@ -761,6 +786,7 @@
       showToast(`Could not verify existing positions. Bot starts are disabled; reconnect before trading. ${error.message}`, 'error');
       logActivity('Portfolio sync failed', error.message, 'error');
       setConnectionState(getAccountType(state.account), 'Connected · sync failed');
+      scheduleQuoteUpdate();
       return;
     }
     try {
@@ -801,6 +827,7 @@
       logActivity('Markets unavailable', error.message, 'error');
       showToast(error.message, 'error');
       setConnectionState(getAccountType(state.account), 'Connected · markets unavailable');
+      scheduleQuoteUpdate();
       return;
     }
     if (!await loadMarketContracts(true)) return;
@@ -810,6 +837,7 @@
     setConnectionState(getAccountType(state.account), 'Connected');
     renderBots();
     updateSummary();
+    setQuoteMessage('Connect a Deriv account to request live payout estimates.');
   }
 
   function friendlyLabel(value) {
@@ -872,10 +900,16 @@
     const requestId = ++state.marketRequestSequence;
     const symbol = els.market.value;
     state.sessionReady = false;
+    state.sessionIssue = '';
+    scheduleQuoteUpdate();
     state.marketContracts = [];
     state.hedgeOptions = [];
     els.barrier.value = '';
     els.barrierTwo.value = '';
+    els.higherBarrier.value = '';
+    els.higherBarrierTwo.value = '';
+    els.lowerBarrier.value = '';
+    els.lowerBarrierTwo.value = '';
     els.contractType.replaceChildren(new Option('Loading contract types…', ''));
     els.contractType.disabled = true;
     els.hedgeExpiry.replaceChildren(new Option('Loading hedge durations…', ''));
@@ -883,6 +917,7 @@
     els.duration.disabled = true;
     els.durationUnit.disabled = true;
     els.barrierFields.hidden = true;
+    els.hedgeBarrierFields.hidden = true;
     renderBots();
     if (!symbol) return false;
     try {
@@ -911,6 +946,7 @@
       setConnectionState(getAccountType(state.account), 'Connected · contract types unavailable');
       renderContractChoices();
       renderBots();
+      scheduleQuoteUpdate();
       if (notify) {
         logActivity('Contract types unavailable', `${symbol}: ${error.message}`, 'error');
         showToast(error.message, 'error');
@@ -1032,6 +1068,393 @@
     return Math.max(0, Number(metadata.barriers) || 0);
   }
 
+  function configureBarrierInputs(primary, second, primaryField, secondField, metadata, placeholder = 'e.g. +0.50') {
+    const count = contractBarrierCount(metadata);
+    const digitContract = metadata && metadata.contract_category === 'digits';
+    primaryField.hidden = count === 0;
+    secondField.hidden = count < 2;
+    primary.required = count > 0;
+    second.required = count > 1;
+    primary.placeholder = digitContract ? '0–9' : placeholder;
+    second.placeholder = 'Second barrier';
+    if (count > 0) {
+      if (!primary.value) primary.value = metadata.barrier || metadata.high_barrier || (digitContract ? '5' : '');
+    } else {
+      primary.value = '';
+    }
+    if (count > 1) {
+      if (!second.value) second.value = metadata.low_barrier || '';
+    } else {
+      second.value = '';
+    }
+    return count;
+  }
+
+  function barrierValidationMessage(label, metadata, primary, second) {
+    const count = contractBarrierCount(metadata);
+    if (count > 0 && (!primary || !Number.isFinite(Number(primary)))) {
+      return `Enter a numeric barrier for the ${label} contract.`;
+    }
+    if (metadata.contract_category === 'digits' && count > 0 &&
+        (!Number.isInteger(Number(primary)) || Number(primary) < 0 || Number(primary) > 9)) {
+      return 'Digit contract barriers must be a whole number from 0 to 9.';
+    }
+    if (count > 1 && (!second || !Number.isFinite(Number(second)))) {
+      return `Enter a numeric second barrier for the ${label} contract.`;
+    }
+    return '';
+  }
+
+  function validateBarrierSet(label, metadata, primary, second) {
+    const message = barrierValidationMessage(label, metadata, primary, second);
+    if (message) {
+      showToast(message, 'error');
+      return false;
+    }
+    return true;
+  }
+
+  function currentProposalPlans(action = 'all') {
+    if (!state.connected || !state.socket) return { plans: [], error: 'Connect a Deriv account to request live payout estimates.' };
+    if (!state.sessionReady) return { plans: [], error: 'Account setup is still loading. Try again when it is ready.' };
+    const symbol = els.market.value;
+    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
+    if (!symbolInfo) return { plans: [], error: 'Choose an available market.' };
+    if (!symbolInfo.exchangeOpen) return { plans: [], error: 'This market is closed. Choose an open market for a live quote.' };
+    const duration = Number(els.duration.value);
+    const durationUnit = els.durationUnit.value;
+    const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+    if (!Number.isInteger(duration) || duration < 1 || !DURATION_FACTORS[durationUnit]) {
+      return { plans: [], error: 'Enter a valid duration before requesting a quote.' };
+    }
+    const totalStake = Number(els.stake.value);
+    if (!Number.isFinite(totalStake) || totalStake <= 0) return { plans: [], error: 'Enter a valid stake before requesting a quote.' };
+    let fractionDigits = 2;
+    try {
+      fractionDigits = new Intl.NumberFormat(undefined, { style: 'currency', currency: state.currency }).resolvedOptions().maximumFractionDigits;
+    } catch {
+      fractionDigits = 2;
+    }
+    const metadata = selectedContractMetadata();
+    if (!metadata || !durationUnits(metadata).includes(durationUnit)) {
+      return { plans: [], error: 'Choose a supported contract type and duration.' };
+    }
+    const range = durationRange(metadata);
+    if (els.tradeMode.value !== 'hedge' && range &&
+        (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
+      return { plans: [], error: `This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.` };
+    }
+
+    const createPlan = (contractMetadata, contractStake, label, barrier, barrierTwo) => ({
+      contractType: contractMetadata.contract_type,
+      label,
+      stake: contractStake,
+      symbol,
+      symbolName: symbolInfo.name,
+      duration,
+      durationUnit,
+      barrier: barrier || '',
+      barrierTwo: barrierTwo || ''
+    });
+
+    if (els.tradeMode.value === 'hedge') {
+      const pair = selectedHedgePair();
+      if (!pair) return { plans: [], error: 'Higher/Lower hedge contracts are unavailable for this market.' };
+      const higherRange = durationRange(pair.higher);
+      const lowerRange = durationRange(pair.lower);
+      if (action !== 'lower' && higherRange &&
+          (durationInBaseUnits < higherRange.minimum.base || durationInBaseUnits > higherRange.maximum.base)) {
+        return { plans: [], error: 'The selected duration is not available for the Higher contract.' };
+      }
+      if (action !== 'higher' && lowerRange &&
+          (durationInBaseUnits < lowerRange.minimum.base || durationInBaseUnits > lowerRange.maximum.base)) {
+        return { plans: [], error: action === 'lower'
+          ? 'The selected duration is not available for the Lower contract.'
+          : 'The selected duration is not available for both hedge legs.' };
+      }
+      const stakeMinorUnits = Math.round(totalStake * (10 ** fractionDigits));
+      if (Math.abs(totalStake * (10 ** fractionDigits) - stakeMinorUnits) > 0.000001 || stakeMinorUnits % 2 !== 0) {
+        return { plans: [], error: `The total stake must split evenly into two ${fractionDigits}-decimal amounts in ${state.currency}.` };
+      }
+      const higherBarrierError = action === 'lower' ? '' :
+        barrierValidationMessage('Higher', pair.higher, els.higherBarrier.value.trim(), els.higherBarrierTwo.value.trim());
+      if (higherBarrierError) return { plans: [], error: higherBarrierError };
+      const lowerBarrierError = action === 'higher' ? '' :
+        barrierValidationMessage('Lower', pair.lower, els.lowerBarrier.value.trim(), els.lowerBarrierTwo.value.trim());
+      if (lowerBarrierError) return { plans: [], error: lowerBarrierError };
+      const stakePerLeg = stakeMinorUnits / 2 / (10 ** fractionDigits);
+      const plans = [
+        createPlan(pair.higher, stakePerLeg, 'Higher', els.higherBarrier.value.trim(), els.higherBarrierTwo.value.trim()),
+        createPlan(pair.lower, stakePerLeg, 'Lower', els.lowerBarrier.value.trim(), els.lowerBarrierTwo.value.trim())
+      ];
+      if (action === 'higher') return { plans: [plans[0]], error: '' };
+      if (action === 'lower') return { plans: [plans[1]], error: '' };
+      return { plans, error: '' };
+    }
+
+    if (action !== 'all' && action !== 'single') return { plans: [], error: 'Choose a valid manual trade action.' };
+    const barrierError = barrierValidationMessage('selected', metadata, els.barrier.value.trim(), els.barrierTwo.value.trim());
+    if (barrierError) return { plans: [], error: barrierError };
+    return {
+      plans: [createPlan(metadata, totalStake, contractSummary(metadata), els.barrier.value.trim(), els.barrierTwo.value.trim())],
+      error: ''
+    };
+  }
+
+  function proposalRequest(plan) {
+    const request = {
+      proposal: 1,
+      amount: plan.stake,
+      basis: 'stake',
+      contract_type: plan.contractType,
+      currency: state.currency,
+      duration: plan.duration,
+      duration_unit: plan.durationUnit,
+      underlying_symbol: plan.symbol
+    };
+    if (plan.barrier) request.barrier = plan.barrier;
+    if (plan.barrierTwo) request.barrier2 = plan.barrierTwo;
+    if (plan.contractType === 'TICKHIGH' || plan.contractType === 'TICKLOW') request.selected_tick = plan.duration;
+    return request;
+  }
+
+  function parseProposalQuote(response, plan) {
+    const proposal = response && response.proposal;
+    const askPrice = Number(proposal && proposal.ask_price);
+    const payout = Number(proposal && proposal.payout);
+    if (!proposal || !proposal.id || !Number.isFinite(askPrice) || !Number.isFinite(payout)) {
+      throw new Error('Deriv did not return a valid proposal with payout and purchase price.');
+    }
+    return {
+      ...plan,
+      proposalId: proposal.id,
+      askPrice,
+      payout,
+      profit: payout - askPrice
+    };
+  }
+
+  function setQuoteMessage(message, tone = '') {
+    els.quoteStatus.textContent = message;
+    els.quoteStatus.className = `quote-status${tone ? ` ${tone}` : ''}`;
+    els.quoteResults.replaceChildren();
+    const empty = document.createElement('p');
+    empty.className = 'quote-empty';
+    empty.textContent = message;
+    els.quoteResults.append(empty);
+    els.quoteTotals.hidden = true;
+    updateManualButtons();
+  }
+
+  function renderQuotePreview(quotes, sequence) {
+    state.quotePreview = { quotes, sequence };
+    els.quoteResults.replaceChildren();
+    for (const quote of quotes) {
+      const card = document.createElement('article');
+      card.className = 'quote-leg-card';
+      const title = document.createElement('strong');
+      title.textContent = quote.label;
+      const details = document.createElement('div');
+      details.className = 'quote-leg-details';
+      for (const [label, value] of [
+        ['Stake', formatMoney(quote.stake, state.currency)],
+        ['Possible payout', formatMoney(quote.payout, state.currency)],
+        ['Possible profit', formatMoney(quote.profit, state.currency)]
+      ]) {
+        const row = document.createElement('div');
+        const name = document.createElement('span');
+        name.textContent = label;
+        const amount = document.createElement('strong');
+        amount.textContent = value;
+        row.append(name, amount);
+        details.append(row);
+      }
+      card.append(title, details);
+      els.quoteResults.append(card);
+    }
+    if (els.tradeMode.value === 'hedge' && quotes.length === 2) {
+      els.quoteTotalPayout.textContent = formatMoney(quotes.reduce((sum, quote) => sum + quote.payout, 0), state.currency);
+      els.quoteTotalProfit.textContent = formatMoney(quotes.reduce((sum, quote) => sum + quote.profit, 0), state.currency);
+      els.quoteTotals.hidden = false;
+    } else {
+      els.quoteTotals.hidden = true;
+    }
+    const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
+    els.quoteStatus.textContent = `Live estimate · updated ${time}`;
+    els.quoteStatus.className = 'quote-status';
+    updateManualButtons();
+  }
+
+  async function refreshQuote(sequence) {
+    const { plans, error } = currentProposalPlans();
+    if (error) {
+      if (sequence === state.quoteRequestSequence) setQuoteMessage(error);
+      return;
+    }
+    els.quoteStatus.textContent = 'Requesting live quote…';
+    els.quoteStatus.className = 'quote-status loading';
+    try {
+      const quotes = await Promise.all(plans.map(async (plan) =>
+        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
+      ));
+      if (sequence !== state.quoteRequestSequence || !state.connected) return;
+      renderQuotePreview(quotes, sequence);
+    } catch (error) {
+      if (sequence !== state.quoteRequestSequence) return;
+      state.quotePreview = null;
+      setQuoteMessage(`Live quote unavailable: ${error.message}`, 'error');
+    }
+  }
+
+  function scheduleQuoteUpdate() {
+    state.quoteRequestSequence += 1;
+    const sequence = state.quoteRequestSequence;
+    if (state.quoteTimer) window.clearTimeout(state.quoteTimer);
+    state.quoteTimer = null;
+    state.quotePreview = null;
+    if (!state.connected || !state.sessionReady) {
+      const message = !state.connected
+        ? 'Connect a Deriv account to request live payout estimates.'
+        : state.sessionIssue
+          ? `Live quotes unavailable: ${state.sessionIssue}.`
+          : 'Account setup is still loading.';
+      setQuoteMessage(message);
+      return;
+    }
+    setQuoteMessage('Updating estimate…', 'loading');
+    state.quoteTimer = window.setTimeout(() => {
+      state.quoteTimer = null;
+      refreshQuote(sequence);
+    }, 400);
+  }
+
+  function manualActionPlans(action) {
+    return currentProposalPlans(action);
+  }
+
+  function canManualTrade(action) {
+    if (!state.connected || !state.sessionReady || state.riskLocked || state.manualBusy ||
+        !state.quotePreview || state.quotePreview.sequence !== state.quoteRequestSequence) return false;
+    const result = manualActionPlans(action);
+    if (result.error || !result.plans.length) return false;
+    const market = state.symbols.find((item) => item.symbol === result.plans[0].symbol);
+    return !!market && market.exchangeOpen &&
+      state.openPositions + state.pendingPurchases + result.plans.length <= state.maxPositions;
+  }
+
+  function updateManualButtons() {
+    const hedgeMode = els.tradeMode.value === 'hedge';
+    els.manualSingleActions.hidden = hedgeMode;
+    els.manualHedgeActions.hidden = !hedgeMode;
+    els.manualSingle.disabled = !canManualTrade('single');
+    els.manualHigher.disabled = !canManualTrade('higher');
+    els.manualLower.disabled = !canManualTrade('lower');
+    els.manualBoth.disabled = !canManualTrade('both');
+  }
+
+  async function executeManualTrade(action) {
+    if (state.manualBusy) return;
+    const { plans, error } = manualActionPlans(action);
+    if (error) return showToast(error, 'error');
+    if (state.riskLocked) return showToast('The session risk guard has stopped new trades.', 'error');
+    if (state.openPositions + state.pendingPurchases + plans.length > state.maxPositions) {
+      return showToast(`This order needs ${plans.length} free position slot${plans.length === 1 ? '' : 's'}.`, 'error');
+    }
+    const market = state.symbols.find((item) => item.symbol === plans[0].symbol);
+    if (!market || !market.exchangeOpen) return showToast('This market is currently closed. Choose an open market before trading.', 'error');
+    if (!state.quotePreview || state.quotePreview.sequence !== state.quoteRequestSequence) {
+      return showToast('Wait for a current payout estimate before placing a manual trade.', 'error');
+    }
+
+    const connection = state.socket;
+    const accountType = getAccountType(state.account);
+    state.manualBusy = true;
+    let reservedSlots = plans.length;
+    let confirmed = 0;
+    state.pendingPurchases += reservedSlots;
+    updateSummary();
+    updateManualButtons();
+    try {
+      const quotes = await Promise.all(plans.map(async (plan) =>
+        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
+      ));
+      if (!state.connected || state.socket !== connection) throw new Error('The Deriv connection changed before the order could be placed.');
+      if (state.riskLocked) throw new Error('The session risk guard stopped new trades before confirmation.');
+      if (state.openPositions + state.pendingPurchases > state.maxPositions) {
+        throw new Error('The global open-position limit changed before confirmation.');
+      }
+      const orderDetails = quotes.map((quote) =>
+        `${quote.label}: ${formatMoney(quote.stake, state.currency)} stake, ${formatMoney(quote.payout, state.currency)} possible payout, ${formatMoney(quote.profit, state.currency)} possible profit`
+      ).join('\n');
+      const accepted = window.confirm(
+        `Place this one-time manual order on your ${accountType === 'real' ? 'REAL' : 'DEMO'} account?\n\n${orderDetails}\n\nPayout and profit are conditional on the contract winning. This will not create or start a repeating bot. Contracts can lose the full stake.`
+      );
+      if (!accepted) return;
+      for (const quote of quotes) {
+        if (!state.connected || state.socket !== connection || state.riskLocked) {
+          throw new Error('The account session or risk state changed before all orders were confirmed.');
+        }
+        let response;
+        try {
+          response = await socketRequest({ buy: quote.proposalId, price: quote.askPrice });
+        } catch (error) {
+          state.riskLocked = true;
+          stopAllBots('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+          if (state.connected) setConnectionState(getAccountType(state.account), 'Connected · verify positions');
+          throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${error.message}`);
+        }
+        const bought = response && response.buy;
+        if (!bought || !bought.contract_id) {
+          state.riskLocked = true;
+          stopAllBots('A manual purchase response was incomplete. Verify open positions in Deriv before resuming.');
+          if (state.connected) setConnectionState(getAccountType(state.account), 'Connected · verify positions');
+          throw new Error('Manual purchase response was incomplete; check your Deriv positions before resuming.');
+        }
+        confirmed += 1;
+        reservedSlots -= 1;
+        state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
+        state.openPositions += 1;
+        const contractId = String(bought.contract_id);
+        state.contracts.set(contractId, {
+          botId: null,
+          settled: false,
+          trackPnl: true,
+          manual: true,
+          contractType: quote.contractType,
+          symbol: quote.symbol,
+          symbolName: quote.symbolName,
+          stake: quote.stake,
+          profit: 0,
+          status: 'Open',
+          leg: null,
+          existing: false
+        });
+        logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(quote.stake, state.currency)} · #${contractId}`, 'trade');
+        renderOpenContracts();
+        updateSummary();
+        watchContract(contractId, null).catch((error) => {
+          logActivity('Position update unavailable', `Contract #${contractId}: ${error.message}. Check it in Deriv.`, 'error');
+        });
+      }
+      showToast(`${confirmed} manual contract${confirmed === 1 ? '' : 's'} purchased. No repeating bot was started.`, 'success');
+    } catch (error) {
+      const message = confirmed
+        ? `Only ${confirmed} of ${plans.length} manual contract${plans.length === 1 ? '' : 's'} was confirmed; confirmed position${confirmed === 1 ? '' : 's'} remain open. ${error.message}`
+        : error.message;
+      showToast(message, 'error');
+      logActivity(confirmed ? 'Manual order partially completed' : 'Manual trade failed', message, 'error');
+    } finally {
+      if (state.socket === connection) {
+        state.pendingPurchases = Math.max(0, state.pendingPurchases - reservedSlots);
+        state.manualBusy = false;
+        updateSummary();
+        renderOpenContracts();
+        updateManualButtons();
+        scheduleQuoteUpdate();
+      }
+    }
+  }
+
   function updateTradeTypeFields(resetBarriers = false) {
     const hedgeMode = els.tradeMode.value === 'hedge';
     els.contractType.disabled = !state.marketContracts.some((item) => item.supported) || hedgeMode;
@@ -1042,14 +1465,22 @@
     if (resetBarriers) {
       els.barrier.value = '';
       els.barrierTwo.value = '';
+      els.higherBarrier.value = '';
+      els.higherBarrierTwo.value = '';
+      els.lowerBarrier.value = '';
+      els.lowerBarrierTwo.value = '';
     }
     const metadata = selectedContractMetadata();
     if (!metadata) {
       els.duration.disabled = true;
       els.durationUnit.disabled = true;
       els.barrierFields.hidden = true;
-      els.barrier.required = false;
-      els.barrierTwo.required = false;
+      els.hedgeBarrierFields.hidden = true;
+      for (const input of [els.barrier, els.barrierTwo, els.higherBarrier, els.higherBarrierTwo, els.lowerBarrier, els.lowerBarrierTwo]) {
+        input.required = false;
+      }
+      updateManualButtons();
+      scheduleQuoteUpdate();
       return;
     }
     if (resetBarriers && !els.stake.dataset.userEdited) {
@@ -1059,26 +1490,38 @@
       }
     }
     updateDurationConstraints(metadata);
-    const barrierCount = contractBarrierCount(metadata);
-    els.barrierFields.hidden = barrierCount === 0;
-    els.barrierTwoField.hidden = barrierCount < 2;
-    if (barrierCount > 0) {
-      const digitContract = metadata.contract_category === 'digits';
-      els.barrier.placeholder = digitContract ? '0–9' : 'e.g. +0.5';
-      if (!els.barrier.value) els.barrier.value = metadata.barrier || metadata.high_barrier || (digitContract ? '5' : '');
-      els.barrier.required = true;
-    } else {
-      els.barrier.value = '';
+    if (hedgeMode) {
+      const pair = selectedHedgePair();
+      els.barrierFields.hidden = true;
       els.barrier.required = false;
-    }
-    if (barrierCount > 1) {
-      els.barrierTwo.placeholder = 'Second barrier';
-      if (!els.barrierTwo.value) els.barrierTwo.value = metadata.low_barrier || '';
-      els.barrierTwo.required = true;
-    } else {
-      els.barrierTwo.value = '';
       els.barrierTwo.required = false;
+      const higherCount = configureBarrierInputs(
+        els.higherBarrier, els.higherBarrierTwo,
+        els.higherBarrierField, els.higherBarrierTwoField,
+        pair && pair.higher,
+        'e.g. +0.50'
+      );
+      const lowerCount = configureBarrierInputs(
+        els.lowerBarrier, els.lowerBarrierTwo,
+        els.lowerBarrierField, els.lowerBarrierTwoField,
+        pair && pair.lower,
+        'e.g. -0.50'
+      );
+      els.hedgeBarrierFields.hidden = higherCount === 0 && lowerCount === 0;
+    } else {
+      els.hedgeBarrierFields.hidden = true;
+      for (const input of [els.higherBarrier, els.higherBarrierTwo, els.lowerBarrier, els.lowerBarrierTwo]) {
+        input.required = false;
+      }
+      const barrierCount = configureBarrierInputs(
+        els.barrier, els.barrierTwo,
+        els.barrierFields, els.barrierTwoField,
+        metadata
+      );
+      els.barrierFields.hidden = barrierCount === 0;
     }
+    updateManualButtons();
+    scheduleQuoteUpdate();
   }
 
   function updateBalance(balance) {
@@ -1119,6 +1562,7 @@
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
     els.botCount.textContent = String(state.bots.length);
     els.botsHeadingCount.textContent = String(state.bots.length);
+    updateManualButtons();
   }
 
   function renderOpenContracts() {
@@ -1131,7 +1575,7 @@
       const empty = document.createElement('p');
       empty.className = 'open-contract-empty';
       empty.textContent = state.connected
-        ? 'No open contracts. Starting a bot opens its contract immediately.'
+        ? 'No open contracts. Start a bot or place a one-time manual trade when ready.'
         : 'Connect an account to monitor open contracts.';
       els.openContractList.append(empty);
       return;
@@ -1147,7 +1591,8 @@
       heading.textContent = `${record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
       const subtitle = document.createElement('small');
       const bot = state.bots.find((item) => item.id === record.botId);
-      subtitle.textContent = bot ? `${bot.name} · #${id}` : `Existing position · #${id}`;
+      subtitle.textContent = bot ? `${bot.name} · #${id}` :
+        record.manual ? `Manual trade · #${id}` : `Existing position · #${id}`;
       title.append(heading, subtitle);
       const status = document.createElement('span');
       status.className = `open-contract-status${record.existing ? ' existing' : ''}`;
@@ -1260,6 +1705,10 @@
     const barrierCount = contractBarrierCount(metadata);
     const barrier = els.barrier.value.trim();
     const barrierTwo = els.barrierTwo.value.trim();
+    const higherBarrier = els.higherBarrier.value.trim();
+    const higherBarrierTwo = els.higherBarrierTwo.value.trim();
+    const lowerBarrier = els.lowerBarrier.value.trim();
+    const lowerBarrierTwo = els.lowerBarrierTwo.value.trim();
 
     if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
     if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
@@ -1293,11 +1742,14 @@
     }
     if (!Number.isFinite(lossLimit) || lossLimit <= 0) return showToast('Set a session loss limit greater than zero before adding a bot.', 'error');
     if (tradeMode === 'hedge' && !selectedHedgePair()) return showToast('Higher/Lower hedge contracts are not available for this market and duration group.', 'error');
-    if (barrierCount > 0 && (!barrier || !Number.isFinite(Number(barrier)))) return showToast('Enter a numeric barrier required by this contract.', 'error');
-    if (metadata.contract_category === 'digits' && barrierCount > 0 && (!Number.isInteger(Number(barrier)) || Number(barrier) < 0 || Number(barrier) > 9)) {
-      return showToast('Digit contract barriers must be a whole number from 0 to 9.', 'error');
+    if (tradeMode === 'hedge') {
+      const pair = selectedHedgePair();
+      if (!pair) return showToast('Higher/Lower hedge contracts are not available for this market and duration group.', 'error');
+      if (!validateBarrierSet('Higher', pair.higher, higherBarrier, higherBarrierTwo) ||
+          !validateBarrierSet('Lower', pair.lower, lowerBarrier, lowerBarrierTwo)) return;
+    } else if (!validateBarrierSet('selected', metadata, barrier, barrierTwo)) {
+      return;
     }
-    if (barrierCount > 1 && (!barrierTwo || !Number.isFinite(Number(barrierTwo)))) return showToast('Enter a numeric second barrier required by this contract.', 'error');
     if (tradeMode === 'hedge' && stake / 2 <= 0) return showToast('The total stake must be large enough to split between both contracts.', 'error');
 
     const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
@@ -1314,8 +1766,12 @@
       stake,
       duration,
       durationUnit,
-      barrier: barrierCount > 0 ? barrier : '',
-      barrierTwo: barrierCount > 1 ? barrierTwo : '',
+      barrier: tradeMode === 'single' && barrierCount > 0 ? barrier : '',
+      barrierTwo: tradeMode === 'single' && barrierCount > 1 ? barrierTwo : '',
+      higherBarrier: tradeMode === 'hedge' && contractBarrierCount(selectedHedgePair().higher) > 0 ? higherBarrier : '',
+      higherBarrierTwo: tradeMode === 'hedge' && contractBarrierCount(selectedHedgePair().higher) > 1 ? higherBarrierTwo : '',
+      lowerBarrier: tradeMode === 'hedge' && contractBarrierCount(selectedHedgePair().lower) > 0 ? lowerBarrier : '',
+      lowerBarrierTwo: tradeMode === 'hedge' && contractBarrierCount(selectedHedgePair().lower) > 1 ? lowerBarrierTwo : '',
       maxTrades,
       trades: 0,
       openPositions: 0,
@@ -1451,22 +1907,22 @@
     if (!reservedSlot) state.pendingPurchases += 1;
     renderBots();
     try {
-      const proposalRequest = {
-        proposal: 1,
-        amount: stake,
-        basis: 'stake',
-        contract_type: contractType,
-        currency: state.currency,
+      const contractBarrier = bot.tradeMode === 'hedge'
+        ? contractType === 'HIGHER' ? bot.higherBarrier : bot.lowerBarrier
+        : bot.barrier;
+      const contractBarrierTwo = bot.tradeMode === 'hedge'
+        ? contractType === 'HIGHER' ? bot.higherBarrierTwo : bot.lowerBarrierTwo
+        : bot.barrierTwo;
+      const request = proposalRequest({
+        contractType,
+        stake,
+        symbol: bot.symbol,
         duration: bot.duration,
-        duration_unit: bot.durationUnit,
-        underlying_symbol: bot.symbol
-      };
-      if (bot.barrier) proposalRequest.barrier = bot.barrier;
-      if (bot.barrierTwo) proposalRequest.barrier2 = bot.barrierTwo;
-      if (contractType === 'TICKHIGH' || contractType === 'TICKLOW') proposalRequest.selected_tick = bot.duration;
-      const proposalResponse = await socketRequest({
-        ...proposalRequest
+        durationUnit: bot.durationUnit,
+        barrier: contractBarrier,
+        barrierTwo: contractBarrierTwo
       });
+      const proposalResponse = await socketRequest(request);
       const proposal = proposalResponse.proposal;
       if (!proposal || !proposal.id || !Number.isFinite(Number(proposal.ask_price))) {
         throw new Error('Deriv did not return a valid price proposal; no trade was placed.');
@@ -1580,6 +2036,7 @@
       stopAllBots(`Realized session loss reached ${formatMoney(state.sessionPnl, state.currency)}.`);
       setConnectionState(getAccountType(state.account), 'Connected · loss limit reached');
       showToast('Session loss limit reached. All bots have stopped opening trades.', 'error');
+      updateManualButtons();
     } else if (bot && bot.status === 'running') {
       if (bot.tradeMode === 'hedge') maintainHedgeLeg(bot, record.leg);
       else replenishSingleContract(bot);
@@ -1632,6 +2089,11 @@
     state.sessionReady = false;
     state.sessionIssue = '';
     state.socket = null;
+    state.manualBusy = false;
+    state.quotePreview = null;
+    if (state.quoteTimer) window.clearTimeout(state.quoteTimer);
+    state.quoteTimer = null;
+    state.quoteRequestSequence += 1;
     state.marketRequestSequence += 1;
     state.symbols = [];
     state.marketContracts = [];
@@ -1663,8 +2125,13 @@
     els.duration.disabled = true;
     els.durationUnit.disabled = true;
     els.barrierFields.hidden = true;
+    els.hedgeBarrierFields.hidden = true;
     els.barrier.required = false;
     els.barrierTwo.required = false;
+    els.higherBarrier.required = false;
+    els.higherBarrierTwo.required = false;
+    els.lowerBarrier.required = false;
+    els.lowerBarrierTwo.required = false;
     renderOpenContracts();
     setConnectionState('idle', 'Not connected');
     renderBots();
@@ -1697,6 +2164,7 @@
       stopAllBots(`The configured loss limit is already reached at ${formatMoney(state.sessionPnl, state.currency)}.`);
       setConnectionState(getAccountType(state.account), 'Connected · loss limit reached');
       showToast('The updated session loss limit has already been reached. All bots were stopped.', 'error');
+      updateManualButtons();
     }
   }
 
@@ -1726,8 +2194,22 @@
   els.tradeMode.addEventListener('change', () => updateTradeTypeFields(true));
   els.contractType.addEventListener('change', () => updateTradeTypeFields(true));
   els.hedgeExpiry.addEventListener('change', () => updateTradeTypeFields(true));
-  els.durationUnit.addEventListener('change', () => updateDurationConstraints(selectedContractMetadata()));
-  els.stake.addEventListener('input', () => { els.stake.dataset.userEdited = 'true'; });
+  els.duration.addEventListener('input', scheduleQuoteUpdate);
+  els.durationUnit.addEventListener('change', () => {
+    updateDurationConstraints(selectedContractMetadata());
+    scheduleQuoteUpdate();
+  });
+  els.stake.addEventListener('input', () => {
+    els.stake.dataset.userEdited = 'true';
+    scheduleQuoteUpdate();
+  });
+  for (const input of [els.barrier, els.barrierTwo, els.higherBarrier, els.higherBarrierTwo, els.lowerBarrier, els.lowerBarrierTwo]) {
+    input.addEventListener('input', scheduleQuoteUpdate);
+  }
+  els.manualSingle.addEventListener('click', () => executeManualTrade('single'));
+  els.manualHigher.addEventListener('click', () => executeManualTrade('higher'));
+  els.manualLower.addEventListener('click', () => executeManualTrade('lower'));
+  els.manualBoth.addEventListener('click', () => executeManualTrade('both'));
   els.disconnect.addEventListener('click', disconnect);
   els.lossLimit.addEventListener('change', updateLossLimit);
   $('#position-minus').addEventListener('click', () => setPositionLimit(state.maxPositions - 1));
