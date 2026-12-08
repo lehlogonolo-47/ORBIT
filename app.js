@@ -53,6 +53,11 @@
     RUNHIGH: 'Run High',
     RUNLOW: 'Run Low'
   };
+  const PAGE_TITLES = {
+    overview: 'Overview',
+    bots: 'Bot Trades',
+    'manual-trades': 'Manual Trades'
+  };
   const DURATION_FACTORS = { t: 1, s: 1, m: 60, h: 3600, d: 86400 };
   const PAT_SESSION_KEYS = {
     appId: 'orbit_pat_app_id',
@@ -90,7 +95,12 @@
     quoteTimer: null,
     quoteRequestSequence: 0,
     quotePreview: null,
-    manualBusy: false
+    manualBusy: false,
+    chartRequestSequence: 0,
+    chartSymbol: '',
+    chartSubscriptionId: '',
+    chartTicks: [],
+    chartStatus: 'Connect a Deriv account to see live prices.'
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -109,6 +119,7 @@
     disconnect: $('#disconnect-button'),
     environment: $('.environment-pill'),
     environmentLabel: $('#environment-label'),
+    pageTitle: $('#breadcrumb-page-title'),
     connectionStatus: $('#connection-status'),
     connectionDot: $('#connection-dot'),
     sideStatusText: $('#side-status-text'),
@@ -155,6 +166,17 @@
     quoteTotals: $('#quote-totals'),
     quoteTotalPayout: $('#quote-total-payout'),
     quoteTotalProfit: $('#quote-total-profit'),
+    chartMarketName: $('#chart-market-name'),
+    chartStatusDot: $('#chart-status-dot'),
+    chartStatus: $('#chart-status'),
+    chartLastPrice: $('#chart-last-price'),
+    priceChart: $('#price-chart-svg'),
+    chartEmpty: $('#chart-empty'),
+    chartGrid: $('#chart-grid'),
+    chartBarrierLines: $('#chart-barrier-lines'),
+    chartPriceLine: $('#chart-price-line'),
+    chartTradeMarkers: $('#chart-trade-markers'),
+    chartLastMarker: $('#chart-last-marker'),
     manualSingleActions: $('#manual-single-actions'),
     manualHedgeActions: $('#manual-hedge-actions'),
     manualSingle: $('#manual-single-button'),
@@ -460,6 +482,204 @@
     }
     if (message.msg_type === 'balance' && message.balance) updateBalance(message.balance);
     if (message.msg_type === 'proposal_open_contract' && message.proposal_open_contract) processContract(message.proposal_open_contract);
+    if (message.msg_type === 'tick' && message.tick) handlePriceTick(message.tick);
+  }
+
+  function getLatestChartTick(symbol) {
+    if (state.chartSymbol !== symbol || !state.chartTicks.length) return null;
+    return state.chartTicks[state.chartTicks.length - 1];
+  }
+
+  function setPriceChartStatus(message, tone = '') {
+    state.chartStatus = message;
+    els.chartStatus.textContent = message;
+    els.chartStatusDot.className = `status-dot${tone === 'live' ? ' connected' : tone === 'error' ? ' error' : tone === 'loading' ? ' connecting' : ''}`;
+  }
+
+  function createChartElement(tag, attributes = {}, text = '') {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
+    if (text) element.textContent = text;
+    return element;
+  }
+
+  function formatChartPrice(value, decimalPlaces = 5) {
+    return Number(value).toLocaleString(undefined, {
+      minimumFractionDigits: Math.min(decimalPlaces, 2),
+      maximumFractionDigits: Math.min(Math.max(decimalPlaces, 2), 8)
+    });
+  }
+
+  function chartBarrierPrice(entryPrice, barrier) {
+    const valueText = String(barrier || '').trim();
+    const value = Number(valueText);
+    if (!valueText || !Number.isFinite(value)) return null;
+    return /^[+-]/.test(valueText) ? entryPrice + value : value;
+  }
+
+  function getPriceChartBarriers(symbol, currentPrice) {
+    const barriers = [];
+    for (const [id, record] of state.contracts) {
+      if (record.settled || record.symbol !== symbol || /^DIGIT/.test(record.contractType || '') ||
+          !Number.isFinite(record.entryPrice)) continue;
+      for (const [index, rawBarrier] of [record.barrier, record.barrierTwo].entries()) {
+        const price = chartBarrierPrice(record.entryPrice, rawBarrier);
+        if (price !== null) barriers.push({
+          price,
+          label: `${record.contractType || 'Open'} #${id}${index ? ' · B2' : ''}`,
+          kind: 'active'
+        });
+      }
+    }
+
+    if (Number.isFinite(currentPrice)) {
+      const { plans } = currentProposalPlans('all');
+      for (const plan of plans) {
+        if (plan.symbol !== symbol || /^DIGIT/.test(plan.contractType || '')) continue;
+        for (const [index, rawBarrier] of [plan.barrier, plan.barrierTwo].entries()) {
+          const price = chartBarrierPrice(currentPrice, rawBarrier);
+          if (price !== null) barriers.push({
+            price,
+            label: `${plan.label} · configured${index ? ' · B2' : ''}`,
+            kind: 'configured'
+          });
+        }
+      }
+    }
+    return barriers.slice(0, 8);
+  }
+
+  function renderPriceChart() {
+    const symbol = els.market.value;
+    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
+    els.chartMarketName.textContent = symbolInfo ? `${symbolInfo.name} · ${symbol}` : 'Select a market in Bot Builder';
+    const ticks = state.chartSymbol === symbol ? state.chartTicks : [];
+    const hasTicks = ticks.length > 0;
+    if (hasTicks) els.priceChart.removeAttribute('hidden');
+    else els.priceChart.setAttribute('hidden', '');
+    els.chartEmpty.hidden = hasTicks;
+    if (!hasTicks) {
+      els.chartLastPrice.textContent = '—';
+      els.chartEmpty.textContent = state.connected
+        ? (symbol ? `Waiting for live prices for ${symbol}…` : 'Choose a market in Bot Builder to start the live price chart.')
+        : 'Connect a Deriv account to start the live price chart.';
+      return;
+    }
+
+    const currentPrice = ticks[ticks.length - 1].quote;
+    const decimalPlaces = (ticks[ticks.length - 1].displayQuote.split('.')[1] || '').length;
+    els.chartLastPrice.textContent = formatChartPrice(currentPrice, decimalPlaces);
+    const barriers = getPriceChartBarriers(symbol, currentPrice);
+    const prices = ticks.map((tick) => tick.quote).concat(barriers.map((barrier) => barrier.price));
+    let minimum = Math.min(...prices);
+    let maximum = Math.max(...prices);
+    const padding = Math.max((maximum - minimum) * 0.12, Math.abs(currentPrice) * 0.00002, 0.000001);
+    minimum -= padding;
+    maximum += padding;
+
+    const left = 78;
+    const right = 824;
+    const top = 18;
+    const bottom = 292;
+    const plotHeight = bottom - top;
+    const yFor = (price) => bottom - ((price - minimum) / (maximum - minimum)) * plotHeight;
+    const xFor = (index) => ticks.length === 1 ? right : left + (right - left) * index / (ticks.length - 1);
+    const points = ticks.map((tick, index) => `${xFor(index).toFixed(2)},${yFor(tick.quote).toFixed(2)}`).join(' ');
+    els.chartPriceLine.setAttribute('points', points);
+    els.chartLastMarker.setAttribute('cx', xFor(ticks.length - 1));
+    els.chartLastMarker.setAttribute('cy', yFor(currentPrice));
+
+    els.chartGrid.replaceChildren();
+    for (let index = 0; index <= 4; index += 1) {
+      const y = top + plotHeight * index / 4;
+      const price = maximum - (maximum - minimum) * index / 4;
+      els.chartGrid.append(
+        createChartElement('line', { x1: left, x2: right, y1: y, y2: y, class: 'chart-grid-line' }),
+        createChartElement('text', { x: left - 9, y: y + 4, class: 'chart-axis-label', 'text-anchor': 'end' }, formatChartPrice(price, decimalPlaces))
+      );
+    }
+
+    els.chartBarrierLines.replaceChildren();
+    for (const barrier of barriers) {
+      const y = Math.max(top, Math.min(bottom, yFor(barrier.price)));
+      const className = barrier.kind === 'active' ? 'chart-barrier-line active' : 'chart-barrier-line configured';
+      els.chartBarrierLines.append(
+        createChartElement('line', { x1: left, x2: right, y1: y, y2: y, class: className }),
+        createChartElement('text', {
+          x: right - 5,
+          y: Math.max(top + 10, y - 5),
+          class: `chart-barrier-label ${barrier.kind}`,
+          'text-anchor': 'end'
+        }, `${barrier.label} · ${formatChartPrice(barrier.price, decimalPlaces)}`)
+      );
+    }
+
+    els.chartTradeMarkers.replaceChildren();
+    for (const record of state.contracts.values()) {
+      if (record.settled || record.symbol !== symbol || !Number.isFinite(record.entryPrice)) continue;
+      const entryIndex = Number.isFinite(record.entryEpoch)
+        ? Math.max(0, ticks.findIndex((tick) => tick.epoch >= record.entryEpoch))
+        : ticks.length - 1;
+      const markerX = xFor(entryIndex < 0 ? 0 : entryIndex);
+      const markerY = yFor(record.entryPrice);
+      els.chartTradeMarkers.append(
+        createChartElement('line', { x1: markerX, x2: markerX, y1: top, y2: bottom, class: 'chart-entry-line' }),
+        createChartElement('circle', { cx: markerX, cy: markerY, r: 4, class: 'chart-entry-marker' })
+      );
+    }
+  }
+
+  function handlePriceTick(tick) {
+    const symbol = tick.symbol || state.chartSymbol;
+    const quote = Number(tick.quote);
+    if (symbol !== state.chartSymbol || !Number.isFinite(quote)) return;
+    state.chartTicks.push({
+      quote,
+      displayQuote: String(tick.quote),
+      epoch: Number.isFinite(Number(tick.epoch)) ? Number(tick.epoch) : Date.now() / 1000
+    });
+    if (state.chartTicks.length > 100) state.chartTicks.shift();
+    setPriceChartStatus(`Live price feed · ${symbol}`, 'live');
+    renderPriceChart();
+  }
+
+  async function updatePriceChartSubscription() {
+    const requestId = ++state.chartRequestSequence;
+    const socket = state.socket;
+    const symbol = els.market.value;
+    const previousSubscription = state.chartSubscriptionId;
+    state.chartSubscriptionId = '';
+    state.chartSymbol = symbol || '';
+    state.chartTicks = [];
+
+    if (previousSubscription && socket && socket.readyState === WebSocket.OPEN) {
+      socketRequest({ forget: previousSubscription }).catch((error) => {
+        logActivity('Chart feed cleanup failed', error.message, 'error');
+      });
+    }
+    if (!state.connected || !symbol || !socket || socket.readyState !== WebSocket.OPEN) {
+      setPriceChartStatus(state.connected ? 'Choose a market to view live prices.' : 'Connect an account to see live prices.');
+      renderPriceChart();
+      return;
+    }
+
+    setPriceChartStatus(`Starting live feed for ${symbol}…`, 'loading');
+    renderPriceChart();
+    try {
+      const response = await socketRequest({ ticks: symbol, subscribe: 1 });
+      const subscriptionId = response.subscription && response.subscription.id;
+      if (requestId !== state.chartRequestSequence || state.socket !== socket || state.chartSymbol !== symbol) {
+        if (subscriptionId) socketRequest({ forget: subscriptionId }).catch(() => {});
+        return;
+      }
+      state.chartSubscriptionId = subscriptionId || '';
+      setPriceChartStatus(`Live price feed · ${symbol}`, 'live');
+      renderPriceChart();
+    } catch (error) {
+      if (requestId !== state.chartRequestSequence || state.socket !== socket) return;
+      setPriceChartStatus(`Live chart unavailable: ${error.message}`, 'error');
+      renderPriceChart();
+    }
   }
 
   function accountCurrency(account) {
@@ -666,6 +886,7 @@
       scheduleQuoteUpdate();
       return;
     }
+    updatePriceChartSubscription();
     if (!await loadMarketContracts(true)) return;
     if (!state.connected) return;
     state.sessionIssue = '';
@@ -1251,6 +1472,7 @@
         state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
         state.openPositions += 1;
         const contractId = String(bought.contract_id);
+        const entryTick = getLatestChartTick(quote.symbol);
         state.contracts.set(contractId, {
           botId: null,
           settled: false,
@@ -1260,6 +1482,10 @@
           symbol: quote.symbol,
           symbolName: quote.symbolName,
           stake: quote.stake,
+          barrier: quote.barrier,
+          barrierTwo: quote.barrierTwo,
+          entryPrice: entryTick ? entryTick.quote : null,
+          entryEpoch: entryTick ? entryTick.epoch : null,
           profit: 0,
           status: 'Open',
           leg: null,
@@ -1267,6 +1493,7 @@
         });
         logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(quote.stake, state.currency)} · #${contractId}`, 'trade');
         renderOpenContracts();
+        renderPriceChart();
         updateSummary();
         watchContract(contractId, null).catch((error) => {
           logActivity('Position update unavailable', `Contract #${contractId}: ${error.message}. Check it in Deriv.`, 'error');
@@ -1317,6 +1544,7 @@
       }
       updateManualButtons();
       scheduleQuoteUpdate();
+      renderPriceChart();
       return;
     }
     if (resetBarriers && !els.stake.dataset.userEdited) {
@@ -1358,6 +1586,7 @@
     }
     updateManualButtons();
     scheduleQuoteUpdate();
+    renderPriceChart();
   }
 
   function updateBalance(balance) {
@@ -1788,6 +2017,7 @@
       state.openPositions += 1;
       if (leg) bot.legsOpen[leg] += 1;
       const symbolInfo = state.symbols.find((item) => item.symbol === bot.symbol);
+      const entryTick = getLatestChartTick(bot.symbol);
       state.contracts.set(String(bought.contract_id), {
         botId: bot.id,
         settled: false,
@@ -1796,6 +2026,10 @@
         symbol: bot.symbol,
         symbolName: symbolInfo ? symbolInfo.name : bot.symbol,
         stake,
+        barrier: contractBarrier,
+        barrierTwo: contractBarrierTwo,
+        entryPrice: entryTick ? entryTick.quote : null,
+        entryEpoch: entryTick ? entryTick.epoch : null,
         profit: 0,
         status: 'Open',
         leg,
@@ -1803,6 +2037,7 @@
       });
       logActivity('Contract purchased', `${bot.name} · ${contractType} · ${formatMoney(stake, state.currency)} · #${bought.contract_id}`, 'trade');
       renderOpenContracts();
+      renderPriceChart();
       if (bot.trades >= bot.maxTrades) {
         bot.status = 'stopped';
         logActivity('Bot stopped', `${bot.name} · per-bot contract purchase limit reached.`);
@@ -1844,6 +2079,11 @@
     if (Number.isFinite(profit)) record.profit = profit;
     if (contract.status) record.status = contract.status;
     if (contract.contract_type) record.contractType = contract.contract_type;
+    if (contract.barrier !== undefined && contract.barrier !== null && contract.barrier !== '') record.barrier = String(contract.barrier);
+    if (contract.barrier2 !== undefined && contract.barrier2 !== null && contract.barrier2 !== '') record.barrierTwo = String(contract.barrier2);
+    const entryPrice = Number(contract.entry_tick);
+    if (contract.entry_tick !== undefined && contract.entry_tick !== null &&
+        contract.entry_tick !== '' && Number.isFinite(entryPrice)) record.entryPrice = entryPrice;
     if (contract.underlying) {
       record.symbol = contract.underlying;
       const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
@@ -1852,6 +2092,7 @@
     if (Number.isFinite(Number(contract.buy_price))) record.stake = Number(contract.buy_price);
     if (contract.date_expiry) record.expiry = contract.date_expiry;
     renderOpenContracts();
+    renderPriceChart();
     if (!(contract.is_sold === 1 || contract.is_sold === true || contract.is_sold === '1') || record.settled) return;
     record.settled = true;
     if (record.trackPnl && Number.isFinite(profit)) state.sessionPnl += profit;
@@ -1865,6 +2106,7 @@
     updateSummary();
     renderBots();
     renderOpenContracts();
+    renderPriceChart();
     logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && Number.isFinite(profit) ? formatMoney(profit, state.currency) : 'not included in this session'}`, record.trackPnl && profit < 0 ? 'error' : 'trade');
 
     if (state.sessionPnl <= -Math.abs(state.lossLimit)) {
@@ -1927,6 +2169,12 @@
     state.socket = null;
     state.manualBusy = false;
     state.quotePreview = null;
+    state.chartRequestSequence += 1;
+    state.chartSubscriptionId = '';
+    state.chartSymbol = '';
+    state.chartTicks = [];
+    setPriceChartStatus('Connect an account to see live prices.');
+    renderPriceChart();
     if (state.quoteTimer) window.clearTimeout(state.quoteTimer);
     state.quoteTimer = null;
     state.quoteRequestSequence += 1;
@@ -2010,6 +2258,39 @@
     renderOpenContracts();
   }
 
+  function updateActiveNavigation() {
+    const links = [...document.querySelectorAll('.side-nav .nav-link')];
+    const hash = window.location.hash.slice(1);
+    const page = hash === 'bots' || hash === 'bot-builder'
+      ? 'bots'
+      : (hash === 'manual-trades' ? 'manual-trades' : 'overview');
+    const navigationPage = hash === 'activity' ? 'activity' : page;
+    const activeLink = links.find((link) => link.dataset.page === navigationPage) || links[0];
+    for (const section of document.querySelectorAll('section[data-page]')) {
+      section.hidden = section.dataset.page !== page;
+    }
+    for (const link of links) {
+      const active = link === activeLink;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    els.pageTitle.textContent = PAGE_TITLES[page];
+    document.title = `${PAGE_TITLES[page]} — Orbit`;
+    if (hash === 'connection' || hash === 'bot-builder' || hash === 'activity') {
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById(hash);
+        if (target) target.scrollIntoView({ block: 'start' });
+      });
+    }
+  }
+
+  for (const link of document.querySelectorAll('.side-nav .nav-link')) {
+    link.addEventListener('click', updateActiveNavigation);
+  }
+  window.addEventListener('hashchange', updateActiveNavigation);
+  updateActiveNavigation();
+
   els.form.addEventListener('submit', handleLoadAccounts);
   els.accountSelect.addEventListener('change', rememberSelectedAccount);
   els.rememberToken.addEventListener('change', () => {
@@ -2024,7 +2305,10 @@
   els.forgetSavedCredentials.addEventListener('click', forgetPatSession);
   els.connect.addEventListener('click', connectAccount);
   els.botForm.addEventListener('submit', addBot);
-  els.market.addEventListener('change', () => loadMarketContracts(true));
+  els.market.addEventListener('change', () => {
+    loadMarketContracts(true);
+    updatePriceChartSubscription();
+  });
   els.tradeMode.addEventListener('change', () => updateTradeTypeFields(true));
   els.contractType.addEventListener('change', () => updateTradeTypeFields(true));
   els.hedgeExpiry.addEventListener('change', () => updateTradeTypeFields(true));
@@ -2038,7 +2322,10 @@
     scheduleQuoteUpdate();
   });
   for (const input of [els.barrier, els.barrierTwo, els.higherBarrier, els.higherBarrierTwo, els.lowerBarrier, els.lowerBarrierTwo]) {
-    input.addEventListener('input', scheduleQuoteUpdate);
+    input.addEventListener('input', () => {
+      scheduleQuoteUpdate();
+      renderPriceChart();
+    });
   }
   els.manualSingle.addEventListener('click', () => executeManualTrade('single'));
   els.manualHigher.addEventListener('click', () => executeManualTrade('higher'));

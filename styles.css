@@ -194,7 +194,6 @@ h1 { margin: 0; font: 700 27px 'Manrope', sans-serif; letter-spacing: -.9px; }
 .input-with-suffix input:focus { outline: none; }
 .input-with-suffix:focus-within { outline: 3px solid rgba(255, 68, 79, .18); outline-offset: 1px; }
 .builder-panel form > #single-contract-fields, .builder-panel form > #hedge-contract-fields, .builder-panel form > #hedge-barrier-fields { grid-column: 1 / -1; }
-.builder-panel form > .quote-manual-panel { grid-column: 1 / -1; }
 .hedge-note { margin: 7px 0 0; color: #9a6b55; font-size: 8px; line-height: 1.5; }
 .barrier-row[hidden] { display: none; }
 .barrier-row > div[hidden] { display: none; }
@@ -228,6 +227,46 @@ h1 { margin: 0; font: 700 27px 'Manrope', sans-serif; letter-spacing: -.9px; }
 .manual-single-actions, .manual-hedge-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .manual-trade-button { min-width: 0; min-height: 34px; padding: 0 8px; font-size: 9px; }
 .manual-hedge-actions[hidden], .manual-single-actions[hidden] { display: none; }
+.manual-trades-section { margin-top: 24px; scroll-margin-top: 18px; }
+.manual-trade-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, .8fr); align-items: start; gap: 14px; }
+.manual-chart-panel { min-width: 0; padding: 16px; }
+.manual-chart-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.manual-chart-header .eyebrow { margin-bottom: 4px; }
+.manual-chart-header h3 { margin: 0; color: #333b3f; font: 700 14px 'Manrope', sans-serif; }
+.chart-price-readout { display: grid; grid-template-columns: auto auto; align-items: center; justify-items: end; gap: 3px 7px; color: #687176; font-size: 9px; text-align: right; }
+.chart-price-readout .status-dot { grid-row: 1; }
+.chart-price-readout #chart-status { grid-column: 2; }
+.chart-price-readout strong { grid-column: 1 / -1; color: #263238; font: 700 20px 'Manrope', sans-serif; }
+.price-chart-viewport { position: relative; min-height: 240px; overflow: hidden; border: 1px solid #e8eded; border-radius: 6px; background: linear-gradient(180deg, #fff 0%, #fbfcfc 100%); }
+.price-chart-svg { display: block; width: 100%; height: auto; min-height: 240px; }
+.chart-grid-line { stroke: #edf0f0; stroke-width: 1; }
+.chart-axis-label { fill: #8a9498; font: 10px 'Segoe UI', sans-serif; }
+.chart-price-line { fill: none; stroke: #00a79e; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.chart-last-marker { fill: #00a79e; stroke: #fff; stroke-width: 2; }
+.chart-barrier-line { stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart-barrier-line.configured { stroke: #ff9a3c; }
+.chart-barrier-line.active { stroke: #ff444f; }
+.chart-barrier-label { font: 10px 'Segoe UI', sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.chart-barrier-label.configured { fill: #b76b17; }
+.chart-barrier-label.active { fill: #c83640; }
+.chart-entry-line { stroke: #6574cd; stroke-width: 1; stroke-dasharray: 2 4; }
+.chart-entry-marker { fill: #6574cd; stroke: #fff; stroke-width: 2; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 20px; color: #778287; font-size: 11px; text-align: center; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 11px; color: #6e787d; font-size: 9px; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { width: 15px; height: 0; border-top: 2px solid; }
+.legend-price { border-color: #00a79e !important; }
+.legend-configured { border-color: #ff9a3c !important; border-top-style: dashed !important; }
+.legend-active { border-color: #ff444f !important; border-top-style: dashed !important; }
+.legend-entry { border-color: #6574cd !important; border-top-style: dotted !important; }
+.manual-trade-side { display: grid; gap: 12px; min-width: 0; }
+.manual-config-note { padding: 13px; }
+.manual-config-note > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.manual-config-note strong { color: #333b3f; font-size: 11px; }
+.manual-config-note span { color: #788186; font-size: 9px; }
+.manual-config-note p { margin: 8px 0; color: #6f797e; font-size: 9px; line-height: 1.5; }
+.manual-config-note .text-button { color: #d83f48; font-size: 9px; font-weight: 650; }
+.manual-trade-side .quote-manual-panel { background: #f7f8f8; }
 .hedge-barrier-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .hedge-barrier-leg { display: grid; align-content: start; gap: 7px; min-width: 0; padding: 9px; border: 1px solid #e5e9e9; border-radius: 5px; background: #fff; }
 .hedge-barrier-leg > strong { color: #454f54; font-size: 10px; }
@@ -335,6 +374,7 @@ h1 { margin: 0; font: 700 27px 'Manrope', sans-serif; letter-spacing: -.9px; }
   .connection-card p, .connection-card a, .sidebar-footer { display: none; }
   .main-content { margin-left: 62px; }
   .bot-layout { grid-template-columns: 1fr; }
+  .manual-trade-layout { grid-template-columns: 1fr; }
   .bot-list { grid-column: 1; grid-row: 2; }
   .builder-panel { grid-column: 1; grid-row: 1; }
   .builder-panel form { grid-template-columns: 1fr 1fr; column-gap: 10px; }
@@ -351,6 +391,10 @@ h1 { margin: 0; font: 700 27px 'Manrope', sans-serif; letter-spacing: -.9px; }
   h1 { font-size: 24px; }
   .heading-subtitle { max-width: 245px; line-height: 1.5; }
   .quote-manual-panel { padding: 10px; }
+  .manual-chart-header { display: grid; }
+  .chart-price-readout { justify-items: start; text-align: left; }
+  .chart-price-readout strong { grid-column: 2; grid-row: 1; font-size: 18px; }
+  .price-chart-viewport, .price-chart-svg { min-height: 190px; }
   .quote-panel-header { display: grid; }
   .quote-status { max-width: none; text-align: left; }
   .quote-results { grid-template-columns: 1fr; }

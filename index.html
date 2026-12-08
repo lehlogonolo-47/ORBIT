@@ -26,13 +26,16 @@
 
       <div class="side-label">WORKSPACE</div>
       <nav class="side-nav" aria-label="Main navigation">
-        <a class="nav-link active" href="#overview" aria-current="page">
+        <a class="nav-link active" href="#overview" data-page="overview" aria-current="page">
           <span class="nav-icon">◫</span> Overview
         </a>
-        <a class="nav-link" href="#bots">
-          <span class="nav-icon">⌘</span> My bots <span class="nav-count" id="nav-bot-count">0</span>
+        <a class="nav-link" href="#bots" data-page="bots" title="Bot trades">
+          <span class="nav-icon">⌘</span> Bot Trades <span class="nav-count" id="nav-bot-count">0</span>
         </a>
-        <a class="nav-link" href="#activity">
+        <a class="nav-link" href="#manual-trades" data-page="manual-trades" title="Manual trades">
+          <span class="nav-icon">⇄</span> Manual Trades
+        </a>
+        <a class="nav-link" href="#activity" data-page="activity">
           <span class="nav-icon">↗</span> Activity
         </a>
       </nav>
@@ -55,7 +58,7 @@
 
     <main class="main-content" id="overview">
       <header class="topbar">
-        <div class="breadcrumb"><span>Workspace</span><span class="crumb-sep">/</span><strong>Overview</strong></div>
+        <div class="breadcrumb"><span>Workspace</span><span class="crumb-sep">/</span><strong id="breadcrumb-page-title">Overview</strong></div>
         <div class="topbar-actions">
           <span class="environment-pill"><span class="environment-dot"></span><span id="environment-label">NOT CONNECTED</span></span>
           <button class="button button-quiet button-small" id="disconnect-button" type="button" hidden>Disconnect</button>
@@ -65,7 +68,7 @@
       </header>
 
       <div class="content-wrap">
-        <section class="page-heading">
+        <section class="page-heading" data-page="overview">
           <div>
             <p class="eyebrow">YOUR TRADING WORKSPACE</p>
             <h1>Bot overview<span class="heading-period">.</span></h1>
@@ -83,7 +86,7 @@
           <span class="banner-live"><span></span> YOU’RE IN CONTROL</span>
         </section>
 
-        <section class="metric-grid" aria-label="Account summary">
+        <section class="metric-grid" data-page="overview" aria-label="Account summary">
           <article class="metric-card balance-card">
             <div class="metric-label">ACCOUNT BALANCE <span class="metric-icon">◉</span></div>
             <div class="metric-value" id="balance-value">—</div>
@@ -106,7 +109,7 @@
           </article>
         </section>
 
-        <section class="live-contracts-section panel" id="live-contracts">
+        <section class="live-contracts-section panel" id="live-contracts" data-page="overview">
           <div class="section-heading section-heading-row">
             <div><p class="eyebrow">POSITION MONITOR</p><h2>Open contracts <span class="heading-count" id="open-contract-count">0</span></h2></div>
             <span class="section-caption">Live status and unrealized P&amp;L</span>
@@ -116,7 +119,7 @@
           </div>
         </section>
 
-        <section class="connection-section panel" id="connection">
+        <section class="connection-section panel" id="connection" data-page="overview">
           <div class="section-heading">
             <div>
               <p class="eyebrow">DERIV ACCOUNT</p>
@@ -163,7 +166,7 @@
           </div>
         </section>
 
-        <section class="bots-section" id="bots">
+        <section class="bots-section" id="bots" data-page="bots">
           <div class="section-heading section-heading-row">
             <div>
               <p class="eyebrow">AUTOMATION</p>
@@ -277,33 +280,6 @@
                   </div>
                 </div>
 
-                <section class="quote-manual-panel" id="quote-manual-panel" aria-label="Payout estimate and manual trades">
-                  <div class="quote-panel-header">
-                    <div><p class="eyebrow">LIVE DERIV QUOTE</p><h4>Possible payout</h4></div>
-                    <span class="quote-status" id="quote-status" role="status">Connect an account to see a live estimate.</span>
-                  </div>
-                  <div class="quote-results" id="quote-results" aria-live="polite">
-                    <p class="quote-empty">Choose a market and contract settings to preview the payout.</p>
-                  </div>
-                  <div class="quote-totals" id="quote-totals" hidden>
-                    <div><span>Combined payout if both legs win</span><strong id="quote-total-payout">—</strong></div>
-                    <div><span>Combined profit if both legs win</span><strong id="quote-total-profit">—</strong></div>
-                  </div>
-                  <p class="quote-disclaimer">Estimates use current Deriv quotes. Payout is conditional on winning; quotes can change and are not guaranteed.</p>
-                  <div class="manual-trade-area">
-                    <div class="manual-trade-heading"><strong>Manual trade</strong><span>One-time orders · no repeat</span></div>
-                    <div class="manual-single-actions" id="manual-single-actions">
-                      <button class="button button-outline manual-trade-button" id="manual-single-button" type="button" disabled>Buy selected contract once</button>
-                    </div>
-                    <div class="manual-hedge-actions" id="manual-hedge-actions" hidden>
-                      <button class="button button-outline manual-trade-button" id="manual-higher-button" type="button" disabled>Buy Higher once</button>
-                      <button class="button button-outline manual-trade-button" id="manual-lower-button" type="button" disabled>Buy Lower once</button>
-                      <button class="button button-primary manual-trade-button" id="manual-both-button" type="button" disabled>Buy both once</button>
-                    </div>
-                    <p class="manual-trade-note">A single Hedge leg uses half the total pair stake; Buy both opens Higher and Lower once at half stake each. Existing position and session-loss limits apply.</p>
-                  </div>
-                </section>
-
                 <div class="strategy-card execution-card">
                   <div class="strategy-icon" aria-hidden="true">↗</div>
                   <div class="strategy-copy"><strong>Immediate · repeat until stopped</strong><span>Starting places the selected contract(s) now. Settled positions are replenished while the bot is running and limits allow.</span></div>
@@ -318,7 +294,79 @@
           </div>
         </section>
 
-        <section class="risk-section panel" id="risk-controls">
+        <section class="manual-trades-section" id="manual-trades" data-page="manual-trades">
+          <div class="section-heading section-heading-row">
+            <div><p class="eyebrow">ONE-TIME ORDERS</p><h2>Manual trades</h2></div>
+            <span class="section-caption">Live market chart · configured barriers · no bot repetition</span>
+          </div>
+          <div class="manual-trade-layout">
+            <section class="manual-chart-panel panel" aria-label="Live market chart">
+              <div class="manual-chart-header">
+                <div>
+                  <p class="eyebrow">LIVE MARKET</p>
+                  <h3 id="chart-market-name">Select a market in Bot Builder</h3>
+                </div>
+                <div class="chart-price-readout">
+                  <span id="chart-status-dot" class="status-dot"></span>
+                  <span id="chart-status" role="status">Connect an account to see live prices.</span>
+                  <strong id="chart-last-price">—</strong>
+                </div>
+              </div>
+              <div class="price-chart-viewport">
+                <svg id="price-chart-svg" class="price-chart-svg" viewBox="0 0 840 320" role="img" aria-label="Live market price chart" hidden>
+                  <g id="chart-grid"></g>
+                  <g id="chart-barrier-lines"></g>
+                  <polyline id="chart-price-line" class="chart-price-line" points=""></polyline>
+                  <g id="chart-trade-markers"></g>
+                  <circle id="chart-last-marker" class="chart-last-marker" r="4"></circle>
+                </svg>
+                <p class="chart-empty" id="chart-empty">Connect a Deriv account to start the live price chart.</p>
+              </div>
+              <div class="chart-legend" aria-label="Chart legend">
+                <span><i class="legend-price"></i>Live price</span>
+                <span><i class="legend-configured"></i>Configured barrier</span>
+                <span><i class="legend-active"></i>Open contract barrier</span>
+                <span><i class="legend-entry"></i>Trade entry</span>
+              </div>
+            </section>
+
+            <aside class="manual-trade-side">
+              <div class="manual-config-note panel">
+                <div><strong>Trade settings</strong><span>Shared with Bot Builder</span></div>
+                <p>Choose the market, contract, stake, duration, and barrier in the builder. The chart and one-time quotes follow those settings.</p>
+                <a class="text-button" href="#bot-builder">Configure trade settings ↗</a>
+              </div>
+              <section class="quote-manual-panel" id="quote-manual-panel" aria-label="Payout estimate and manual trades">
+                <div class="quote-panel-header">
+                  <div><p class="eyebrow">LIVE DERIV QUOTE</p><h4>Possible payout</h4></div>
+                  <span class="quote-status" id="quote-status" role="status">Connect an account to see a live estimate.</span>
+                </div>
+                <div class="quote-results" id="quote-results" aria-live="polite">
+                  <p class="quote-empty">Choose a market and contract settings in Bot Builder to preview the payout.</p>
+                </div>
+                <div class="quote-totals" id="quote-totals" hidden>
+                  <div><span>Combined payout if both legs win</span><strong id="quote-total-payout">—</strong></div>
+                  <div><span>Combined profit if both legs win</span><strong id="quote-total-profit">—</strong></div>
+                </div>
+                <p class="quote-disclaimer">Estimates use current Deriv quotes. Payout is conditional on winning; quotes can change and are not guaranteed.</p>
+                <div class="manual-trade-area">
+                  <div class="manual-trade-heading"><strong>Place a one-time order</strong><span>No repeat</span></div>
+                  <div class="manual-single-actions" id="manual-single-actions">
+                    <button class="button button-outline manual-trade-button" id="manual-single-button" type="button" disabled>Buy selected contract once</button>
+                  </div>
+                  <div class="manual-hedge-actions" id="manual-hedge-actions" hidden>
+                    <button class="button button-outline manual-trade-button" id="manual-higher-button" type="button" disabled>Buy Higher once</button>
+                    <button class="button button-outline manual-trade-button" id="manual-lower-button" type="button" disabled>Buy Lower once</button>
+                    <button class="button button-primary manual-trade-button" id="manual-both-button" type="button" disabled>Buy both once</button>
+                  </div>
+                  <p class="manual-trade-note">A single Hedge leg uses half the total pair stake; Buy both opens Higher and Lower once at half stake each. Existing position and session-loss limits apply.</p>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section class="risk-section panel" id="risk-controls" data-page="overview">
           <div class="section-heading">
             <div><p class="eyebrow">SESSION GUARDRAILS</p><h2>Risk controls</h2></div>
             <span class="risk-status"><span class="status-dot" id="risk-dot"></span><span id="risk-status-text">Waiting for connection</span></span>
@@ -337,7 +385,7 @@
           <div class="risk-warning"><span aria-hidden="true">!</span> New bot and manual orders stop when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
         </section>
 
-        <section class="activity-section" id="activity">
+        <section class="activity-section" id="activity" data-page="overview">
           <div class="section-heading section-heading-row">
             <div><p class="eyebrow">LIVE FEED</p><h2>Recent activity</h2></div>
             <button class="text-button" id="clear-activity-button" type="button">Clear feed</button>
