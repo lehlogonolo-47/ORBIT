@@ -26,17 +26,20 @@
 
       <div class="side-label">WORKSPACE</div>
       <nav class="side-nav" aria-label="Main navigation">
-        <a class="nav-link active" href="#overview" data-page="overview" aria-current="page">
-          <span class="nav-icon">◫</span> Overview
+        <a class="nav-link active" href="#overview" data-page="overview" aria-current="page" title="Overview" aria-label="Overview">
+          <span class="nav-icon" aria-hidden="true">◫</span> Overview
         </a>
-        <a class="nav-link" href="#bots" data-page="bots" title="Bot trades">
-          <span class="nav-icon">⌘</span> Bot Trades <span class="nav-count" id="nav-bot-count">0</span>
+        <a class="nav-link" href="#bots" data-page="bots" title="Bot Trades" aria-label="Bot Trades">
+          <span class="nav-icon" aria-hidden="true">⌘</span> Bot Trades <span class="nav-count" id="nav-bot-count">0</span>
         </a>
-        <a class="nav-link" href="#manual-trades" data-page="manual-trades" title="Manual trades">
-          <span class="nav-icon">⇄</span> Manual Trades
+        <a class="nav-link" href="#manual-trades" data-page="manual-trades" title="Manual Trades" aria-label="Manual Trades">
+          <span class="nav-icon" aria-hidden="true">⇄</span> Manual Trades
         </a>
-        <a class="nav-link" href="#activity" data-page="activity">
-          <span class="nav-icon">↗</span> Activity
+        <a class="nav-link" href="#activity" data-page="activity" title="Activity" aria-label="Activity">
+          <span class="nav-icon" aria-hidden="true">↗</span> Activity
+        </a>
+        <a class="nav-link" href="execution-drawer.html" title="Execution Simulator Demo" aria-label="Execution Simulator Demo">
+          <span class="nav-icon" aria-hidden="true">◎</span> Simulator
         </a>
       </nav>
 
@@ -86,6 +89,11 @@
           <span class="banner-live"><span></span> YOU’RE IN CONTROL</span>
         </section>
 
+        <div class="risk-lock-banner" id="risk-lock-banner" hidden>
+          <span id="risk-lock-message">Trading paused due to an unconfirmed order. Verify open positions before unlocking.</span>
+          <button class="button button-outline" id="unlock-risk-button" type="button">Acknowledge &amp; unlock</button>
+        </div>
+
         <section class="metric-grid" data-page="overview" aria-label="Account summary">
           <article class="metric-card balance-card">
             <div class="metric-label">ACCOUNT BALANCE <span class="metric-icon">◉</span></div>
@@ -129,26 +137,33 @@
           </div>
           <div class="connection-content" id="connection-form-wrap">
             <div class="connection-copy">
-              <h3>Connect with your Deriv credentials</h3>
-              <p>Enter your registered App ID and Personal Access Token to load your Deriv accounts.</p>
-              <div class="security-note"><span aria-hidden="true">⌑</span> Credentials are kept in this tab only when “Remember” is enabled.</div>
+              <h3>Sign in securely with Deriv</h3>
+              <p>Continue to Deriv to sign in and approve access. Orbit never asks for your Deriv email password.</p>
+              <div class="security-note"><span aria-hidden="true">⌑</span> Your authorization is held in a secure, HttpOnly session cookie. You can disconnect without signing out.</div>
             </div>
-            <form class="connect-form" id="credentials-form">
-              <label for="app-id">Deriv App ID</label>
-              <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" placeholder="Enter your registered App ID" required>
-              <label for="api-token">Personal Access Token</label>
-              <div class="token-input">
-                <input id="api-token" name="token" type="password" autocomplete="off" placeholder="Paste your trade-scoped token" required>
-                <span class="lock-icon" aria-hidden="true">⌑</span>
-              </div>
-              <label class="remember-token" for="remember-token">
-                <input id="remember-token" type="checkbox" checked>
-                <span>Remember App ID and token until this tab closes</span>
-              </label>
-              <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
-              <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
-              <p class="form-hint">Use the App ID associated with your Personal Access Token. Find your application at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
-            </form>
+            <div class="connect-form oauth-connect-block" id="oauth-connect-block">
+              <a class="button button-dark connect-submit" id="oauth-login-button" href="/api/oauth/start">Continue with Deriv <span aria-hidden="true">→</span></a>
+              <p class="form-hint" id="oauth-hint">You’ll sign in on Deriv’s secure website and approve trading access. Works across mobile and desktop browsers.</p>
+            </div>
+            <details class="pat-fallback" id="pat-fallback">
+              <summary>Use a Personal Access Token instead</summary>
+              <form class="connect-form" id="credentials-form">
+                <label for="app-id">Numeric Deriv App ID</label>
+                <input id="app-id" name="appId" type="text" inputmode="numeric" maxlength="128" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Numeric ID from your registered application" required>
+                <label for="api-token">Personal Access Token</label>
+                <div class="token-input">
+                  <input id="api-token" name="token" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste a trade-scoped token" required>
+                  <button class="token-toggle" id="toggle-token-visibility" type="button" aria-label="Show token" aria-pressed="false">Show</button>
+                </div>
+                <label class="remember-token" for="remember-token">
+                  <input id="remember-token" type="checkbox">
+                  <span>Remember App ID and token until this tab closes</span>
+                </label>
+                <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
+                <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
+                <p class="form-hint">Use the numeric App ID for your registered application, not its name or OAuth client ID. Create or find it at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
+              </form>
+            </details>
           </div>
           <div class="account-pick" id="account-pick" hidden>
             <div>
@@ -157,7 +172,10 @@
             </div>
             <label class="sr-only" for="account-select">Deriv account</label>
             <select id="account-select"></select>
-            <button class="button button-dark" id="connect-button" type="button">Connect account <span aria-hidden="true">→</span></button>
+            <div class="account-pick-actions">
+              <button class="button button-dark" id="connect-button" type="button">Connect account <span aria-hidden="true">→</span></button>
+              <button class="button button-outline" id="oauth-logout-button" type="button" hidden>Sign out</button>
+            </div>
           </div>
           <div class="connected-summary" id="connected-summary" hidden>
             <span class="connected-check" aria-hidden="true">✓</span>
@@ -244,11 +262,11 @@
                 <div class="form-row barrier-row" id="barrier-fields" hidden>
                   <div>
                     <label for="barrier-input">Barrier</label>
-                    <input id="barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Required by contract">
+                    <input id="barrier-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Required by contract">
                   </div>
                   <div id="barrier-two-field" hidden>
                     <label for="barrier-two-input">Second barrier</label>
-                    <input id="barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Required by contract">
+                    <input id="barrier-two-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Required by contract">
                   </div>
                 </div>
 
@@ -259,22 +277,22 @@
                       <strong>Higher contract</strong>
                       <div id="higher-barrier-field">
                         <label for="higher-barrier-input">Higher barrier</label>
-                        <input id="higher-barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. +0.50">
+                        <input id="higher-barrier-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. +0.50">
                       </div>
                       <div id="higher-barrier-two-field" hidden>
                         <label for="higher-barrier-two-input">Second Higher barrier</label>
-                        <input id="higher-barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Second barrier">
+                        <input id="higher-barrier-two-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Second barrier">
                       </div>
                     </div>
                     <div class="hedge-barrier-leg">
                       <strong>Lower contract</strong>
                       <div id="lower-barrier-field">
                         <label for="lower-barrier-input">Lower barrier</label>
-                        <input id="lower-barrier-input" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. -0.50">
+                        <input id="lower-barrier-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. -0.50">
                       </div>
                       <div id="lower-barrier-two-field" hidden>
                         <label for="lower-barrier-two-input">Second Lower barrier</label>
-                        <input id="lower-barrier-two-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Second barrier">
+                        <input id="lower-barrier-two-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Second barrier">
                       </div>
                     </div>
                   </div>
@@ -405,5 +423,15 @@
     </main>
   </div>
   <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+  <div class="modal-backdrop" id="confirm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-message">
+    <div class="modal-card">
+      <h3 id="confirm-modal-title">Confirm action</h3>
+      <p id="confirm-modal-message"></p>
+      <div class="modal-actions">
+        <button class="button button-outline" id="confirm-modal-cancel" type="button">Cancel</button>
+        <button class="button button-dark" id="confirm-modal-ok" type="button">Continue</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

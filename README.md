@@ -4,17 +4,49 @@ A browser-based prototype for configuring multiple Deriv trading bots. Markets a
 
 ## Run locally
 
-Serve this folder with a local static web server (for example, VS Code Live Server) and open its local URL in a modern browser. No build step or package installation is required. Serving over localhost avoids the browser restrictions that can apply to API requests from `file://` pages.
+Serve this folder with a local static web server (for example, VS Code Live Server or `vercel dev` when testing `/api` OAuth endpoints) and open its local URL in a modern browser. Serving over localhost avoids the browser restrictions that can apply to API requests from `file://` pages.
+
+Run the backend unit tests with Node.js (>= 18):
+
+```sh
+npm test
+```
 
 ## Standalone execution drawer demo
 
-Open `execution-drawer.html` through the same local server to view the independent execution-monitor demo. Its Run button generates simulated trades and updates the Summary, Transactions, and Journal tabs; Reset clears the simulation. This page does not connect to Deriv or place real orders.
+Open `execution-drawer.html` through the same local server (or via the **Simulator** link in the sidebar) to view the independent execution-monitor demo. Its Run button generates simulated trades and updates the Summary, Transactions, and Journal tabs; Reset clears the simulation. This page does not connect to Deriv or place real orders.
 
-## Connect with an App ID and Personal Access Token
+## Connect with Deriv OAuth
 
-Enter the Deriv App ID associated with your Personal Access Token, then select **Load my accounts**. The app sends both values directly to Deriv to retrieve the accounts authorized by that token. When “Remember App ID and token until this tab closes” is checked, the values are stored in `sessionStorage` and account loading resumes after a reload in that tab. They are cleared when the tab session ends or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. Disable the checkbox to keep credentials in memory only.
+The primary sign-in uses a mobile-safe server-side OAuth redirect via `/api/oauth/start`. Users enter their credentials only on Deriv's website and approve the requested `trade` access there—working reliably across both desktop and mobile browsers.
 
-If Deriv rejects the App ID or token, the app displays the response details to help diagnose the connection. Never share your PAT when asking for help.
+1. Register an OAuth 2.0 app in [Deriv for Developers](https://developers.deriv.com/). Add your exact redirect URI (for example `https://orbit-mu-one-87.vercel.app/` in production, or `http://localhost:3000/` locally). Do not include a `#` fragment. Request only the `trade` scope.
+2. In your Vercel project settings (or `.env` locally, see `.env.example`), configure these environment variables:
+   - `DERIV_CLIENT_ID`: the client ID for the registered OAuth app.
+   - `DERIV_REDIRECT_URI`: the exact redirect URI registered with Deriv (no `#` fragment).
+   - `SESSION_SECRET`: a newly generated 32-byte secret encoded as 64 hexadecimal characters (used for AES-256-GCM encryption of the session and PKCE state cookies). Generate one with:
+     ```sh
+     node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+     ```
+     Or in PowerShell:
+     ```powershell
+     $bytes = New-Object byte[] 32
+     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+     [BitConverter]::ToString($bytes).Replace('-', '').ToLower()
+     ```
+     Keep this secret in Vercel environment settings; never commit it.
+3. Redeploy the Vercel project so the static app and its `/api` functions are deployed together.
+4. Open the site, choose **Continue with Deriv**, authorize on Deriv, and select a **demo account** before testing bots.
+
+PKCE state and OAuth access tokens are encrypted into `Secure`, `HttpOnly`, `SameSite=Lax` cookies by the serverless API (`/api/oauth/start` and the callback/session handlers). The browser never stores the OAuth token in `localStorage` or `sessionStorage`, and the app proxies authenticated account-list/OTP requests through its backend. The session survives page reloads until the token expires or you choose **Sign out**. Deriv does not issue refresh tokens, so expired sessions require signing in again.
+
+## Optional Personal Access Token (PAT) fallback
+
+Expand **Use a Personal Access Token instead** in the Connection panel if you prefer connecting directly with an App ID and PAT:
+
+- Enter the numeric App ID for your registered Deriv application (not its name or OAuth client ID) and a trade-scoped PAT, then select **Load my accounts**.
+- Storing credentials in `sessionStorage` is **opt-in** (unchecked by default). When “Remember App ID and token until this tab closes” is checked, the values are stored in `sessionStorage` until the tab closes or you choose **Forget saved PAT**. Page scripts can read session storage, so use this only on a trusted device and never enter a PAT on a public/shared computer. Leave it unchecked to keep credentials in memory only.
+- A `401 invalid application` response means Deriv does not recognize the supplied App ID for that PAT request. Never share your PAT when asking for help.
 
 ## Trading behavior and safeguards
 
