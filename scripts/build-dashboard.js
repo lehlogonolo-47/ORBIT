@@ -28,20 +28,6 @@ async function buildDashboard() {
   fs.rmSync(output, { recursive: true, force: true });
   fs.mkdirSync(output, { recursive: true });
 
-  await esbuild.build({
-    entryPoints: [path.join(root, 'src', 'dashboard', 'main.tsx')],
-    bundle: true,
-    minify: true,
-    sourcemap: true,
-    format: 'iife',
-    platform: 'browser',
-    target: ['es2022'],
-    outdir: output,
-    entryNames: 'assets/[name]',
-    assetNames: 'assets/[name]',
-    jsx: 'automatic'
-  });
-
   for (const file of [...files, 'bot-dashboard.html']) {
     fs.copyFileSync(path.join(root, file), path.join(output, file));
   }
