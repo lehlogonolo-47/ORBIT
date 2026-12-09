@@ -78,6 +78,8 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       SESSION_SECRET: VALID_SECRET
     };
     delete process.env.VERCEL_URL;
+    delete process.env.VERCEL_BRANCH_URL;
+    delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
     global.fetch = ORIGINAL_FETCH;
   });
 
@@ -121,6 +123,26 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       assert.equal(res.getHeader('Location'), 'https://orbit.example.com/api/oauth/start');
       assert.equal(res.getHeader('Cache-Control'), 'no-store, max-age=0');
       assert.equal(getSetCookies(res).length, 0);
+    });
+
+    it('handles Host with default :443 port suffix without a redirect loop', () => {
+      process.env.DERIV_REDIRECT_URI = 'https://orbit-mu-one-87.vercel.app/';
+
+      const res = createMockRes();
+      startHandler({
+        method: 'GET',
+        headers: {
+          host: 'orbit-mu-one-87.vercel.app:443',
+          'x-forwarded-proto': 'https'
+        }
+      }, res);
+
+      assert.equal(res.statusCode, 302);
+      const location = new URL(res.getHeader('Location'));
+      assert.equal(location.origin, 'https://auth.deriv.com');
+      assert.equal(location.pathname, '/oauth2/auth');
+      assert.equal(getSetCookies(res).length, 1);
+      assert.match(getSetCookies(res)[0], /^orbit_oauth_pkce=/);
     });
 
     it('sets encrypted orbit_oauth_pkce cookie, generates valid S256 challenge, and redirects to Deriv', () => {
@@ -250,7 +272,18 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       assert.ok(cookies[0].startsWith('orbit_oauth_pkce=;') && cookies[0].includes('Max-Age=0'));
     });
 
-    it('rejects missing PKCE cookie and missing bodyVerifier with pkce_missing', async () => {
+    it('rejects missing PKCE cookie with pkce_missing even when codeVerifier is supplied in the body', async () => {
+      const verifier = 'a'.repeat(64);
+      let fetchCalled = false;
+      global.fetch = async () => {
+        fetchCalled = true;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ access_token: 'should-not-happen', expires_in: 1800 })
+        };
+      };
+
       const exchangeRes = createMockRes();
       await exchangeHandler({
         method: 'POST',
@@ -258,33 +291,55 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
           origin: 'https://orbit.example.com',
           host: 'orbit.example.com'
         },
-        body: { code: 'auth-code-123', state: 'some-state' }
+        body: { code: 'auth-code-123', state: 'some-state', codeVerifier: verifier }
       }, exchangeRes);
 
+      assert.equal(fetchCalled, false);
       assert.equal(exchangeRes.statusCode, 400);
       assert.equal(exchangeRes.json().code, 'pkce_missing');
     });
 
-    it('supports backward-compatible bodyVerifier fallback when PKCE cookie is absent', async () => {
-      const verifier = 'a'.repeat(64);
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ access_token: 'fallback-token', expires_in: 1800 })
-      });
+    it('rejects oversized (>512 chars) or missing state when PKCE cookie is present', async () => {
+      const startRes = createMockRes();
+      startHandler({
+        method: 'GET',
+        headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' }
+      }, startRes);
 
+      const pkceCookieHeader = extractCookiePair(getSetCookies(startRes)[0]);
       const exchangeRes = createMockRes();
       await exchangeHandler({
         method: 'POST',
         headers: {
           origin: 'https://orbit.example.com',
-          host: 'orbit.example.com'
+          host: 'orbit.example.com',
+          cookie: pkceCookieHeader
         },
-        body: { code: 'auth-code-123', codeVerifier: verifier }
+        body: { code: 'auth-code-123', state: 'x'.repeat(513) }
       }, exchangeRes);
 
-      assert.equal(exchangeRes.statusCode, 200);
-      assert.deepEqual(exchangeRes.json(), { authenticated: true });
+      assert.equal(exchangeRes.statusCode, 400);
+      assert.equal(exchangeRes.json().code, 'pkce_mismatch');
+    });
+
+    it('returns 400 when request body getter throws malformed JSON error', async () => {
+      const req = {
+        method: 'POST',
+        headers: {
+          origin: 'https://orbit.example.com',
+          host: 'orbit.example.com'
+        }
+      };
+      Object.defineProperty(req, 'body', {
+        get() {
+          throw new SyntaxError('Unexpected token in JSON');
+        }
+      });
+
+      const exchangeRes = createMockRes();
+      await exchangeHandler(req, exchangeRes);
+      assert.equal(exchangeRes.statusCode, 400);
+      assert.match(exchangeRes.json().error, /Invalid JSON request body/i);
     });
 
     it('handles non-JSON upstream error responses without throwing SyntaxError', async () => {
@@ -352,8 +407,10 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       );
     });
 
-    it('accepts matching Origin including VERCEL_URL', () => {
+    it('accepts matching Origin including VERCEL_URL, VERCEL_BRANCH_URL, and VERCEL_PROJECT_PRODUCTION_URL', () => {
       process.env.VERCEL_URL = 'orbit-preview-abc.vercel.app';
+      process.env.VERCEL_BRANCH_URL = 'orbit-git-fix-branch.vercel.app';
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'orbit-prod.vercel.app';
 
       assert.doesNotThrow(() => oauthSession.assertSameOrigin({
         headers: { origin: 'https://orbit.example.com' }
@@ -361,6 +418,14 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
 
       assert.doesNotThrow(() => oauthSession.assertSameOrigin({
         headers: { origin: 'https://orbit-preview-abc.vercel.app' }
+      }));
+
+      assert.doesNotThrow(() => oauthSession.assertSameOrigin({
+        headers: { origin: 'https://orbit-git-fix-branch.vercel.app' }
+      }));
+
+      assert.doesNotThrow(() => oauthSession.assertSameOrigin({
+        headers: { origin: 'https://orbit-prod.vercel.app' }
       }));
     });
 
@@ -412,6 +477,18 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       process.env.SESSION_SECRET = 'not-valid-hex';
       assert.throws(
         () => oauthSession.getSession({ headers: { cookie: 'orbit_deriv_session=abc' } }),
+        (err) => err.code === 'CONFIG_ERROR'
+      );
+
+      process.env.SESSION_SECRET = '0'.repeat(64);
+      assert.throws(
+        () => oauthSession.getKey(),
+        (err) => err.code === 'CONFIG_ERROR'
+      );
+
+      process.env.SESSION_SECRET = 'f'.repeat(64);
+      assert.throws(
+        () => oauthSession.getKey(),
         (err) => err.code === 'CONFIG_ERROR'
       );
 
@@ -545,6 +622,159 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
         body: { accountId: 'CR12345' }
       }, otpRes);
       assert.equal(otpRes.statusCode, 504);
+    });
+
+    it('otp handler returns 400 on INVALID_BODY and clears session on upstream 401', async () => {
+      const resCookie = createMockRes();
+      oauthSession.setSessionCookie(
+        resCookie,
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } },
+        'tok-123',
+        3600
+      );
+      const cookieHeader = extractCookiePair(getSetCookies(resCookie)[0]);
+
+      const badReq = {
+        method: 'POST',
+        headers: { origin: 'https://orbit.example.com', cookie: cookieHeader }
+      };
+      Object.defineProperty(badReq, 'body', {
+        get() {
+          throw new SyntaxError('Malformed JSON');
+        }
+      });
+      const badOtpRes = createMockRes();
+      await otpHandler(badReq, badOtpRes);
+      assert.equal(badOtpRes.statusCode, 400);
+      assert.match(badOtpRes.json().error, /Invalid JSON request body/i);
+
+      global.fetch = async () => ({
+        ok: false,
+        status: 401,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify({ error: 'Token expired' })
+      });
+
+      const expiredAccRes = createMockRes();
+      await accountsHandler({
+        method: 'GET',
+        headers: { cookie: cookieHeader, host: 'orbit.example.com', 'x-forwarded-proto': 'https' }
+      }, expiredAccRes);
+      assert.equal(expiredAccRes.statusCode, 401);
+      assert.equal(expiredAccRes.getHeader('Content-Type'), 'application/json; charset=utf-8');
+      assert.ok(
+        getSetCookies(expiredAccRes).some((c) => c.startsWith('orbit_deriv_session=;') && c.includes('Max-Age=0'))
+      );
+
+      const expiredOtpRes = createMockRes();
+      await otpHandler({
+        method: 'POST',
+        headers: { origin: 'https://orbit.example.com', cookie: cookieHeader, host: 'orbit.example.com', 'x-forwarded-proto': 'https' },
+        body: { accountId: 'CR12345' }
+      }, expiredOtpRes);
+      assert.equal(expiredOtpRes.statusCode, 401);
+      assert.ok(
+        getSetCookies(expiredOtpRes).some((c) => c.startsWith('orbit_deriv_session=;') && c.includes('Max-Age=0'))
+      );
+    });
+  });
+
+  describe('getRequestBody hardening', () => {
+    it('rejects malformed JSON getter errors, arrays, Buffers, and >16 KB bodies with 400 INVALID_BODY', () => {
+      const getterReq = {};
+      Object.defineProperty(getterReq, 'body', {
+        get() {
+          throw new SyntaxError('Unexpected end of JSON input');
+        }
+      });
+      assert.throws(
+        () => oauthSession.getRequestBody(getterReq),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY' && err.message === 'Invalid JSON request body.'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: '{not-json' }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: [1, 2, 3] }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: '[1,2,3]' }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: Buffer.from('{"a":1}') }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: JSON.stringify({ data: 'x'.repeat(16385) }) }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.throws(
+        () => oauthSession.getRequestBody({ body: Buffer.alloc(16385, 65) }),
+        (err) => err.status === 400 && err.code === 'INVALID_BODY'
+      );
+
+      assert.deepEqual(oauthSession.getRequestBody({ body: '{"code":"ok"}' }), { code: 'ok' });
+    });
+  });
+
+  describe('forwardDerivResponse hardening', () => {
+    it('converts non-JSON HTML upstream responses to 502 application/json and caps at 512 KB', async () => {
+      const htmlRes = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        htmlRes,
+        {
+          status: 503,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => '<html><body>WAF Challenge</body></html>'
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(htmlRes.statusCode, 502);
+      assert.equal(htmlRes.getHeader('Content-Type'), 'application/json; charset=utf-8');
+      assert.equal(htmlRes.getHeader('Cache-Control'), 'no-store, max-age=0');
+      assert.match(htmlRes.json().error, /non-JSON response/i);
+
+      const bigRes = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        bigRes,
+        {
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({ data: 'a'.repeat(524289) })
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(bigRes.statusCode, 502);
+      assert.equal(bigRes.getHeader('Content-Type'), 'application/json; charset=utf-8');
+    });
+
+    it('clears orbit_deriv_session on upstream 401 and forwards valid JSON with application/json', async () => {
+      const res401 = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        res401,
+        {
+          status: 401,
+          headers: new Headers({ 'content-type': 'text/plain' }),
+          text: async () => JSON.stringify({ error: 'unauthorized' })
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(res401.statusCode, 401);
+      assert.equal(res401.getHeader('Content-Type'), 'application/json; charset=utf-8');
+      assert.equal(res401.getHeader('Cache-Control'), 'no-store, max-age=0');
+      assert.deepEqual(res401.json(), { error: 'unauthorized' });
+      const cookies = getSetCookies(res401);
+      assert.equal(cookies.length, 1);
+      assert.ok(cookies[0].startsWith('orbit_deriv_session=;') && cookies[0].includes('Max-Age=0'));
     });
   });
 });

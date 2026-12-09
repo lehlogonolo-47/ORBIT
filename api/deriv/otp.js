@@ -37,10 +37,13 @@ module.exports = async (req, res) => {
       15000
     );
 
-    return await forwardDerivResponse(res, response);
+    return await forwardDerivResponse(res, response, req);
   } catch (error) {
     if (error && error.code === 'CONFIG_ERROR') {
       return sendJson(res, 503, { error: publicErrorMessage(error) });
+    }
+    if (error && error.status === 400) {
+      return sendJson(res, 400, { error: publicErrorMessage(error, 'Invalid JSON request body.') });
     }
     if (error && error.status === 403) {
       return sendJson(res, 403, { error: publicErrorMessage(error) });

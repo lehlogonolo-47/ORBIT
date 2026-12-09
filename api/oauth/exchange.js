@@ -13,8 +13,6 @@ const {
   setSessionCookie
 } = require('../../lib/oauth-session');
 
-const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
-
 module.exports = async (req, res) => {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -24,7 +22,7 @@ module.exports = async (req, res) => {
   try {
     assertSameOrigin(req);
     const { clientId, redirectUri } = getConfig();
-    const { code, state, codeVerifier: bodyVerifier } = getRequestBody(req);
+    const { code, state } = getRequestBody(req);
 
     if (typeof code !== 'string' || code.length === 0 || code.length > 4096) {
       return sendJson(res, 400, { error: 'Invalid OAuth callback data. Please sign in again.' });
@@ -33,23 +31,21 @@ module.exports = async (req, res) => {
     const pkce = getPkceCookie(req);
     clearPkceCookie(res, req);
 
-    let codeVerifier;
-    if (pkce) {
-      if (typeof state !== 'string' || !safeEqual(pkce.state, state)) {
-        return sendJson(res, 400, {
-          error: 'Your Deriv sign-in verification expired or did not match. Please try signing in again.',
-          code: 'pkce_mismatch'
-        });
-      }
-      codeVerifier = pkce.codeVerifier;
-    } else if (typeof bodyVerifier === 'string' && PKCE_VERIFIER_PATTERN.test(bodyVerifier)) {
-      codeVerifier = bodyVerifier;
-    } else {
+    if (!pkce) {
       return sendJson(res, 400, {
         error: 'Your sign-in session did not carry over to this browser tab. Please tap Continue with Deriv again in your main browser (Safari/Chrome) or use a Personal Access Token.',
         code: 'pkce_missing'
       });
     }
+
+    if (typeof state !== 'string' || state.length === 0 || state.length > 512 || !safeEqual(pkce.state, state)) {
+      return sendJson(res, 400, {
+        error: 'Your Deriv sign-in verification expired or did not match. Please try signing in again.',
+        code: 'pkce_mismatch'
+      });
+    }
+
+    const codeVerifier = pkce.codeVerifier;
 
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
@@ -92,6 +88,9 @@ module.exports = async (req, res) => {
   } catch (error) {
     if (error && error.code === 'CONFIG_ERROR') {
       return sendJson(res, 503, { error: publicErrorMessage(error) });
+    }
+    if (error && error.status === 400) {
+      return sendJson(res, 400, { error: publicErrorMessage(error, 'Invalid JSON request body.') });
     }
     if (error && error.status === 403) {
       return sendJson(res, 403, { error: publicErrorMessage(error) });

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const {
   getConfig,
+  normalizeHost,
   publicErrorMessage,
   sendJson,
   setPkceCookie
@@ -38,8 +39,8 @@ module.exports = (req, res) => {
     return setNoCacheRedirect(res, '/?oauth_error=not_configured');
   }
 
-  const requestHost = req.headers && typeof req.headers.host === 'string' ? req.headers.host : '';
-  if (!config.isLocalhost && requestHost && requestHost.toLowerCase() !== config.redirectHost.toLowerCase()) {
+  const requestHost = normalizeHost(req.headers && req.headers.host);
+  if (!config.isLocalhost && requestHost && requestHost !== normalizeHost(config.redirectHost)) {
     return setNoCacheRedirect(res, `${config.redirectOrigin}/api/oauth/start`);
   }
 

@@ -114,6 +114,7 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 .metric-label { display: flex; align-items: center; justify-content: space-between; color: #89958e; font: 500 9px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: .5px; }
 .metric-icon { color: #ff6972; font: 15px 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif; }
 .metric-value { margin-top: 11px; color: #1d2c23; font: 700 22px 'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif; letter-spacing: -.8px; }
+.metric-value.negative { color: #d83f48; }
 .metric-unit { color: #96a19b; font: 500 12px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: 0; }
 .metric-note { display: flex; align-items: center; gap: 6px; margin-top: 7px; color: #88948d; font-size: 9px; }
 .metric-dot, .status-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: #abb6af; }
@@ -204,7 +205,53 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 .input-with-suffix input { flex: 1; width: 20px; height: 100%; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: #26352c; font-size: 10px; }
 .input-with-suffix input:focus { outline: none; }
 .input-with-suffix:focus-within { outline: 3px solid rgba(255, 68, 79, .18); outline-offset: 1px; }
-.builder-panel form > #single-contract-fields, .builder-panel form > #hedge-contract-fields, .builder-panel form > #hedge-barrier-fields { grid-column: 1 / -1; }
+.builder-panel form > #single-contract-fields,
+.builder-panel form > #hedge-contract-fields,
+.builder-panel form > #hedge-barrier-fields,
+.builder-panel form > #hedge-options-group,
+.builder-panel form > .batch-row,
+.builder-panel form > .advanced-bot-options { grid-column: 1 / -1; }
+
+.preset-bar { display: grid; gap: 7px; margin-top: 10px; padding: 10px; border: 1px solid #e6e9e9; border-radius: 6px; background: #f8f9fa; }
+.preset-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+.preset-bar-row select { width: 100%; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid #d9dede; border-radius: 5px; background: #fff; color: #333; font-size: 10px; }
+.preset-bar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.preset-bar-actions .button { flex: 1 1 0; min-height: 26px; font-size: 9px; }
+
+.hedge-options-group { display: grid; gap: 9px; padding: 10px; border: 1px solid #e5e9e9; border-radius: 6px; background: #fafbfb; }
+.hedge-options-group[hidden],
+#gap-lock-offset-wrap[hidden],
+#asymmetric-stake-wrap[hidden],
+#trigger-param-wrap[hidden],
+#stake-steps-wrap[hidden],
+.scan-results[hidden] { display: none; }
+
+.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 2px !important; color: #4a5257; cursor: pointer; font-size: 10px !important; font-weight: 600 !important; }
+.checkbox-row input[type="checkbox"] { width: 15px !important; height: 15px !important; flex: 0 0 15px; margin: 0; accent-color: #ff444f; }
+
+.scanner-box { display: grid; gap: 8px; padding: 9px; border: 1px solid #e2e7e7; border-radius: 6px; background: #fff; }
+.scanner-box-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.scanner-gate-field { min-width: 0; }
+.scanner-gate-field label { display: block; margin: 0 0 5px; }
+.scanner-box-top .button { min-height: 37px; white-space: nowrap; }
+.scanner-check { font-size: 9px !important; color: #555f64; }
+
+.scan-results { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; border-top: 1px solid #edf0f0; }
+.scan-pill { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border: 1px solid #d9dede; border-radius: 999px; background: #f8f9fa; color: #4c565b; font-size: 9px; font-weight: 650; transition: background .15s, border-color .15s, transform .15s; }
+.scan-pill:hover { transform: translateY(-1px); background: #fff; }
+.scan-pill.is-profitable { border-color: #b7e2d1; background: #edf9f3; color: #19744d; }
+.scan-pill.is-best { border-color: #19744d; background: #19744d; color: #fff; box-shadow: 0 2px 6px rgba(25, 116, 77, .18); }
+.scan-pill.is-unprofitable { border-color: #f0d3d5; background: #fff5f6; color: #b5454e; }
+
+.batch-row { display: grid; gap: 5px; }
+.batch-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.batch-row-head label { margin: 0; }
+.batch-risk-hint { color: #6e787d; font-size: 9px; font-weight: 600; }
+
+.advanced-bot-options { border: 1px solid #e5e9e9; border-radius: 6px; background: #f8f9fa; padding: 8px 10px; }
+.advanced-bot-options summary { color: #3c4448; font-size: 10px; font-weight: 700; cursor: pointer; list-style-position: inside; }
+.advanced-bot-body { display: grid; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid #e6e9e9; }
+.advanced-bot-body label { display: block; margin: 0 0 5px; }
 .hedge-note { margin: 7px 0 0; color: #9a6b55; font-size: 8px; line-height: 1.5; }
 .barrier-row[hidden] { display: none; }
 .barrier-row > div[hidden] { display: none; }
@@ -230,6 +277,15 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 .quote-totals { display: grid; gap: 6px; padding: 9px; border: 1px solid #dfe7e6; border-radius: 5px; background: #eef7f6; }
 .quote-totals > div + div { padding-top: 6px; border-top: 1px solid #d8e6e4; }
 .quote-totals strong { color: #176f69; font-size: 10px; }
+.quote-totals-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.quote-totals-header > span:first-child { color: #343c40; font-size: 9px; font-weight: 700; }
+.payoff-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; background: #e8eded; color: #4c565b; font-size: 8px; font-weight: 700; letter-spacing: .3px; }
+.payoff-badge.good { background: #dff4ea; color: #19744d; }
+.payoff-badge.warn { background: #ffe9eb; color: #c03943; }
+.payoff-scenarios { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px 0 2px; border-top: 1px solid #d8e6e4; }
+.payoff-scenario-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 7px; border: 1px solid #d9e7e5; border-radius: 4px; background: rgba(255, 255, 255, .75); }
+.payoff-scenario-item span { color: #697378; font-size: 8px; line-height: 1.3; }
+.payoff-scenario-item strong { color: #2d383c; font-size: 10px; font-weight: 700; }
 .quote-disclaimer, .manual-trade-note { margin: 0; color: #70797e; font-size: 8px; line-height: 1.5; }
 .manual-trade-area { display: grid; gap: 8px; padding-top: 9px; border-top: 1px solid #e1e5e5; }
 .manual-trade-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -316,13 +372,14 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 
 .risk-section { margin-top: 23px; padding: 17px 19px 16px; }
 .risk-intro { max-width: 780px; margin: 8px 0 15px; color: #7d8981; font-size: 9px; line-height: 1.6; }
-.risk-controls-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.risk-controls-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 .risk-setting { min-height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #e9eeea; border-radius: 5px; }
 .risk-setting > div:first-child { display: flex; flex-direction: column; gap: 4px; }
 .risk-setting strong { color: #4c5a51; font-size: 9px; }
 .risk-setting small { color: #919c95; font-size: 8px; line-height: 1.4; }
-.risk-input { width: 100px; flex: 0 0 100px; }
-.risk-input input { width: 45px; border: 0; outline: 0; background: transparent; color: #48574e; font-size: 10px; }
+.risk-input { width: 106px; flex: 0 0 106px; }
+.risk-input input { width: 48px; border: 0; outline: 0; background: transparent; color: #48574e; font-size: 10px; }
+.risk-compact-num { width: 46px; height: 26px; padding: 0 4px; border: 1px solid #d7dede; border-radius: 5px; background: #fff; color: #405348; font: 600 10px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; text-align: center; }
 .stepper { display: flex; align-items: center; gap: 10px; }
 .stepper button { width: 25px; height: 25px; border: 1px solid #dfe7e1; border-radius: 4px; background: white; color: #597162; font-size: 14px; }
 .stepper output { min-width: 14px; color: #405348; font: 600 10px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; text-align: center; }
@@ -392,7 +449,7 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
   .builder-panel { grid-column: 1; grid-row: 1; }
   .builder-panel form { grid-template-columns: 1fr 1fr; column-gap: 10px; }
   .builder-heading { grid-column: 1 / -1; }
-  .builder-panel form > label, .builder-panel form > input, .builder-panel form > select, .builder-panel form > .input-with-suffix, .builder-panel form > .strategy-card, .builder-panel form > .builder-submit, .builder-panel form > .builder-footnote, .builder-panel form > #single-contract-fields, .builder-panel form > #hedge-contract-fields { grid-column: 1 / -1; }
+  .builder-panel form > label, .builder-panel form > input, .builder-panel form > select, .builder-panel form > .input-with-suffix, .builder-panel form > .strategy-card, .builder-panel form > .builder-submit, .builder-panel form > .builder-footnote, .builder-panel form > #single-contract-fields, .builder-panel form > #hedge-contract-fields, .builder-panel form > #hedge-options-group, .builder-panel form > .batch-row, .builder-panel form > .advanced-bot-options { grid-column: 1 / -1; }
   .builder-panel form > .form-row { grid-column: 1 / -1; }
 }
 @media (max-width: 580px) {
@@ -578,20 +635,26 @@ h2 { color: #282d30; }
   select,
   textarea,
   .connect-form input:not([type="checkbox"]),
-  .builder-panel input,
+  .builder-panel input:not([type="checkbox"]),
   .builder-panel select,
+  .preset-bar-row select,
   .account-pick select,
   .input-with-suffix input,
-  .risk-input input {
+  .risk-input input,
+  .risk-compact-num {
     font-size: 16px;
   }
   .connect-form input:not([type="checkbox"]),
-  .builder-panel input,
+  .builder-panel input:not([type="checkbox"]),
   .builder-panel select,
+  .preset-bar-row select,
   .account-pick select {
     min-height: 40px;
     height: auto;
   }
+  .risk-compact-num { width: 56px; min-height: 38px; }
+  .scanner-box-top { grid-template-columns: 1fr; }
+  .payoff-scenarios { grid-template-columns: 1fr; }
   .input-with-suffix { height: 40px; }
 }
 

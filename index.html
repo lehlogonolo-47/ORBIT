@@ -8,7 +8,6 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
   <title>Orbit — Deriv Bot Studio</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -208,6 +207,22 @@
                 <span class="builder-icon" aria-hidden="true">✳</span>
                 <div><p class="eyebrow">CONFIGURATION</p><h3>Build a bot</h3></div>
               </div>
+              <div class="preset-bar" id="preset-bar" aria-label="Bot configuration presets">
+                <div class="preset-bar-row">
+                  <label class="sr-only" for="preset-select">Saved presets</label>
+                  <select id="preset-select" aria-label="Saved bot presets">
+                    <option value="">Load a saved preset…</option>
+                  </select>
+                  <button class="button button-quiet button-small" id="load-preset-button" type="button">Load</button>
+                  <button class="button button-outline button-small" id="save-preset-button" type="button">Save</button>
+                </div>
+                <div class="preset-bar-actions">
+                  <button class="button button-quiet button-small" id="delete-preset-button" type="button">Delete</button>
+                  <button class="button button-quiet button-small" id="export-presets-button" type="button">Export</button>
+                  <button class="button button-quiet button-small" id="import-presets-button" type="button">Import</button>
+                  <input type="file" id="import-presets-file" accept=".json,application/json" hidden>
+                </div>
+              </div>
               <form id="bot-form">
                 <label for="bot-name">Bot name</label>
                 <input id="bot-name" type="text" maxlength="32" value="Trend scout" required>
@@ -222,7 +237,7 @@
                     <label for="trade-mode-select">Trade mode</label>
                     <select id="trade-mode-select">
                       <option value="single">Single contract</option>
-                      <option value="hedge">Hedge · Higher + Lower</option>
+                      <option value="hedge">Dual-Leg Hedge · 2 Simultaneous Trades</option>
                     </select>
                   </div>
                   <div>
@@ -238,12 +253,79 @@
                   </select>
                 </div>
 
+                <div class="hedge-options-group" id="hedge-options-group" hidden>
+                  <div class="form-row">
+                    <div>
+                      <label for="hedge-pair-select">Pair type</label>
+                      <select id="hedge-pair-select">
+                        <option value="rise_fall">Rise + Fall (Best on Step Index even ticks &gt;200%)</option>
+                        <option value="higher_lower">Higher + Lower (Custom barriers)</option>
+                        <option value="even_odd">Even + Odd (Digits)</option>
+                        <option value="over_under">Over + Under (Digit strangle)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="hedge-cycle-select">Pair cycle mode</label>
+                      <select id="hedge-cycle-select">
+                        <option value="synchronized">Synchronized pairs (wait for both to settle)</option>
+                        <option value="rolling">Rolling hedge (replace each leg immediately)</option>
+                        <option value="gap_lock">Staggered Gap-Lock (Rise/Fall corridor)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-row" id="gap-lock-offset-wrap" hidden>
+                    <div>
+                      <label for="gap-lock-offset-input">Gap-Lock trigger offset</label>
+                      <input id="gap-lock-offset-input" type="number" min="0.05" step="0.05" value="0.20">
+                    </div>
+                    <div>
+                      <label for="gap-lock-max-ticks-input">Max wait ticks</label>
+                      <input id="gap-lock-max-ticks-input" type="number" min="1" max="20" step="1" value="4">
+                    </div>
+                  </div>
+
+                  <label class="checkbox-row" for="asymmetric-stake-toggle">
+                    <input id="asymmetric-stake-toggle" type="checkbox">
+                    <span>Asymmetric stakes (custom Leg A / Leg B amounts)</span>
+                  </label>
+
+                  <div class="form-row" id="asymmetric-stake-wrap" hidden>
+                    <div>
+                      <label for="stake-leg-a-input">Leg A stake</label>
+                      <input id="stake-leg-a-input" type="number" min="0.35" step="0.01" value="1">
+                    </div>
+                    <div>
+                      <label for="stake-leg-b-input">Leg B stake</label>
+                      <input id="stake-leg-b-input" type="number" min="0.35" step="0.01" value="1">
+                    </div>
+                  </div>
+
+                  <div class="scanner-box" id="payout-scanner-box">
+                    <div class="scanner-box-top">
+                      <div class="scanner-gate-field">
+                        <label for="min-profit-pct-input">Min net profit % per win</label>
+                        <div class="input-with-suffix">
+                          <input id="min-profit-pct-input" type="number" min="0" max="500" step="1" value="5">
+                          <span>%</span>
+                        </div>
+                      </div>
+                      <button class="button button-outline button-small" id="scan-payouts-button" type="button">Scan ticks for &gt;200% payout</button>
+                    </div>
+                    <label class="checkbox-row scanner-check" for="auto-optimize-ticks">
+                      <input id="auto-optimize-ticks" type="checkbox" checked>
+                      <span>Auto-find profitable ticks (&gt;200%) before each bot cycle</span>
+                    </label>
+                    <div class="scan-results" id="scan-results" hidden></div>
+                  </div>
+                </div>
+
                 <div id="hedge-contract-fields" hidden>
                   <label for="hedge-expiry-select">Hedge contract duration group</label>
                   <select id="hedge-expiry-select" disabled>
                     <option value="">Choose a market with Higher/Lower contracts</option>
                   </select>
-                  <p class="hedge-note">Opens Higher and Lower together, splitting the total stake equally. A hedge does not guarantee a profit.</p>
+                  <p class="hedge-note">Opens both legs simultaneously, splitting the configured pair stake. A hedge does not guarantee a profit.</p>
                 </div>
 
                 <div class="form-row">
@@ -257,6 +339,14 @@
                       <option value="t">Ticks</option>
                     </select>
                   </div>
+                </div>
+
+                <div class="batch-row">
+                  <div class="batch-row-head">
+                    <label for="batch-count-input">Simultaneous orders (1–10)</label>
+                    <span class="batch-risk-hint" id="batch-risk-hint">1 pair per cycle</span>
+                  </div>
+                  <input id="batch-count-input" type="number" min="1" max="10" step="1" value="1">
                 </div>
 
                 <div class="form-row barrier-row" id="barrier-fields" hidden>
@@ -297,6 +387,37 @@
                     </div>
                   </div>
                 </div>
+
+                <details class="advanced-bot-options" id="advanced-bot-options">
+                  <summary>Advanced Bot Customization</summary>
+                  <div class="advanced-bot-body">
+                    <div>
+                      <label for="entry-trigger-select">Entry trigger</label>
+                      <select id="entry-trigger-select">
+                        <option value="immediate">Immediate</option>
+                        <option value="tick_streak">Step / Tick streak</option>
+                        <option value="volatility_squeeze">Volatility squeeze</option>
+                        <option value="digit_streak">Even/Odd digit streak</option>
+                      </select>
+                    </div>
+                    <div id="trigger-param-wrap" hidden>
+                      <label for="trigger-param-input" id="trigger-param-label">Streak length</label>
+                      <input id="trigger-param-input" type="number" step="any" value="3">
+                    </div>
+                    <div>
+                      <label for="stake-strategy-select">Stake engine</label>
+                      <select id="stake-strategy-select">
+                        <option value="fixed">Fixed stake</option>
+                        <option value="paroli">Paroli · Profit compounding</option>
+                        <option value="smart_recovery">Capped Smart Recovery</option>
+                      </select>
+                    </div>
+                    <div id="stake-steps-wrap" hidden>
+                      <label for="stake-steps-input" id="stake-steps-label">Max compounding steps</label>
+                      <input id="stake-steps-input" type="number" min="1" max="5" step="1" value="2">
+                    </div>
+                  </div>
+                </details>
 
                 <div class="strategy-card execution-card">
                   <div class="strategy-icon" aria-hidden="true">↗</div>
@@ -363,6 +484,15 @@
                   <p class="quote-empty">Choose a market and contract settings in Bot Builder to preview the payout.</p>
                 </div>
                 <div class="quote-totals" id="quote-totals" hidden>
+                  <div class="quote-totals-header">
+                    <span>3-Scenario Payoff Preview</span>
+                    <span class="payoff-badge" id="quote-payoff-badge">—</span>
+                  </div>
+                  <div class="payoff-scenarios">
+                    <div class="payoff-scenario-item"><span>Leg A only wins P&amp;L</span><strong id="quote-single-leg-a">—</strong></div>
+                    <div class="payoff-scenario-item"><span>Leg B only wins P&amp;L</span><strong id="quote-single-leg-b">—</strong></div>
+                    <div class="payoff-scenario-item"><span>Both-lose (tie/dead-zone) P&amp;L</span><strong id="quote-deadzone-loss">—</strong></div>
+                  </div>
                   <div><span>Combined payout if both legs win</span><strong id="quote-total-payout">—</strong></div>
                   <div><span>Combined profit if both legs win</span><strong id="quote-total-profit">—</strong></div>
                 </div>
@@ -396,8 +526,25 @@
               <div class="input-with-suffix risk-input"><span id="risk-currency-prefix">—</span><input id="loss-limit-input" type="number" min="0.01" step="0.01" value="10" aria-label="Session loss limit"></div>
             </div>
             <div class="risk-setting">
-              <div><strong>Maximum open positions</strong><small>Limits simultaneous bot and manual trades.</small></div>
-              <div class="stepper"><button id="position-minus" type="button" aria-label="Decrease position limit">−</button><output id="position-limit-value">2</output><button id="position-plus" type="button" aria-label="Increase position limit">+</button></div>
+              <div><strong>Maximum open positions</strong><small>Limits simultaneous bot and manual trades (up to 20).</small></div>
+              <div class="stepper">
+                <button id="position-minus" type="button" aria-label="Decrease position limit">−</button>
+                <output id="position-limit-value">2</output>
+                <button id="position-plus" type="button" aria-label="Increase position limit">+</button>
+                <input id="max-positions-input" class="risk-compact-num" type="number" min="1" max="20" step="1" value="2" aria-label="Maximum open positions">
+              </div>
+            </div>
+            <div class="risk-setting">
+              <div><strong>Take profit</strong><small>Stop all bots once session P&amp;L reaches target.</small></div>
+              <div class="input-with-suffix risk-input"><span aria-hidden="true">+</span><input id="take-profit-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Take profit target"></div>
+            </div>
+            <div class="risk-setting">
+              <div><strong>Trailing profit lock</strong><small>Lock gains if profit drops this much from peak.</small></div>
+              <div class="input-with-suffix risk-input"><span aria-hidden="true">↘</span><input id="trailing-stop-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Trailing profit lock"></div>
+            </div>
+            <div class="risk-setting">
+              <div><strong>Max streak losses</strong><small>Pause trading after consecutive losing cycles.</small></div>
+              <div class="input-with-suffix risk-input"><input id="max-consec-losses-input" type="number" min="0" max="50" step="1" value="0" placeholder="Off" aria-label="Max streak losses"><span>streak</span></div>
             </div>
           </div>
           <div class="risk-warning"><span aria-hidden="true">!</span> New bot and manual orders stop when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
@@ -433,5 +580,7 @@
       </div>
     </div>
   </div>
+  <script src="strategy-engine.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

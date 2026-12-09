@@ -24,7 +24,7 @@ module.exports = async (req, res) => {
       headers: { Authorization: `Bearer ${session.token}` }
     }, 15000);
 
-    return await forwardDerivResponse(res, response);
+    return await forwardDerivResponse(res, response, req);
   } catch (error) {
     if (error && error.code === 'CONFIG_ERROR') {
       return sendJson(res, 503, { error: publicErrorMessage(error) });
