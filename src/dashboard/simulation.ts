@@ -27,8 +27,21 @@ export function validateConfiguration(config: BotConfiguration): string[] {
   if (['higher_lower', 'touch_no_touch'].includes(config.tradeType) && !config.barrier.trim()) {
     errors.push('Barrier is required for this trade type.');
   }
+  if (config.tradeType === 'rise_fall' && !['rise', 'fall'].includes(config.prediction)) {
+    errors.push('Select a Rise or Fall direction.');
+  }
+  if (config.tradeType === 'touch_no_touch' && !['touch', 'no_touch'].includes(config.prediction)) {
+    errors.push('Select Touch or No Touch.');
+  }
+  if (config.tradeType === 'even_odd' && !['even', 'odd'].includes(config.prediction)) {
+    errors.push('Select Even or Odd.');
+  }
   if (['matches_differs', 'over_under'].includes(config.tradeType) && config.prediction === '') {
     errors.push('Prediction is required for this trade type.');
+  }
+  if (['matches_differs', 'over_under'].includes(config.tradeType) &&
+      (!Number.isInteger(config.digitPrediction) || config.digitPrediction < 0 || config.digitPrediction > 9)) {
+    errors.push('Target digit must be between 0 and 9.');
   }
   return errors;
 }

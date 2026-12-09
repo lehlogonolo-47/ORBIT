@@ -8,25 +8,6 @@ export const MARKET_CATEGORIES: Array<{ value: MarketCategory; label: string }> 
   { value: 'crypto', label: 'Cryptocurrencies' }
 ];
 
-export const MARKET_OPTIONS: MarketOption[] = [
-  { value: 'R_10', label: 'Volatility 10 Index', category: 'synthetic', submarket: 'Volatility' },
-  { value: 'R_25', label: 'Volatility 25 Index', category: 'synthetic', submarket: 'Volatility' },
-  { value: 'R_50', label: 'Volatility 50 Index', category: 'synthetic', submarket: 'Volatility' },
-  { value: 'R_75', label: 'Volatility 75 Index', category: 'synthetic', submarket: 'Volatility' },
-  { value: 'R_100', label: 'Volatility 100 Index', category: 'synthetic', submarket: 'Volatility' },
-  { value: '1HZ100V', label: 'Volatility 100 (1s) Index', category: 'synthetic', submarket: '1-second' },
-  { value: 'frxEURUSD', label: 'EUR/USD', category: 'forex', submarket: 'Major pairs' },
-  { value: 'frxGBPUSD', label: 'GBP/USD', category: 'forex', submarket: 'Major pairs' },
-  { value: 'frxUSDJPY', label: 'USD/JPY', category: 'forex', submarket: 'Major pairs' },
-  { value: 'OTC_HANG', label: 'Hong Kong 50', category: 'stock', submarket: 'Asia' },
-  { value: 'OTC_GDAXI', label: 'Germany 40', category: 'stock', submarket: 'Europe' },
-  { value: 'OTC_SPC', label: 'US 500', category: 'stock', submarket: 'Americas' },
-  { value: 'WLDAUD', label: 'Gold/USD', category: 'commodity', submarket: 'Metals' },
-  { value: 'frxXAGUSD', label: 'Silver/USD', category: 'commodity', submarket: 'Metals' },
-  { value: 'cryBTCUSD', label: 'Bitcoin/USD', category: 'crypto', submarket: 'Digital assets' },
-  { value: 'cryETHUSD', label: 'Ethereum/USD', category: 'crypto', submarket: 'Digital assets' }
-];
-
 export const TRADE_TYPES: Array<{ value: TradeType; label: string; description: string }> = [
   { value: 'rise_fall', label: 'Rise/Fall', description: 'Predict whether the exit price is higher or lower.' },
   { value: 'higher_lower', label: 'Higher/Lower', description: 'Predict whether the exit price is above or below a barrier.' },
@@ -47,6 +28,41 @@ const CATEGORY_TRADE_TYPES: Record<MarketCategory, TradeType[]> = {
 export function getAvailableTradeTypes(category: MarketCategory): typeof TRADE_TYPES {
   const allowed = new Set(CATEGORY_TRADE_TYPES[category]);
   return TRADE_TYPES.filter((tradeType) => allowed.has(tradeType.value));
+}
+
+export function categorizeMarket(item: Record<string, unknown>): MarketCategory {
+  const value = [
+    item.market,
+    item.market_display_name,
+    item.submarket,
+    item.submarket_display_name,
+    item.symbol
+  ].filter(Boolean).join(' ').toLowerCase();
+  if (/synthetic|volatility|boom|crash|jump|step index|range break|dex/.test(value)) return 'synthetic';
+  if (/crypto|bitcoin|ethereum|btc|eth|litecoin|ripple/.test(value)) return 'crypto';
+  if (/commodity|metal|gold|silver|oil|palladium/.test(value)) return 'commodity';
+  if (/stock|index|hang seng|german|us 500|uk 100|japan|france|spain/.test(value)) return 'stock';
+  return 'forex';
+}
+
+export function normalizeMarketOptions(items: Array<Record<string, unknown>>): MarketOption[] {
+  return items
+    .filter((item) => item.underlying_symbol || item.symbol)
+    .map((item) => {
+      const value = String(item.underlying_symbol || item.symbol || '');
+      const label = String(item.underlying_symbol_name || item.display_name || item.name || value);
+      const submarket = String(item.submarket_display_name || item.submarket || 'Other');
+      return {
+        value,
+        label,
+        category: categorizeMarket(item),
+        submarket,
+        exchangeOpen: item.exchange_is_open !== false && item.exchange_open !== false
+      };
+    })
+    .filter((item) => item.value && item.label)
+    .filter((item, index, values) => values.findIndex((other) => other.value === item.value) === index)
+    .sort((a, b) => a.category.localeCompare(b.category) || a.submarket.localeCompare(b.submarket) || a.label.localeCompare(b.label));
 }
 
 export const TIMEZONES = [

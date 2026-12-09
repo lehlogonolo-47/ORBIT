@@ -10,7 +10,10 @@ export function loadDashboardState(): DashboardState {
     throw new Error('Saved dashboard data has an invalid format.');
   }
   return {
-    configurations: parsed.configurations,
+    configurations: parsed.configurations.map((configuration) => ({
+      ...configuration,
+      digitPrediction: Number.isInteger(configuration.digitPrediction) ? configuration.digitPrediction : 5
+    })),
     sessions: parsed.sessions,
     activeConfigurationId: parsed.activeConfigurationId ?? null
   };

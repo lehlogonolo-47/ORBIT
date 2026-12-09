@@ -1,12 +1,13 @@
-import { MARKET_OPTIONS, TRADE_TYPES } from '../data';
-import type { BotConfiguration } from '../types';
+import { TRADE_TYPES } from '../data';
+import type { BotConfiguration, MarketOption } from '../types';
 
 interface ConfigurationSummaryProps {
   config: BotConfiguration;
+  marketOptions: MarketOption[];
 }
 
-export function ConfigurationSummary({ config }: ConfigurationSummaryProps) {
-  const symbol = MARKET_OPTIONS.find((item) => item.value === config.symbol)?.label ?? 'Not selected';
+export function ConfigurationSummary({ config, marketOptions }: ConfigurationSummaryProps) {
+  const symbol = marketOptions.find((item) => item.value === config.symbol)?.label ?? 'Not selected';
   const tradeType = TRADE_TYPES.find((item) => item.value === config.tradeType)?.label ?? 'Not selected';
   const schedule = !config.scheduleEnabled || config.scheduleMode === 'immediate'
     ? 'Start immediately'

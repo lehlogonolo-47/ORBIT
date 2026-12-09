@@ -29,7 +29,9 @@ The dedicated **Bot Dashboard** link in the sidebar opens a React + TypeScript c
 - Create, edit, duplicate, delete and independently run multiple saved configurations.
 - Pause, resume and stop simulations while viewing hypothetical outcomes and execution logs.
 - Persist configurations in the separate `orbit_bot_dashboard_v1` local-storage namespace.
-- The dashboard never submits Deriv orders or performs financial transactions.
+- Loads every currently active Deriv symbol from the public market-data endpoint.
+- Shows live demo/real account balances and supports explicit one-contract live execution.
+- Live execution requires account connection and confirmation; real-account trades can lose funds.
 
 Run the dashboard locally with:
 

@@ -23,6 +23,23 @@ export interface MarketOption {
   label: string;
   category: MarketCategory;
   submarket: string;
+  exchangeOpen: boolean;
+}
+
+export interface DerivAccount {
+  id: string;
+  accountType: 'demo' | 'real';
+  currency: string;
+  label: string;
+}
+
+export interface DerivConnection {
+  account: DerivAccount;
+  balance: number | null;
+  currency: string;
+  connected: boolean;
+  connecting: boolean;
+  error: string;
 }
 
 export interface BotConfiguration {
@@ -38,6 +55,7 @@ export interface BotConfiguration {
   currency: 'USD' | 'EUR' | 'GBP' | 'AUD';
   barrier: string;
   prediction: string;
+  digitPrediction: number;
   scheduleEnabled: boolean;
   scheduleMode: ScheduleMode;
   startDate: string;

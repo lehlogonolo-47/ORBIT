@@ -1,10 +1,12 @@
-import { MARKET_OPTIONS, TRADE_TYPES } from '../data';
+import { TRADE_TYPES } from '../data';
 import type { BotConfiguration, SimulationSession } from '../types';
 
 interface BotLibraryProps {
   configurations: BotConfiguration[];
+  marketOptions: import('../types').MarketOption[];
   sessions: SimulationSession[];
   activeId: string | null;
+  executionMode: 'simulation' | 'live';
   onSelect: (id: string) => void;
   onCreate: () => void;
   onDuplicate: (id: string) => void;
@@ -22,8 +24,10 @@ function statusLabel(session?: SimulationSession): string {
 
 export function BotLibrary({
   configurations,
+  marketOptions,
   sessions,
   activeId,
+  executionMode,
   onSelect,
   onCreate,
   onDuplicate,
@@ -52,7 +56,7 @@ export function BotLibrary({
         )}
         {configurations.map((config) => {
           const session = sessions.find((item) => item.configurationId === config.id);
-          const symbol = MARKET_OPTIONS.find((item) => item.value === config.symbol)?.label ?? config.symbol;
+          const symbol = marketOptions.find((item) => item.value === config.symbol)?.label ?? config.symbol;
           const tradeType = TRADE_TYPES.find((item) => item.value === config.tradeType)?.label ?? config.tradeType;
           const canRun = !session || (session.status === 'stopped' && !config.onceOnly);
           return (
@@ -73,7 +77,9 @@ export function BotLibrary({
                   <button type="button" onClick={() => onResume(config.id)}>Resume</button>
                 )}
                 {canRun && (
-                  <button type="button" onClick={() => onRun(config.id)}>Run simulation</button>
+                  <button type="button" onClick={() => onRun(config.id)}>
+                    {executionMode === 'live' ? 'Execute live trade' : 'Run simulation'}
+                  </button>
                 )}
                 {session && ['running', 'paused', 'scheduled'].includes(session.status) && (
                   <button type="button" onClick={() => onStop(config.id)}>Stop</button>

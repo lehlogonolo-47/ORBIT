@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
-import { getAvailableTradeTypes, MARKET_CATEGORIES, MARKET_OPTIONS, TIMEZONES } from '../data';
-import type { BotConfiguration, DurationUnit, MarketCategory, ScheduleFormat, ScheduleMode, TradeType } from '../types';
+import { getAvailableTradeTypes, MARKET_CATEGORIES, TIMEZONES } from '../data';
+import type { BotConfiguration, DurationUnit, MarketCategory, MarketOption, ScheduleFormat, ScheduleMode, TradeType } from '../types';
 import { Field } from './Field';
 import { Panel } from './Panel';
 import { Toggle } from './Toggle';
 
 interface ConfigurationFormProps {
   config: BotConfiguration;
+  marketOptions: MarketOption[];
   errors: string[];
   isEditing: boolean;
   onChange: (patch: Partial<BotConfiguration>) => void;
@@ -30,6 +31,7 @@ function to24Hour(hour: number, meridiem: 'AM' | 'PM', format: ScheduleFormat): 
 
 export function ConfigurationForm({
   config,
+  marketOptions,
   errors,
   isEditing,
   onChange,
@@ -37,21 +39,21 @@ export function ConfigurationForm({
   onReset
 }: ConfigurationFormProps) {
   const submarkets = useMemo(
-    () => [...new Set(MARKET_OPTIONS.filter((item) => item.category === config.marketCategory).map((item) => item.submarket))],
-    [config.marketCategory]
+    () => [...new Set(marketOptions.filter((item) => item.category === config.marketCategory).map((item) => item.submarket))],
+    [config.marketCategory, marketOptions]
   );
   const symbols = useMemo(
-    () => MARKET_OPTIONS.filter(
+    () => marketOptions.filter(
       (item) => item.category === config.marketCategory && item.submarket === config.submarket
     ),
-    [config.marketCategory, config.submarket]
+    [config.marketCategory, config.submarket, marketOptions]
   );
   const availableTradeTypes = useMemo(() => getAvailableTradeTypes(config.marketCategory), [config.marketCategory]);
 
   const updateCategory = (marketCategory: MarketCategory) => {
-    const nextSubmarkets = [...new Set(MARKET_OPTIONS.filter((item) => item.category === marketCategory).map((item) => item.submarket))];
+    const nextSubmarkets = [...new Set(marketOptions.filter((item) => item.category === marketCategory).map((item) => item.submarket))];
     const submarket = nextSubmarkets[0] ?? '';
-    const symbol = MARKET_OPTIONS.find((item) => item.category === marketCategory && item.submarket === submarket)?.value ?? '';
+    const symbol = marketOptions.find((item) => item.category === marketCategory && item.submarket === submarket)?.value ?? '';
     const available = getAvailableTradeTypes(marketCategory);
     const tradeType = available.some((item) => item.value === config.tradeType)
       ? config.tradeType
@@ -60,7 +62,7 @@ export function ConfigurationForm({
   };
 
   const updateSubmarket = (submarket: string) => {
-    const symbol = MARKET_OPTIONS.find(
+    const symbol = marketOptions.find(
       (item) => item.category === config.marketCategory && item.submarket === submarket
     )?.value ?? '';
     onChange({ submarket, symbol });
@@ -95,7 +97,11 @@ export function ConfigurationForm({
           </Field>
           <Field label="Trading symbol" htmlFor="symbol">
             <select id="symbol" value={config.symbol} onChange={(event) => onChange({ symbol: event.target.value })}>
-              {symbols.map((symbol) => <option key={symbol.value} value={symbol.value}>{symbol.label}</option>)}
+              {symbols.map((symbol) => (
+                <option key={symbol.value} value={symbol.value} disabled={!symbol.exchangeOpen}>
+                  {symbol.label} ({symbol.value}){symbol.exchangeOpen ? '' : ' · Closed'}
+                </option>
+              ))}
             </select>
           </Field>
         </div>
@@ -112,7 +118,7 @@ export function ConfigurationForm({
               type="button"
               key={tradeType.value}
               className={`trade-option ${config.tradeType === tradeType.value ? 'selected' : ''}`}
-              onClick={() => onChange({ tradeType: tradeType.value, barrier: '', prediction: '' })}
+              onClick={() => onChange({ tradeType: tradeType.value, barrier: '', prediction: '', digitPrediction: 5 })}
             >
               <span>{tradeType.label}</span>
               <small>{tradeType.description}</small>
@@ -133,17 +139,64 @@ export function ConfigurationForm({
         )}
         {needsPrediction(config.tradeType) && (
           <div className="conditional-fields">
-            <Field label="Prediction" htmlFor="prediction">
-              <select id="prediction" value={config.prediction} onChange={(event) => onChange({ prediction: event.target.value })}>
-                <option value="">Select prediction</option>
-                {config.tradeType === 'matches_differs'
-                  ? Array.from({ length: 10 }, (_, digit) => <option key={digit} value={String(digit)}>{digit}</option>)
-                  : (
+            <div className="field-grid">
+              <Field label={config.tradeType === 'matches_differs' ? 'Match type' : 'Prediction'} htmlFor="prediction">
+                <select id="prediction" value={config.prediction} onChange={(event) => onChange({ prediction: event.target.value })}>
+                  <option value="">Select prediction</option>
+                  {config.tradeType === 'matches_differs' ? (
+                    <>
+                      <option value="matches">Matches</option>
+                      <option value="differs">Differs</option>
+                    </>
+                  ) : (
                     <>
                       <option value="over">Over</option>
                       <option value="under">Under</option>
                     </>
                   )}
+                </select>
+              </Field>
+              <Field label="Target digit" htmlFor="digit-prediction">
+                <select
+                  id="digit-prediction"
+                  value={config.digitPrediction}
+                  onChange={(event) => onChange({ digitPrediction: Number(event.target.value) })}
+                >
+                  {Array.from({ length: 10 }, (_, digit) => <option key={digit} value={digit}>{digit}</option>)}
+                </select>
+              </Field>
+            </div>
+          </div>
+        )}
+        {config.tradeType === 'rise_fall' && (
+          <div className="conditional-fields">
+            <Field label="Direction" htmlFor="prediction">
+              <select id="prediction" value={config.prediction} onChange={(event) => onChange({ prediction: event.target.value })}>
+                <option value="">Select direction</option>
+                <option value="rise">Rise</option>
+                <option value="fall">Fall</option>
+              </select>
+            </Field>
+          </div>
+        )}
+        {config.tradeType === 'touch_no_touch' && (
+          <div className="conditional-fields">
+            <Field label="Outcome" htmlFor="prediction">
+              <select id="prediction" value={config.prediction} onChange={(event) => onChange({ prediction: event.target.value })}>
+                <option value="">Select outcome</option>
+                <option value="touch">Touch</option>
+                <option value="no_touch">No Touch</option>
+              </select>
+            </Field>
+          </div>
+        )}
+        {config.tradeType === 'even_odd' && (
+          <div className="conditional-fields">
+            <Field label="Prediction" htmlFor="prediction">
+              <select id="prediction" value={config.prediction} onChange={(event) => onChange({ prediction: event.target.value })}>
+                <option value="">Select prediction</option>
+                <option value="even">Even</option>
+                <option value="odd">Odd</option>
               </select>
             </Field>
           </div>

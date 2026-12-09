@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AccountBar } from './components/AccountBar';
 import { BotLibrary } from './components/BotLibrary';
 import { ConfigurationForm } from './components/ConfigurationForm';
 import { ConfigurationSummary } from './components/ConfigurationSummary';
@@ -13,8 +14,14 @@ import {
   tickSimulation,
   validateConfiguration
 } from './simulation';
+import {
+  DerivTradingConnection,
+  fetchActiveSymbols,
+  loadDerivAccounts,
+  type AuthContext
+} from './deriv';
 import { cloneConfiguration, loadDashboardState, saveDashboardState } from './storage';
-import type { BotConfiguration, DashboardState, SimulationSession } from './types';
+import type { BotConfiguration, DashboardState, DerivAccount, DerivConnection, MarketOption, SimulationSession } from './types';
 
 function todayString(): string {
   const now = new Date();
@@ -36,6 +43,7 @@ function createDefaultConfiguration(): BotConfiguration {
     currency: 'USD',
     barrier: '',
     prediction: '',
+    digitPrediction: 5,
     scheduleEnabled: false,
     scheduleMode: 'immediate',
     startDate: todayString(),
@@ -71,6 +79,55 @@ export default function App() {
   });
   const [errors, setErrors] = useState<string[]>([]);
   const [storageError, setStorageError] = useState(initial.error);
+  const [marketOptions, setMarketOptions] = useState<MarketOption[]>([]);
+  const [marketError, setMarketError] = useState('');
+  const [accounts, setAccounts] = useState<DerivAccount[]>([]);
+  const [auth, setAuth] = useState<AuthContext | null>(null);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [connection, setConnection] = useState<DerivConnection>({
+    account: { id: '', accountType: 'demo', currency: 'USD', label: '' },
+    balance: null,
+    currency: 'USD',
+    connected: false,
+    connecting: false,
+    error: ''
+  });
+  const [executionMode, setExecutionMode] = useState<'simulation' | 'live'>('simulation');
+  const [liveConnection, setLiveConnection] = useState<DerivTradingConnection | null>(null);
+  const [pendingLiveConfig, setPendingLiveConfig] = useState<BotConfiguration | null>(null);
+  const [liveBusy, setLiveBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchActiveSymbols(), loadDerivAccounts()])
+      .then(([symbols, accountData]) => {
+        if (!active) return;
+        setMarketOptions(symbols);
+        setAccounts(accountData.accounts);
+        setAuth(accountData.auth);
+        const demo = accountData.accounts.find((account) => account.accountType === 'demo');
+        setSelectedAccountId(demo?.id ?? accountData.accounts[0]?.id ?? '');
+        setDraft((current) => {
+          if (symbols.some((symbol) => symbol.value === current.symbol)) return current;
+          const first = symbols.find((symbol) => symbol.category === current.marketCategory) ?? symbols[0];
+          if (!first) return current;
+          return {
+            ...current,
+            marketCategory: first.category,
+            submarket: first.submarket,
+            symbol: first.value
+          };
+        });
+      })
+      .catch((error) => {
+        if (active) setMarketError(error instanceof Error ? error.message : 'Could not load Deriv markets.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => () => liveConnection?.disconnect(), [liveConnection]);
 
   useEffect(() => {
     try {
@@ -167,11 +224,108 @@ export default function App() {
     }
     const existing = findSession(state.sessions, configurationId);
     if (existing && config.onceOnly) return;
+    if (executionMode === 'live') {
+      if (!connection.connected) {
+        setConnection((current) => ({ ...current, error: 'Connect a demo or real Deriv account before executing a live trade.' }));
+        return;
+      }
+      if (config.currency !== connection.currency) {
+        setConnection((current) => ({
+          ...current,
+          error: `Set the configuration currency to ${connection.currency} for this account.`
+        }));
+        return;
+      }
+      setPendingLiveConfig(config);
+      return;
+    }
     const session = createSimulationSession(config);
     setState((current) => ({
       ...current,
       sessions: [...current.sessions.filter((item) => item.configurationId !== configurationId), session]
     }));
+  };
+
+  const connectAccount = async () => {
+    const account = accounts.find((item) => item.id === selectedAccountId);
+    if (!account || !auth) return;
+    liveConnection?.disconnect();
+    setConnection({
+      account,
+      balance: null,
+      currency: account.currency,
+      connected: false,
+      connecting: true,
+      error: ''
+    });
+    try {
+      const nextConnection = new DerivTradingConnection(
+        auth,
+        account,
+        (balance, currency) => setConnection((current) => ({ ...current, balance, currency })),
+        (message) => setConnection((current) => ({ ...current, error: message }))
+      );
+      await nextConnection.connect();
+      setLiveConnection(nextConnection);
+      setConnection((current) => ({ ...current, connected: true, connecting: false }));
+    } catch (error) {
+      setConnection((current) => ({
+        ...current,
+        connecting: false,
+        error: error instanceof Error ? error.message : 'Could not connect to Deriv.'
+      }));
+    }
+  };
+
+  const disconnectAccount = () => {
+    liveConnection?.disconnect();
+    setLiveConnection(null);
+    setConnection((current) => ({
+      ...current,
+      balance: null,
+      connected: false,
+      connecting: false,
+      error: ''
+    }));
+  };
+
+  const executeLiveTrade = async () => {
+    if (!pendingLiveConfig || !liveConnection || !connection.connected) return;
+    setLiveBusy(true);
+    try {
+      const result = await liveConnection.executeContract(pendingLiveConfig);
+      const now = new Date().toISOString();
+      const session: SimulationSession = {
+        id: createId('live-session'),
+        configurationId: pendingLiveConfig.id,
+        status: 'completed',
+        startedAt: now,
+        scheduledFor: null,
+        pausedAt: null,
+        stoppedAt: now,
+        iterations: 1,
+        hypotheticalPnl: 0,
+        logs: [{
+          id: createId('log'),
+          timestamp: now,
+          level: 'success',
+          message: `Live contract confirmed: #${result.contractId}. Payout ${result.payout.toFixed(2)} ${connection.currency}.`
+        }]
+      };
+      setState((current) => ({
+        ...current,
+        sessions: [...current.sessions.filter((item) => item.configurationId !== pendingLiveConfig.id), session]
+      }));
+      setPendingLiveConfig(null);
+    } catch (error) {
+      setConnection((current) => ({
+        ...current,
+        error: error instanceof Error ? error.message : 'The live trade could not be completed.'
+      }));
+      setPendingLiveConfig(null);
+    } finally {
+      setLiveBusy(false);
+    }
   };
 
   const updateSession = (configurationId: string, updater: (session: SimulationSession) => SimulationSession) => {
@@ -214,18 +368,40 @@ export default function App() {
             <h1>Configuration dashboard<span>.</span></h1>
           </div>
           <div className="topbar-actions">
-            <span className="environment-chip">SIMULATION MODE</span>
+            <div className="execution-mode" aria-label="Execution mode">
+              <button
+                type="button"
+                className={executionMode === 'simulation' ? 'selected' : ''}
+                onClick={() => setExecutionMode('simulation')}
+              >Simulation</button>
+              <button
+                type="button"
+                className={executionMode === 'live' ? 'selected' : ''}
+                onClick={() => setExecutionMode('live')}
+              >Live trade</button>
+            </div>
             <a href="/index.html" className="button secondary">Exit dashboard</a>
           </div>
         </header>
+        <AccountBar
+          accounts={accounts}
+          connection={connection}
+          selectedAccountId={selectedAccountId}
+          onSelectAccount={setSelectedAccountId}
+          onConnect={connectAccount}
+          onDisconnect={disconnectAccount}
+        />
 
         <div className="dashboard-content">
           {storageError && <div className="storage-error" role="alert">{storageError}</div>}
+          {marketError && <div className="storage-error" role="alert">{marketError}</div>}
           <div className="workspace-layout">
             <BotLibrary
               configurations={state.configurations}
+              marketOptions={marketOptions}
               sessions={state.sessions}
               activeId={state.activeConfigurationId}
+              executionMode={executionMode}
               onSelect={selectConfiguration}
               onCreate={createConfiguration}
               onDuplicate={duplicateConfiguration}
@@ -251,6 +427,7 @@ export default function App() {
               </div>
               <ConfigurationForm
                 config={draft}
+                marketOptions={marketOptions}
                 errors={errors}
                 isEditing={Boolean(activeConfiguration)}
                 onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
@@ -258,13 +435,32 @@ export default function App() {
                 onReset={createConfiguration}
               />
             </div>
-            <ConfigurationSummary config={draft} />
+            <ConfigurationSummary config={draft} marketOptions={marketOptions} />
           </div>
           <div id="activity">
             <SessionActivity configurations={state.configurations} sessions={state.sessions} />
           </div>
         </div>
       </main>
+      {pendingLiveConfig && (
+        <div className="modal-backdrop" role="presentation">
+          <div className="live-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="live-confirm-title">
+            <p className="panel-eyebrow">Confirm live execution</p>
+            <h2 id="live-confirm-title">Execute on {connection.account.accountType} account?</h2>
+            <p>
+              This will request one {pendingLiveConfig.tradeType.replaceAll('_', ' ')} contract for
+              {' '}{pendingLiveConfig.stake.toFixed(2)} {pendingLiveConfig.currency} on {pendingLiveConfig.symbol}.
+              {connection.account.accountType === 'real' && ' Real funds can be lost.'}
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="button secondary" disabled={liveBusy} onClick={() => setPendingLiveConfig(null)}>Cancel</button>
+              <button type="button" className="button primary" disabled={liveBusy} onClick={executeLiveTrade}>
+                {liveBusy ? 'Submitting…' : connection.account.accountType === 'real' ? 'Confirm real trade' : 'Confirm demo trade'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
