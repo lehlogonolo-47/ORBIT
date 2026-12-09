@@ -69,6 +69,9 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
 }
 
 async function getAuthContext(): Promise<AuthContext | null> {
+  if (window.location.hostname === 'localhost' && window.location.port === '4173') {
+    return readPatAuth();
+  }
   try {
     const response = await fetch('/api/deriv/accounts', { credentials: 'same-origin' });
     if (response.ok) return { mode: 'oauth', appId: '', token: '' };

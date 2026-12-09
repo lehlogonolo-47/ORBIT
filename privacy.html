@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How Orbit handles account authentication, browser storage and trading data.">
+  <title>Privacy | Orbit</title>
+  <link rel="stylesheet" href="trust.css">
+</head>
+<body>
+  <main class="trust-page">
+    <a class="brand" href="/">ORBIT</a>
+    <p class="eyebrow">Privacy notice</p>
+    <h1>Your account data stays protected.</h1>
+    <section>
+      <h2>Authentication</h2>
+      <p>Deriv OAuth tokens are encrypted in secure, HttpOnly, SameSite cookies by the Orbit server. Orbit never receives or stores your Deriv password. Personal Access Tokens are used only when you explicitly choose the PAT option and are not sent to third parties.</p>
+    </section>
+    <section>
+      <h2>Browser storage</h2>
+      <p>Bot configurations are stored locally in your browser under a dedicated storage key. PAT credentials are stored in session storage only when you opt in and are cleared when the tab closes or you choose Forget saved PAT.</p>
+    </section>
+    <section>
+      <h2>Trading data</h2>
+      <p>Market data is requested directly from Deriv. Orbit does not sell personal data or use advertising trackers. Account balances and trading requests are sent only to the Deriv APIs required for the selected account.</p>
+    </section>
+    <section>
+      <h2>Control</h2>
+      <p>You can disconnect, sign out, clear saved credentials and delete locally saved configurations at any time.</p>
+    </section>
+    <a class="back-link" href="/">← Return to Orbit</a>
+  </main>
+</body>
+</html>

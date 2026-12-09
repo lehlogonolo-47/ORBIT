@@ -743,6 +743,14 @@ h2 { color: #282d30; }
   .modal-actions .button { width: 100%; }
   .toast-region { top: 64px; right: 12px; left: 12px; bottom: auto; }
   .toast { max-width: none; width: 100%; }
+  .page-footer { flex-wrap: wrap; gap: 8px 14px; }
+  .page-footer > span { width: 100%; }
+  .topbar-actions .help-link { display: none; }
+  .connection-content, .account-pick { grid-template-columns: minmax(0, 1fr); }
+  .connection-content { gap: 14px; }
+  .connect-submit, .account-pick-actions .button { min-height: 44px; }
+  .button, .bot-action, .manual-trade-button, .text-button { min-height: 44px; }
+  input:not([type="checkbox"]), select, textarea { font-size: 16px; }
 }
 
 @media (max-width: 420px) {

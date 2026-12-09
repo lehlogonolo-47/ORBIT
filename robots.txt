@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://orbit-mu-one-87.vercel.app/sitemap.xml

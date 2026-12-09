@@ -14,7 +14,14 @@ const files = [
   'dtrader-chart.js',
   'execution-drawer.html',
   'execution-drawer.css',
-  'execution-drawer.js'
+  'execution-drawer.js',
+  'privacy.html',
+  'safety.html',
+  'robots.txt',
+  'security.txt',
+  'sitemap.xml',
+  'trust.css',
+  'favicon.svg'
 ];
 
 async function buildDashboard() {

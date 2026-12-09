@@ -219,8 +219,11 @@ a { color: inherit; text-decoration: none; }
 }
 
 @media (max-width: 540px) {
+  .dashboard-topbar { align-items: flex-start; flex-direction: column; gap: 10px; }
   .dashboard-topbar h1 { font-size: 17px; }
   .dashboard-topbar p { display: none; }
+  .dashboard-topbar .topbar-actions { width: 100%; }
+  .dashboard-topbar .topbar-actions > .button { margin-left: auto; }
   .dashboard-topbar .button { min-height: 32px; padding: 0 9px; font-size: 9px; }
   .execution-mode button { padding: 0 6px; font-size: 8px; }
   .account-bar { grid-template-columns: 1fr; }
@@ -235,4 +238,19 @@ a { color: inherit; text-decoration: none; }
   .summary-panel dl div { grid-template-columns: 90px 1fr; }
   .summary-panel dd { text-align: right; }
   .session-summary { align-items: flex-start; }
+  .trade-option, .bot-card-actions button, .button { min-height: 44px; }
+  .bot-card-actions button { flex: 1 1 calc(50% - 4px); }
+  .field input, .field select, .account-selector select { min-height: 44px; font-size: 16px; }
+  .modal-actions { flex-direction: column-reverse; }
+  .modal-actions .button { width: 100%; }
+}
+
+@media (max-width: 380px) {
+  .dashboard-sidebar { padding-inline: 8px; }
+  .dashboard-brand { gap: 0; }
+  .brand-symbol { width: 32px; height: 32px; }
+  .dashboard-sidebar nav { gap: 2px; }
+  .nav-item { padding-inline: 7px; }
+  .execution-mode { width: 100%; }
+  .execution-mode button { min-width: 0; }
 }
