@@ -4,27 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#F4F4F6">
-  <meta name="description" content="Standalone simulated bot execution and monitoring drawer.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
-  <title>Bot execution monitor — Orbit</title>
+  <meta name="description" content="Real Deriv historical tick backtester and offline bot execution monitor.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss://api.derivws.com; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+  <title>Historical Tick Backtester — Orbit</title>
   <link rel="stylesheet" href="execution-drawer.css">
-  <script src="execution-drawer.js" defer></script>
 </head>
 <body>
   <main class="demo-shell">
     <header class="demo-heading">
       <a class="brand-link" href="index.html" aria-label="Return to Orbit dashboard">
         <span class="brand-mark" aria-hidden="true">O</span>
-        <span><strong>orbit</strong><small>BOT EXECUTION</small></span>
+        <span><strong>orbit</strong><small>TICK BACKTESTER &amp; SIM</small></span>
       </a>
-      <span class="simulation-badge"><span aria-hidden="true"></span> SIMULATION ONLY</span>
+      <span class="simulation-badge"><span aria-hidden="true"></span> DERIV TICKS + OFFLINE SIM</span>
     </header>
 
-    <section class="execution-drawer" id="execution-drawer" aria-label="Bot execution and monitoring">
+    <section class="execution-drawer" id="execution-drawer" aria-label="Bot execution and historical backtester">
       <header class="drawer-header">
         <div class="drawer-title">
           <span class="drawer-title-icon" aria-hidden="true">⌘</span>
-          <span>Execution monitor</span>
+          <span>Historical Backtester &amp; Execution Monitor</span>
         </div>
         <button class="collapse-toggle" id="collapse-toggle" type="button" aria-label="Collapse drawer" aria-expanded="true" aria-controls="drawer-content">
           <span aria-hidden="true">⌄</span>
@@ -33,6 +32,89 @@
       </header>
 
       <div class="drawer-content" id="drawer-content">
+        <section class="backtest-config-bar" id="backtest-config-bar" aria-label="Backtest configuration">
+          <div class="bt-field">
+            <label for="bt-market">Market</label>
+            <select id="bt-market">
+              <option value="stpRNG">Step 100 Index (stpRNG)</option>
+              <option value="R_10">Volatility 10 (R_10)</option>
+              <option value="R_25">Volatility 25 (R_25)</option>
+              <option value="R_50">Volatility 50 (R_50)</option>
+              <option value="R_75">Volatility 75 (R_75)</option>
+              <option value="R_100">Volatility 100 (R_100)</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label for="bt-strategy">Strategy</label>
+            <select id="bt-strategy">
+              <option value="dual_rise_fall">Dual-Leg · Rise + Fall</option>
+              <option value="dual_higher_lower">Dual-Leg · Higher + Lower</option>
+              <option value="dual_even_odd">Dual-Leg · Even + Odd</option>
+              <option value="single_rise">Single · Rise</option>
+              <option value="single_fall">Single · Fall</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label for="bt-duration">Duration (ticks)</label>
+            <select id="bt-duration">
+              <option value="2" selected>2 ticks</option>
+              <option value="4">4 ticks</option>
+              <option value="6">6 ticks</option>
+              <option value="1">1 tick</option>
+              <option value="3">3 ticks</option>
+              <option value="5">5 ticks</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label for="bt-stake">Stake / leg (USD)</label>
+            <input id="bt-stake" type="number" min="0.35" step="0.01" value="2">
+          </div>
+          <div class="bt-field">
+            <label for="bt-payout-mult">Payout multiplier</label>
+            <input id="bt-payout-mult" type="number" min="1.01" max="20" step="0.005" value="3.815">
+          </div>
+          <div class="bt-field">
+            <label for="bt-batch">Batch (1–10)</label>
+            <input id="bt-batch" type="number" min="1" max="10" step="1" value="1">
+          </div>
+          <div class="bt-field">
+            <label for="bt-ticks">Tick sample</label>
+            <select id="bt-ticks">
+              <option value="500">500 ticks</option>
+              <option value="1000" selected>1,000 ticks</option>
+              <option value="2500">2,500 ticks</option>
+              <option value="5000">5,000 ticks</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label for="bt-trigger">Trigger</label>
+            <select id="bt-trigger">
+              <option value="immediate">Immediate</option>
+              <option value="tick_streak">Step / Tick streak</option>
+              <option value="volatility_squeeze">Volatility squeeze</option>
+              <option value="digit_streak">Even/Odd digit streak</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label for="bt-stake-engine">Stake engine</label>
+            <select id="bt-stake-engine">
+              <option value="fixed">Fixed stake</option>
+              <option value="paroli">Paroli · Compounding</option>
+              <option value="smart_recovery">Capped Smart Recovery</option>
+            </select>
+          </div>
+          <div class="bt-barrier-wrap" id="bt-barrier-wrap" hidden>
+            <div class="bt-field">
+              <label for="bt-barrier-high">Higher barrier</label>
+              <input id="bt-barrier-high" type="text" value="+0.20" placeholder="+0.20">
+            </div>
+            <div class="bt-field">
+              <label for="bt-barrier-low">Lower barrier</label>
+              <input id="bt-barrier-low" type="text" value="-0.20" placeholder="-0.20">
+            </div>
+          </div>
+        </section>
+
         <nav class="drawer-tabs" role="tablist" aria-label="Execution details">
           <button class="drawer-tab is-active" id="tab-summary" type="button" role="tab" aria-selected="true" aria-controls="panel-summary" tabindex="0">Summary</button>
           <button class="drawer-tab" id="tab-transactions" type="button" role="tab" aria-selected="false" aria-controls="panel-transactions" tabindex="-1">Transactions</button>
@@ -43,22 +125,54 @@
           <section class="tab-panel summary-panel" id="panel-summary" role="tabpanel" aria-labelledby="tab-summary">
             <div class="summary-message">
               <span class="message-mark" aria-hidden="true"><span></span></span>
-              <p>When you're ready to trade, hit <strong>Run</strong>. You'll be able to track your bot's performance here.</p>
+              <p id="bt-summary-banner">Choose a market and strategy above, then click <strong>Run Live Historical Backtest</strong> to replay real Deriv ticks (zero login required) or <strong>Run Offline Demo</strong>.</p>
             </div>
 
             <div class="kpi-container">
               <div class="kpi-heading">
-                <span class="kpi-eyebrow">BOT PERFORMANCE</span>
+                <span class="kpi-eyebrow">BACKTEST &amp; EXECUTION METRICS</span>
                 <div class="metrics-info">
                   <button class="info-link" id="metrics-info-button" type="button" aria-expanded="false" aria-controls="metrics-tooltip">What's this?</button>
                   <div class="metrics-tooltip" id="metrics-tooltip" role="tooltip" hidden>
                     <strong>About these metrics</strong>
-                    <p>Stake is the amount simulated as placed. Payout is returned stake plus any simulated profit. Profit/loss is payout minus stake; wins and losses count completed simulated contracts.</p>
+                    <p>Live Historical Backtest fetches real past ticks from Deriv's public WebSocket and evaluates your dual-leg or single-leg strategy, entry trigger, batch multiplier, and stake engine. Ties / Dead-Zone Losses count cycles where neither leg wins.</p>
                   </div>
                 </div>
               </div>
 
-              <dl class="kpi-grid" aria-live="polite">
+              <dl class="kpi-grid bt-kpi-grid" aria-live="polite">
+                <div class="kpi-item">
+                  <dt>Total cycles</dt>
+                  <dd id="bt-metric-cycles">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Total contracts</dt>
+                  <dd id="bt-metric-contracts">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Single-leg wins</dt>
+                  <dd id="bt-metric-single-wins">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Both-wins</dt>
+                  <dd id="bt-metric-both-wins">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Ties / Dead-zone losses</dt>
+                  <dd id="bt-metric-deadzone-losses">0</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Win rate %</dt>
+                  <dd id="bt-metric-win-rate">0.0%</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Net P&amp;L</dt>
+                  <dd id="bt-metric-net-pnl">0.00 USD</dd>
+                </div>
+                <div class="kpi-item">
+                  <dt>Max drawdown</dt>
+                  <dd id="bt-metric-max-drawdown">0.00 USD</dd>
+                </div>
                 <div class="kpi-item">
                   <dt>Total stake</dt>
                   <dd id="metric-stake">0.00 USD</dd>
@@ -72,14 +186,10 @@
                   <dd id="metric-runs">0</dd>
                 </div>
                 <div class="kpi-item">
-                  <dt>Contracts lost</dt>
-                  <dd id="metric-lost">0</dd>
+                  <dt>Contracts won / lost</dt>
+                  <dd class="kpi-split"><span id="metric-won">0</span> / <span id="metric-lost">0</span></dd>
                 </div>
-                <div class="kpi-item">
-                  <dt>Contracts won</dt>
-                  <dd id="metric-won">0</dd>
-                </div>
-                <div class="kpi-item">
+                <div class="kpi-item kpi-item-wide">
                   <dt>Total profit/loss</dt>
                   <dd id="metric-profit-loss">0.00 USD</dd>
                 </div>
@@ -90,7 +200,7 @@
           <section class="tab-panel data-panel" id="panel-transactions" role="tabpanel" aria-labelledby="tab-transactions" hidden>
             <div class="data-panel-heading">
               <div>
-                <span class="kpi-eyebrow">SIMULATED ACTIVITY</span>
+                <span class="kpi-eyebrow">BACKTEST &amp; SIMULATED ACTIVITY</span>
                 <h2>Transactions</h2>
               </div>
               <span class="row-count" id="transaction-count">0</span>
@@ -101,7 +211,7 @@
                   <tr><th scope="col">Time</th><th scope="col">Contract</th><th scope="col">Stake</th><th scope="col">Payout</th><th scope="col">Result</th></tr>
                 </thead>
                 <tbody id="transaction-rows">
-                  <tr class="empty-row"><td colspan="5">No simulated transactions yet. Press Run to begin.</td></tr>
+                  <tr class="empty-row"><td colspan="5">No transactions yet. Run a live historical backtest or offline demo to begin.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -116,32 +226,37 @@
               <span class="row-count" id="journal-count">0</span>
             </div>
             <ol class="journal-list" id="journal-entries" aria-live="polite">
-              <li class="journal-empty">Execution events will appear here when you run the simulation.</li>
+              <li class="journal-empty">Execution events will appear here when you run a backtest or offline demo.</li>
             </ol>
           </section>
         </div>
 
         <footer class="execution-control-shell">
           <div class="execution-control-card">
-            <button class="run-button" id="run-toggle" type="button">
-              <svg class="play-icon" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M5 3.2c0-.55.6-.88 1.06-.58l7.1 4.5a1.02 1.02 0 0 1 0 1.72l-7.1 4.5A.68.68 0 0 1 5 12.76V3.2Z" fill="currentColor"/>
-              </svg>
-              <span class="button-label">Run</span>
-            </button>
+            <div class="execution-actions">
+              <button class="bt-live-button" id="bt-run-live" type="button">Run Live Historical Backtest</button>
+              <button class="run-button" id="run-toggle" type="button">
+                <svg class="play-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M5 3.2c0-.55.6-.88 1.06-.58l7.1 4.5a1.02 1.02 0 0 1 0 1.72l-7.1 4.5A.68.68 0 0 1 5 12.76V3.2Z" fill="currentColor"/>
+                </svg>
+                <span class="button-label">Run Offline Demo</span>
+              </button>
+            </div>
             <div class="execution-status">
-              <strong class="status-text" id="execution-status-text">Bot is not running</strong>
-              <div class="progress-track" id="execution-progress" role="progressbar" aria-label="Bot execution progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Bot is not running">
+              <strong class="status-text" id="execution-status-text">Ready for backtest or demo</strong>
+              <div class="progress-track" id="execution-progress" role="progressbar" aria-label="Bot execution progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Ready">
                 <span class="progress-cap progress-cap-start" aria-hidden="true"></span>
                 <span class="progress-fill" aria-hidden="true"></span>
                 <span class="progress-cap progress-cap-end" aria-hidden="true"></span>
               </div>
             </div>
           </div>
-          <p class="simulation-note">Simulated trades only — no Deriv account or real orders are used.</p>
+          <p class="simulation-note">Backtests replay Deriv public tick history or local simulated ticks — zero login required and no real orders placed.</p>
         </footer>
       </div>
     </section>
   </main>
+  <script src="strategy-engine.js"></script>
+  <script src="execution-drawer.js"></script>
 </body>
 </html>
