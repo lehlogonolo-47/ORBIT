@@ -1272,10 +1272,78 @@
   updateDTraderClock();
   window.setInterval(updateDTraderClock, 1000);
 
+  let lastDtHudKey = '';
+  let lastDtPriceText = '';
+  let lastDtChangeText = '';
+  let lastDtChangeDir = 0;
+
   function renderDtOhlcHud(crosshairData) {
     if (!els.dtOhlcHud || !els.dtHudSpot) return;
     const pip = state.dt.pipSize;
-    const items = [];
+    const spotText = crosshairData
+      ? formatDtPrice(crosshairData.close, pip)
+      : formatDtPrice(state.dt.lastPrice, pip);
+
+    let hudKey = 'S:' + spotText;
+    const extraPairs = [];
+
+    if (crosshairData) {
+      if (state.dt.granularity > 0) {
+        const o = formatDtPrice(crosshairData.open, pip);
+        const h = formatDtPrice(crosshairData.high, pip);
+        const l = formatDtPrice(crosshairData.low, pip);
+        const c = formatDtPrice(crosshairData.close, pip);
+        extraPairs.push(['O', o], ['H', h], ['L', l], ['C', c]);
+        hudKey += `|OHLC:${o},${h},${l},${c}`;
+      }
+      if (Number.isFinite(crosshairData.epoch)) {
+        const dt = new Date(crosshairData.epoch * 1000);
+        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
+        extraPairs.push(['', ts]);
+        hudKey += `|T:${ts}`;
+      }
+      if (Number.isFinite(crosshairData.sma)) {
+        const v = formatDtPrice(crosshairData.sma, pip);
+        extraPairs.push(['SMA', v]);
+        hudKey += `|SMA:${v}`;
+      }
+      if (Number.isFinite(crosshairData.ema)) {
+        const v = formatDtPrice(crosshairData.ema, pip);
+        extraPairs.push(['EMA', v]);
+        hudKey += `|EMA:${v}`;
+      }
+      if (crosshairData.bb && Number.isFinite(crosshairData.bb.mid)) {
+        const v = `${formatDtPrice(crosshairData.bb.upper, pip)} / ${formatDtPrice(crosshairData.bb.lower, pip)}`;
+        extraPairs.push(['BB', v]);
+        hudKey += `|BB:${v}`;
+      }
+      if (Number.isFinite(crosshairData.rsi)) {
+        const v = crosshairData.rsi.toFixed(1);
+        extraPairs.push(['RSI', v]);
+        hudKey += `|RSI:${v}`;
+      }
+    } else if (dtraderChart && dtraderChart.data && dtraderChart.data.length > 0) {
+      const last = dtraderChart.data[dtraderChart.data.length - 1];
+      if (state.dt.granularity > 0) {
+        const o = formatDtPrice(last.open, pip);
+        const h = formatDtPrice(last.high, pip);
+        const l = formatDtPrice(last.low, pip);
+        const c = formatDtPrice(last.close, pip);
+        extraPairs.push(['O', o], ['H', h], ['L', l], ['C', c]);
+        hudKey += `|L_OHLC:${o},${h},${l},${c}`;
+      } else {
+        const dt = new Date(last.epoch * 1000);
+        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
+        extraPairs.push(['Interval', state.dt.interval], ['Tick', ts]);
+        hudKey += `|L_T:${state.dt.interval},${ts}`;
+      }
+    } else {
+      extraPairs.push(['', 'Waiting for live ticks']);
+      hudKey += '|WAIT';
+    }
+
+    if (hudKey === lastDtHudKey) return;
+    lastDtHudKey = hudKey;
 
     const makeItem = (label, value, cls = '') => {
       const span = document.createElement('span');
@@ -1294,60 +1362,63 @@
       return sep;
     };
 
+    const items = [];
     const spotItem = document.createElement('span');
     spotItem.className = 'dt-hud-item';
     spotItem.append(document.createTextNode('Spot '));
-    els.dtHudSpot.textContent = crosshairData ? formatDtPrice(crosshairData.close, pip) : formatDtPrice(state.dt.lastPrice, pip);
+    els.dtHudSpot.textContent = spotText;
     spotItem.append(els.dtHudSpot);
     items.push(spotItem);
 
-    if (crosshairData) {
-      if (state.dt.granularity > 0) {
-        items.push(
-          makeSep(),
-          makeItem('O', formatDtPrice(crosshairData.open, pip)),
-          makeItem('H', formatDtPrice(crosshairData.high, pip)),
-          makeItem('L', formatDtPrice(crosshairData.low, pip)),
-          makeItem('C', formatDtPrice(crosshairData.close, pip))
-        );
+    if (crosshairData && state.dt.granularity > 0 && extraPairs.length >= 4) {
+      items.push(makeSep());
+      for (let i = 0; i < 4; i += 1) {
+        items.push(makeItem(extraPairs[i][0], extraPairs[i][1]));
       }
-      if (Number.isFinite(crosshairData.epoch)) {
-        const dt = new Date(crosshairData.epoch * 1000);
-        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
-        items.push(makeSep(), makeItem('', ts));
+      for (let i = 4; i < extraPairs.length; i += 1) {
+        items.push(makeSep(), makeItem(extraPairs[i][0], extraPairs[i][1]));
       }
-      if (Number.isFinite(crosshairData.sma)) {
-        items.push(makeSep(), makeItem('SMA', formatDtPrice(crosshairData.sma, pip)));
-      }
-      if (Number.isFinite(crosshairData.ema)) {
-        items.push(makeSep(), makeItem('EMA', formatDtPrice(crosshairData.ema, pip)));
-      }
-      if (crosshairData.bb && Number.isFinite(crosshairData.bb.mid)) {
-        items.push(makeSep(), makeItem('BB', `${formatDtPrice(crosshairData.bb.upper, pip)} / ${formatDtPrice(crosshairData.bb.lower, pip)}`));
-      }
-      if (Number.isFinite(crosshairData.rsi)) {
-        items.push(makeSep(), makeItem('RSI', crosshairData.rsi.toFixed(1)));
-      }
-    } else if (dtraderChart && dtraderChart.data && dtraderChart.data.length > 0) {
-      const last = dtraderChart.data[dtraderChart.data.length - 1];
-      if (state.dt.granularity > 0) {
-        items.push(
-          makeSep(),
-          makeItem('O', formatDtPrice(last.open, pip)),
-          makeItem('H', formatDtPrice(last.high, pip)),
-          makeItem('L', formatDtPrice(last.low, pip)),
-          makeItem('C', formatDtPrice(last.close, pip))
-        );
-      } else {
-        const dt = new Date(last.epoch * 1000);
-        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
-        items.push(makeSep(), makeItem('Interval', state.dt.interval), makeSep(), makeItem('Tick', ts));
+    } else if (!crosshairData && dtraderChart && dtraderChart.data && dtraderChart.data.length > 0 && state.dt.granularity > 0 && extraPairs.length === 4) {
+      items.push(makeSep());
+      for (let i = 0; i < 4; i += 1) {
+        items.push(makeItem(extraPairs[i][0], extraPairs[i][1]));
       }
     } else {
-      items.push(makeSep(), makeItem('', 'Waiting for live ticks'));
+      for (let i = 0; i < extraPairs.length; i += 1) {
+        items.push(makeSep(), makeItem(extraPairs[i][0], extraPairs[i][1]));
+      }
     }
 
     els.dtOhlcHud.replaceChildren(...items);
+  }
+
+  function updateDTraderPriceDisplay() {
+    if (els.dtMarketPrice) {
+      const priceText = formatDtPrice(state.dt.lastPrice, state.dt.pipSize);
+      if (priceText !== lastDtPriceText) {
+        lastDtPriceText = priceText;
+        els.dtMarketPrice.textContent = priceText;
+      }
+    }
+    if (els.dtMarketChange) {
+      let changeText = '0.0';
+      let changeDir = 0;
+      if (Number.isFinite(state.dt.lastPrice) && Number.isFinite(state.dt.prevPrice)) {
+        const diff = state.dt.lastPrice - state.dt.prevPrice;
+        const sign = diff > 0 ? '+' : '';
+        changeText = `${sign}${diff.toFixed(Math.min(4, state.dt.pipSize))}`;
+        changeDir = diff > 0 ? 1 : (diff < 0 ? -1 : 0);
+      }
+      if (changeText !== lastDtChangeText) {
+        lastDtChangeText = changeText;
+        els.dtMarketChange.textContent = changeText;
+      }
+      if (changeDir !== lastDtChangeDir) {
+        lastDtChangeDir = changeDir;
+        els.dtMarketChange.classList.toggle('is-up', changeDir > 0);
+        els.dtMarketChange.classList.toggle('is-down', changeDir < 0);
+      }
+    }
   }
 
   function updateDTraderTopbar() {
@@ -1356,19 +1427,7 @@
     const displayName = info ? info.name : (state.dt.symbol === 'stpRNG' ? 'Step 100 Index' : (state.dt.symbol || 'Select Market'));
     if (els.dtMarketBadge) els.dtMarketBadge.textContent = getDtMarketBadge(state.dt.symbol, displayName);
     if (els.dtMarketName) els.dtMarketName.textContent = displayName;
-    if (els.dtMarketPrice) els.dtMarketPrice.textContent = formatDtPrice(state.dt.lastPrice, state.dt.pipSize);
-    if (els.dtMarketChange) {
-      if (Number.isFinite(state.dt.lastPrice) && Number.isFinite(state.dt.prevPrice)) {
-        const diff = state.dt.lastPrice - state.dt.prevPrice;
-        const sign = diff > 0 ? '+' : '';
-        els.dtMarketChange.textContent = `${sign}${diff.toFixed(Math.min(4, state.dt.pipSize))}`;
-        els.dtMarketChange.classList.toggle('is-up', diff > 0);
-        els.dtMarketChange.classList.toggle('is-down', diff < 0);
-      } else {
-        els.dtMarketChange.textContent = '0.0';
-        els.dtMarketChange.classList.remove('is-up', 'is-down');
-      }
-    }
+    updateDTraderPriceDisplay();
     if (els.dtFeedDot && els.dtFeedStatus) {
       els.dtFeedDot.classList.remove('is-demo', 'is-real', 'is-error');
       if (state.connected && state.account) {
@@ -1520,6 +1579,23 @@
     dtraderChart.setOverlays({ barriers: barriers.slice(0, 10), contracts });
   }
 
+  function shouldSyncOverlaysOnTick() {
+    if (state.dt.tradeType === 'higher_lower') {
+      if (/^[+-]/.test(String(state.dt.barrierA || '').trim()) || /^[+-]/.test(String(state.dt.barrierB || '').trim())) {
+        return true;
+      }
+    } else if (state.dt.tradeType === 'touch_no_touch') {
+      if (/^[+-]/.test(String(state.dt.barrierA || '').trim())) {
+        return true;
+      }
+    }
+    const symbol = state.dt.symbol;
+    for (const [, record] of state.contracts) {
+      if (!record.settled && record.symbol === symbol) return true;
+    }
+    return false;
+  }
+
   function handleDTraderFeedMessage(message) {
     if (!message) return;
     if (message.msg_type === 'tick' && message.tick) {
@@ -1533,9 +1609,9 @@
           state.dt.prevPrice = state.dt.lastPrice;
           state.dt.lastPrice = quote;
           dtraderChart.pushTick({ epoch, quote });
-          updateDTraderTopbar();
-          renderDtOhlcHud(null);
-          syncDTraderChartOverlays();
+          updateDTraderPriceDisplay();
+          if (!dtraderChart._hoverPos) renderDtOhlcHud(null);
+          if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
         }
         return;
       }
@@ -1552,10 +1628,10 @@
       state.dt.ticks.push({ quote, displayQuote: String(tick.quote), epoch });
       if (state.dt.ticks.length > 300) state.dt.ticks.shift();
       if (dtraderChart) dtraderChart.pushTick({ epoch, quote });
-      if (els.dtChartOverlay) els.dtChartOverlay.hidden = true;
-      updateDTraderTopbar();
-      renderDtOhlcHud(null);
-      syncDTraderChartOverlays();
+      if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
+      updateDTraderPriceDisplay();
+      if (!dtraderChart || !dtraderChart._hoverPos) renderDtOhlcHud(null);
+      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
     } else if (message.msg_type === 'ohlc' && message.ohlc) {
       const ohlc = message.ohlc;
       if (ohlc.symbol && ohlc.symbol !== state.dt.symbol) return;
@@ -1578,10 +1654,10 @@
       state.dt.prevPrice = state.dt.lastPrice;
       state.dt.lastPrice = close;
       if (dtraderChart) dtraderChart.pushOhlc({ epoch, open, high, low, close });
-      if (els.dtChartOverlay) els.dtChartOverlay.hidden = true;
-      updateDTraderTopbar();
-      renderDtOhlcHud(null);
-      syncDTraderChartOverlays();
+      if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
+      updateDTraderPriceDisplay();
+      if (!dtraderChart || !dtraderChart._hoverPos) renderDtOhlcHud(null);
+      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
     }
   }
 
@@ -1654,8 +1730,8 @@
       }
 
       const payload = granularity === 0
-        ? { ticks_history: symbol, count: 300, end: 'latest', style: 'ticks', subscribe: 1 }
-        : { ticks_history: symbol, count: 200, end: 'latest', style: 'candles', granularity, subscribe: 1 };
+        ? { ticks_history: symbol, count: 200, end: 'latest', style: 'ticks', subscribe: 1 }
+        : { ticks_history: symbol, count: 150, end: 'latest', style: 'candles', granularity, subscribe: 1 };
 
       const response = usePrivate
         ? await socketRequest(payload)

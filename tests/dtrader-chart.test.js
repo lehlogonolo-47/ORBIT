@@ -391,3 +391,128 @@ test('DTraderChart lifecycle, indicators, overlays, zooming, and live ticks work
   assert.ok(canvas.calls.length > 0, 'Canvas render should have produced draw calls');
   chart.destroy();
 });
+
+// ---------------------------------------------------------------------------
+// 8. Performance Optimizations: Indicator Memoization, Series Caps & Crosshair Dedup
+// ---------------------------------------------------------------------------
+test('DTraderChart memoizes indicator arrays across repeated renders when dataVersion is unchanged', () => {
+  const canvas = createMockCanvas();
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    indicators: { sma: true, ema: true, bb: true, rsi: true }
+  });
+
+  const ticks = [];
+  for (let i = 0; i < 60; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: 100 + Math.sin(i * 0.2) * 2 });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+
+  const v1 = chart._dataVersion;
+  const smaRef1 = chart._indicatorCache.sma;
+  const emaRef1 = chart._indicatorCache.ema;
+  const bbRef1 = chart._indicatorCache.bb;
+  const rsiRef1 = chart._indicatorCache.rsi;
+  assert.ok(Array.isArray(smaRef1) && Array.isArray(emaRef1) && Array.isArray(bbRef1) && Array.isArray(rsiRef1));
+
+  // Repeated renders via zoom, theme change, overlays, and explicit render() must reuse cached arrays
+  chart.zoomIn();
+  chart.zoomOut();
+  chart.setTheme('light');
+  chart.setOverlays({ barriers: [{ value: 100.5, label: 'B1', kind: 'configured' }], contracts: [] });
+  chart.render();
+
+  assert.equal(chart._dataVersion, v1);
+  assert.strictEqual(chart._indicatorCache.sma, smaRef1, 'SMA should not recompute when dataVersion unchanged');
+  assert.strictEqual(chart._indicatorCache.ema, emaRef1, 'EMA should not recompute when dataVersion unchanged');
+  assert.strictEqual(chart._indicatorCache.bb, bbRef1, 'BB should not recompute when dataVersion unchanged');
+  assert.strictEqual(chart._indicatorCache.rsi, rsiRef1, 'RSI should not recompute when dataVersion unchanged');
+
+  // Pushing a new tick increments dataVersion and refreshes indicator cache
+  chart.pushTick({ epoch: 1700000122, quote: 101.25 });
+  assert.equal(chart._dataVersion, v1 + 1);
+  assert.notStrictEqual(chart._indicatorCache.sma, smaRef1, 'SMA should recompute when new tick arrives');
+  chart.destroy();
+});
+
+test('DTraderChart caps tick history at 1000 and candle history at 600', () => {
+  const canvas = createMockCanvas();
+  const chart = new OrbitDTraderChart(canvas, { theme: 'dark', chartType: 'area', granularity: 0 });
+
+  const manyTicks = [];
+  for (let i = 0; i < 1200; i++) {
+    manyTicks.push({ epoch: 1700000000 + i, quote: 500 + (i % 10) * 0.1 });
+  }
+  chart.setSeries({ mode: 'ticks', data: manyTicks, granularity: 0 });
+  assert.equal(chart.data.length, 1000);
+  assert.equal(chart.data[0].epoch, 1700000200);
+
+  chart.pushTick({ epoch: 1700001200, quote: 501.5 });
+  assert.equal(chart.data.length, 1000);
+  assert.equal(chart.data[0].epoch, 1700000201);
+  assert.equal(chart.data[999].epoch, 1700001200);
+
+  const manyCandles = [];
+  for (let i = 0; i < 750; i++) {
+    manyCandles.push({ epoch: 1700000000 + i * 60, open: 100, high: 101, low: 99, close: 100.5 });
+  }
+  chart.setSeries({ mode: 'candles', data: manyCandles, granularity: 60 });
+  assert.equal(chart.data.length, 600);
+  assert.equal(chart.data[0].epoch, 1700000000 + 150 * 60);
+
+  chart.pushOhlc({ epoch: 1700000000 + 750 * 60, open: 100.5, high: 102, low: 100, close: 101.5 });
+  assert.equal(chart.data.length, 600);
+  assert.equal(chart.data[0].epoch, 1700000000 + 151 * 60);
+  assert.equal(chart.data[599].close, 101.5);
+  chart.destroy();
+});
+
+test('DTraderChart deduplicates onCrosshair callbacks on same snapped index', () => {
+  const listeners = {};
+  const base = createMockCanvas();
+  const canvas = {
+    ...base,
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: (ev) => { delete listeners[ev]; }
+  };
+
+  const crosshairEvents = [];
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    onCrosshair: (info) => crosshairEvents.push(info)
+  });
+
+  const ticks = [];
+  for (let i = 0; i < 20; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: 100 + i * 0.25 });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+
+  // Move slightly within the same snapped bar index -> callback fires only once
+  listeners.mousemove({ clientX: 200, clientY: 180 });
+  listeners.mousemove({ clientX: 201, clientY: 182 });
+  listeners.mousemove({ clientX: 202, clientY: 185 });
+  assert.equal(crosshairEvents.length, 1);
+  assert.ok(crosshairEvents[0] !== null);
+
+  // Move to a different snapped bar -> fires again
+  listeners.mousemove({ clientX: 420, clientY: 185 });
+  assert.equal(crosshairEvents.length, 2);
+  assert.notEqual(crosshairEvents[1].index, crosshairEvents[0].index);
+
+  // New tick at same hover position increments dataVersion -> fires update once
+  chart.pushTick({ epoch: 1700000040, quote: 106.0 });
+  assert.equal(crosshairEvents.length, 3);
+
+  // Leave canvas -> emits null once, subsequent leave does not duplicate null
+  listeners.mouseleave();
+  listeners.mouseleave();
+  assert.equal(crosshairEvents.length, 4);
+  assert.equal(crosshairEvents[3], null);
+
+  chart.destroy();
+});

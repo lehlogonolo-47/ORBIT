@@ -395,7 +395,9 @@
   const PAD_LEFT = 8;
   const MIN_ZOOM_POINTS = 8;
   const DEFAULT_ZOOM_POINTS = 80;
-  const MAX_SERIES_POINTS = 5000;
+  const MAX_TICKS = 1000;
+  const MAX_CANDLES = 600;
+  const TICK_LERP_MS = 120;
 
   function pad2(n) {
     return n < 10 ? '0' + n : String(n);
@@ -515,6 +517,17 @@
       this._rafId = null;
       this._destroyed = false;
 
+      // Performance caches & monotonic data version
+      this._dataVersion = 0;
+      this._cachedCloses = [];
+      this._cachedClosesVersion = -1;
+      this._indicatorCache = { version: -1, sma: null, ema: null, bb: null, rsi: null };
+      this._areaGradientCache = { key: '', grad: null };
+      this._rect = null;
+      this._lastCrosshairKey = null;
+      this._anim = null;
+      this._windowDragBound = false;
+
       // Crosshair & pointer interaction state
       this._hoverPos = null; // { x, y }
       this._dragState = null; // { startX, startPanOffset, moved }
@@ -523,6 +536,80 @@
 
       this._bindEvents();
       this.resize();
+    }
+
+    _getMaxPoints() {
+      return this.mode === 'candles' ? MAX_CANDLES : MAX_TICKS;
+    }
+
+    _updateRect() {
+      if (!this.canvas || typeof this.canvas.getBoundingClientRect !== 'function') {
+        this._rect = { left: 0, top: 0, width: this.cssWidth || 640, height: this.cssHeight || 360 };
+        return this._rect;
+      }
+      this._rect = this.canvas.getBoundingClientRect();
+      return this._rect;
+    }
+
+    _getCachedRect() {
+      return this._rect || this._updateRect();
+    }
+
+    _getCloses() {
+      if (this._cachedClosesVersion === this._dataVersion) {
+        return this._cachedCloses;
+      }
+      const total = this.data.length;
+      const closes = new Array(total);
+      for (let i = 0; i < total; i++) {
+        closes[i] = this._getCloseValue(this.data[i]);
+      }
+      this._cachedCloses = closes;
+      this._cachedClosesVersion = this._dataVersion;
+      return closes;
+    }
+
+    _getIndicators(closes) {
+      const cache = this._indicatorCache;
+      if (cache.version !== this._dataVersion) {
+        cache.version = this._dataVersion;
+        cache.sma = null;
+        cache.ema = null;
+        cache.bb = null;
+        cache.rsi = null;
+      }
+      if (this.indicators.sma && cache.sma === null) {
+        cache.sma = computeSMA(closes, 14);
+      }
+      if (this.indicators.ema && cache.ema === null) {
+        cache.ema = computeEMA(closes, 20);
+      }
+      if (this.indicators.bb && cache.bb === null) {
+        cache.bb = computeBollingerBands(closes, 20, 2);
+      }
+      if (this.indicators.rsi && cache.rsi === null) {
+        cache.rsi = computeRSI(closes, 14);
+      }
+      return {
+        sma: this.indicators.sma ? cache.sma : null,
+        ema: this.indicators.ema ? cache.ema : null,
+        bb: this.indicators.bb ? cache.bb : null,
+        rsi: this.indicators.rsi ? cache.rsi : null
+      };
+    }
+
+    _emitCrosshair(payload, key) {
+      if (!this.onCrosshair) return;
+      if (payload === null) {
+        if (this._lastCrosshairKey !== null) {
+          this._lastCrosshairKey = null;
+          this.onCrosshair(null);
+        }
+        return;
+      }
+      if (this._lastCrosshairKey === key) return;
+      this._lastCrosshairKey = key;
+      this.onCrosshair(payload);
     }
 
     _normalizeChartType(type) {
@@ -617,11 +704,14 @@
         }
       }
 
-      if (normalized.length > MAX_SERIES_POINTS) {
-        this.data = normalized.slice(normalized.length - MAX_SERIES_POINTS);
+      const maxPoints = this._getMaxPoints();
+      if (normalized.length > maxPoints) {
+        this.data = normalized.slice(normalized.length - maxPoints);
       } else {
         this.data = normalized;
       }
+      this._dataVersion += 1;
+      this._anim = null;
 
       if (this._explicitPipSize === null) {
         this.pipSize = detectPipSize(this.data, this.mode);
@@ -666,9 +756,26 @@
         this.data.push({ epoch: epoch, quote: quote });
       }
 
-      if (this.data.length > MAX_SERIES_POINTS) {
-        const overflow = this.data.length - MAX_SERIES_POINTS;
+      const maxPoints = this._getMaxPoints();
+      if (this.data.length > maxPoints) {
+        const overflow = this.data.length - maxPoints;
         this.data.splice(0, overflow);
+      }
+      this._dataVersion += 1;
+
+      if (
+        this.mode === 'ticks' &&
+        this.panOffset === 0 &&
+        Number.isFinite(prevLastPrice) &&
+        prevLastPrice !== quote &&
+        typeof requestAnimationFrame === 'function'
+      ) {
+        const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+        this._anim = { from: prevLastPrice, to: quote, start: now, duration: TICK_LERP_MS };
+      } else {
+        this._anim = null;
       }
 
       const addedNewBar = this.data.length > prevLength;
@@ -734,9 +841,11 @@
         }
       }
 
-      if (this.data.length > MAX_SERIES_POINTS) {
-        this.data.splice(0, this.data.length - MAX_SERIES_POINTS);
+      if (this.data.length > MAX_CANDLES) {
+        this.data.splice(0, this.data.length - MAX_CANDLES);
       }
+      this._dataVersion += 1;
+      this._anim = null;
 
       if (this.data.length > prevLen && this.panOffset > 0) {
         const maxPan = Math.max(0, this.data.length - Math.min(this.data.length, this.zoomCount));
@@ -799,24 +908,30 @@
 
     resize() {
       if (this._destroyed) return;
-      const rect =
-        typeof this.canvas.getBoundingClientRect === 'function'
-          ? this.canvas.getBoundingClientRect()
-          : { width: this.canvas.width || 640, height: this.canvas.height || 360 };
+      const rect = this._updateRect();
       const w = Math.max(1, Math.floor(rect.width || this.canvas.clientWidth || 640));
       const h = Math.max(1, Math.floor(rect.height || this.canvas.clientHeight || 360));
-      const dpr = typeof window !== 'undefined' && window.devicePixelRatio ? Math.min(3, window.devicePixelRatio) : 1;
+      const dpr = typeof window !== 'undefined' && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1;
+
+      const targetW = Math.round(w * dpr);
+      const targetH = Math.round(h * dpr);
+      const sizeChanged =
+        w !== this.cssWidth ||
+        h !== this.cssHeight ||
+        dpr !== this.dpr ||
+        this.canvas.width !== targetW ||
+        this.canvas.height !== targetH;
 
       this.cssWidth = w;
       this.cssHeight = h;
       this.dpr = dpr;
 
-      const targetW = Math.round(w * dpr);
-      const targetH = Math.round(h * dpr);
       if (this.canvas.width !== targetW) this.canvas.width = targetW;
       if (this.canvas.height !== targetH) this.canvas.height = targetH;
 
-      this.render();
+      if (sizeChanged) {
+        this._scheduleRender();
+      }
     }
 
     destroy() {
@@ -846,7 +961,7 @@
         e.preventDefault();
         if (this.data.length <= 1 || !this._lastLayout) return;
 
-        const rect = c.getBoundingClientRect();
+        const rect = this._getCachedRect();
         const mouseX = e.clientX - rect.left;
         const plotW = Math.max(1, this._lastLayout.plotW);
         const frac = Math.min(1, Math.max(0, (mouseX - PAD_LEFT) / plotW));
@@ -870,18 +985,23 @@
         this._scheduleRender();
       };
 
+      this._onMouseEnter = () => {
+        this._updateRect();
+      };
+
       this._onMouseDown = (e) => {
         if (e.button !== 0) return;
-        const rect = c.getBoundingClientRect();
+        const rect = this._updateRect();
         this._dragState = {
           startX: e.clientX - rect.left,
           startPanOffset: this.panOffset,
           moved: false
         };
+        this._bindWindowDrag();
       };
 
       this._onMouseMove = (e) => {
-        const rect = c.getBoundingClientRect();
+        const rect = this._getCachedRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
 
@@ -902,18 +1022,20 @@
 
       this._onMouseUp = () => {
         this._dragState = null;
+        this._unbindWindowDrag();
       };
 
       this._onMouseLeave = () => {
-        this._dragState = null;
-        this._hoverPos = null;
-        if (this.onCrosshair) this.onCrosshair(null);
-        this._scheduleRender();
+        if (!this._dragState) {
+          this._hoverPos = null;
+          this._emitCrosshair(null, null);
+          this._scheduleRender();
+        }
       };
 
       this._onTouchStart = (e) => {
         if (!e.touches || e.touches.length === 0) return;
-        const rect = c.getBoundingClientRect();
+        const rect = this._updateRect();
         if (e.touches.length === 1) {
           const t = e.touches[0];
           const x = t.clientX - rect.left;
@@ -945,7 +1067,7 @@
 
       this._onTouchMove = (e) => {
         if (!e.touches || e.touches.length === 0) return;
-        const rect = c.getBoundingClientRect();
+        const rect = this._getCachedRect();
         if (e.touches.length === 2 && this._pinchState && this._lastLayout) {
           e.preventDefault();
           const t0 = e.touches[0];
@@ -997,17 +1119,14 @@
       };
 
       c.addEventListener('wheel', this._onWheel, { passive: false });
+      c.addEventListener('mouseenter', this._onMouseEnter);
       c.addEventListener('mousedown', this._onMouseDown);
+      c.addEventListener('mousemove', this._onMouseMove);
       c.addEventListener('mouseleave', this._onMouseLeave);
       c.addEventListener('touchstart', this._onTouchStart, { passive: false });
       c.addEventListener('touchmove', this._onTouchMove, { passive: false });
       c.addEventListener('touchend', this._onTouchEnd);
       c.addEventListener('touchcancel', this._onTouchEnd);
-
-      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('mousemove', this._onMouseMove);
-        window.addEventListener('mouseup', this._onMouseUp);
-      }
 
       if (typeof ResizeObserver === 'function') {
         this._resizeObserver = new ResizeObserver(() => this.resize());
@@ -1015,11 +1134,31 @@
       }
     }
 
+    _bindWindowDrag() {
+      if (this._windowDragBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+        return;
+      }
+      this._windowDragBound = true;
+      window.addEventListener('mousemove', this._onMouseMove);
+      window.addEventListener('mouseup', this._onMouseUp);
+    }
+
+    _unbindWindowDrag() {
+      if (!this._windowDragBound || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') {
+        return;
+      }
+      this._windowDragBound = false;
+      if (this._onMouseMove) window.removeEventListener('mousemove', this._onMouseMove);
+      if (this._onMouseUp) window.removeEventListener('mouseup', this._onMouseUp);
+    }
+
     _unbindEvents() {
       const c = this.canvas;
       if (c && typeof c.removeEventListener === 'function') {
         if (this._onWheel) c.removeEventListener('wheel', this._onWheel);
+        if (this._onMouseEnter) c.removeEventListener('mouseenter', this._onMouseEnter);
         if (this._onMouseDown) c.removeEventListener('mousedown', this._onMouseDown);
+        if (this._onMouseMove) c.removeEventListener('mousemove', this._onMouseMove);
         if (this._onMouseLeave) c.removeEventListener('mouseleave', this._onMouseLeave);
         if (this._onTouchStart) c.removeEventListener('touchstart', this._onTouchStart);
         if (this._onTouchMove) c.removeEventListener('touchmove', this._onTouchMove);
@@ -1028,10 +1167,7 @@
           c.removeEventListener('touchcancel', this._onTouchEnd);
         }
       }
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        if (this._onMouseMove) window.removeEventListener('mousemove', this._onMouseMove);
-        if (this._onMouseUp) window.removeEventListener('mouseup', this._onMouseUp);
-      }
+      this._unbindWindowDrag();
     }
 
     _scheduleRender() {
@@ -1124,16 +1260,13 @@
         return plotX + (rel / (range.visibleCount - 1)) * (dataAreaW - 8) + 4;
       };
 
-      // Precompute closes & active indicators over full history for warm-up accuracy
-      const closes = new Array(total);
-      for (let i = 0; i < total; i++) {
-        closes[i] = this._getCloseValue(this.data[i]);
-      }
-
-      const smaSeries = this.indicators.sma ? computeSMA(closes, 14) : null;
-      const emaSeries = this.indicators.ema ? computeEMA(closes, 20) : null;
-      const bbSeries = this.indicators.bb ? computeBollingerBands(closes, 20, 2) : null;
-      const rsiSeries = showRsi ? computeRSI(closes, 14) : null;
+      // Memoized closes & active indicators keyed by monotonic _dataVersion
+      const closes = this._getCloses();
+      const ind = this._getIndicators(closes);
+      const smaSeries = ind.sma;
+      const emaSeries = ind.ema;
+      const bbSeries = ind.bb;
+      const rsiSeries = ind.rsi;
 
       // Determine Y-axis domain from visible candles/ticks, BB, and barriers/contracts
       let minP = Infinity;
@@ -1227,6 +1360,33 @@
       }
 
       // 4. Primary Price Series
+      const lastIndex = total - 1;
+      const lastPrice = closes[lastIndex];
+      let displayLastPrice = lastPrice;
+      let animActive = false;
+      if (
+        this._anim &&
+        this.mode === 'ticks' &&
+        range.endIndex === lastIndex &&
+        this.panOffset === 0 &&
+        Number.isFinite(lastPrice) &&
+        typeof requestAnimationFrame === 'function'
+      ) {
+        const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+        const t = Math.min(1, Math.max(0, (now - this._anim.start) / this._anim.duration));
+        if (t >= 1) {
+          this._anim = null;
+        } else {
+          const ease = 1 - Math.pow(1 - t, 3);
+          displayLastPrice = this._anim.from + (this._anim.to - this._anim.from) * ease;
+          animActive = true;
+        }
+      } else {
+        this._anim = null;
+      }
+
       const effectiveType =
         this.mode === 'ticks' && (this.chartType === 'candles' || this.chartType === 'hollow')
           ? 'area'
@@ -1242,7 +1402,8 @@
           indexToX,
           priceToY,
           mainY + mainH,
-          effectiveType === 'area'
+          effectiveType === 'area',
+          displayLastPrice
         );
       }
 
@@ -1259,11 +1420,9 @@
       this._renderContractsInPlot(ctx, palette, plotX, plotW, mainY, mainH, range, indexToX, priceToY);
 
       // 7. Live spot dotted line & concentric spot dot
-      const lastIndex = total - 1;
-      const lastPrice = closes[lastIndex];
       const spotColor = this._lastTickDirection >= 0 ? palette.emerald : palette.coral;
-      if (Number.isFinite(lastPrice)) {
-        const spotY = priceToY(lastPrice);
+      if (Number.isFinite(displayLastPrice)) {
+        const spotY = priceToY(displayLastPrice);
         ctx.save();
         ctx.strokeStyle = spotColor;
         ctx.lineWidth = 1;
@@ -1297,7 +1456,7 @@
       ctx.restore(); // end main plot clip
 
       // 8. Y-axis Barrier & Live Spot Price Pills (drawn outside clip in Y-axis gutter)
-      this._renderYAxisPills(ctx, palette, plotX + plotW, mainY, mainH, priceToY, lastPrice, spotColor);
+      this._renderYAxisPills(ctx, palette, plotX + plotW, mainY, mainH, priceToY, displayLastPrice, spotColor);
 
       // 9. Optional RSI(14) Sub-pane
       if (showRsi && rsiSeries) {
@@ -1329,74 +1488,81 @@
       }
 
       ctx.restore();
+
+      if (animActive) {
+        this._scheduleRender();
+      }
     }
 
     _renderGridAndAxes(ctx, palette, cfg) {
       const { plotX, plotW, mainY, mainH, minP, maxP, span, priceToY, indexToX, range, canvasH } = cfg;
 
-      // Horizontal price grid & Y-axis labels
+      // Collect horizontal & vertical grid lines and batch into a single stroke()
       const approxTicks = Math.max(3, Math.floor(mainH / 48));
       const step = computeNiceStep(span, approxTicks);
       const firstTick = Math.ceil(minP / step) * step;
 
-      ctx.font = '11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
+      const yLabels = [];
+      const xLabels = [];
+
+      ctx.strokeStyle = palette.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
 
       let gridCount = 0;
       for (let val = firstTick; val <= maxP + step * 1e-6 && gridCount < 40; val += step, gridCount++) {
         const y = Math.round(priceToY(val)) + 0.5;
         if (y < mainY + 6 || y > mainY + mainH - 6) continue;
-
-        ctx.strokeStyle = palette.grid;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
         ctx.moveTo(plotX, y);
         ctx.lineTo(plotX + plotW, y);
-        ctx.stroke();
-
-        ctx.fillStyle = palette.axisText;
-        ctx.fillText(val.toFixed(this.pipSize), plotX + plotW + 8, y);
+        yLabels.push({ y: y, text: val.toFixed(this.pipSize) });
       }
 
-      // Vertical time grid & X-axis labels
       const includeSeconds = this.mode === 'ticks' || (this.granularity > 0 && this.granularity < 180);
       const maxXLabels = Math.max(2, Math.floor(plotW / 95));
       const labelStep = Math.max(1, Math.ceil(range.visibleCount / maxXLabels));
-
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
       let lastDrawnX = -Infinity;
 
       for (let i = range.startIndex; i <= range.endIndex; i += labelStep) {
         const x = Math.round(indexToX(i)) + 0.5;
         if (x - lastDrawnX < 68 || x > plotX + plotW - 18) continue;
         lastDrawnX = x;
-
-        ctx.strokeStyle = palette.grid;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
         ctx.moveTo(x, mainY);
         ctx.lineTo(x, canvasH - X_AXIS_HEIGHT);
-        ctx.stroke();
+        xLabels.push({ x: x, text: formatEpochTime(this.data[i].epoch, includeSeconds) });
+      }
 
-        ctx.fillStyle = palette.axisText;
-        ctx.fillText(
-          formatEpochTime(this.data[i].epoch, includeSeconds),
-          x,
-          canvasH - X_AXIS_HEIGHT / 2 + 1
-        );
+      ctx.stroke();
+
+      // Axis text labels
+      ctx.font = '11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = palette.axisText;
+      ctx.textBaseline = 'middle';
+
+      ctx.textAlign = 'left';
+      for (let i = 0; i < yLabels.length; i++) {
+        ctx.fillText(yLabels[i].text, plotX + plotW + 8, yLabels[i].y);
+      }
+
+      ctx.textAlign = 'center';
+      const xTextY = canvasH - X_AXIS_HEIGHT / 2 + 1;
+      for (let i = 0; i < xLabels.length; i++) {
+        ctx.fillText(xLabels[i].text, xLabels[i].x, xTextY);
       }
     }
 
-    _renderLineOrArea(ctx, palette, range, indexToX, priceToY, bottomY, isArea) {
+    _renderLineOrArea(ctx, palette, range, indexToX, priceToY, bottomY, isArea, overrideLastPrice) {
       if (range.visibleCount === 0) return;
 
+      const totalLast = this.data.length - 1;
       ctx.save();
       ctx.beginPath();
       for (let i = range.startIndex; i <= range.endIndex; i++) {
         const x = indexToX(i);
-        const y = priceToY(this._getCloseValue(this.data[i]));
+        const val = (i === totalLast && Number.isFinite(overrideLastPrice))
+          ? overrideLastPrice
+          : this._getCloseValue(this.data[i]);
+        const y = priceToY(val);
         if (i === range.startIndex) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -1414,9 +1580,15 @@
         ctx.lineTo(firstX, bottomY);
         ctx.closePath();
 
-        const grad = ctx.createLinearGradient(0, Math.max(0, bottomY - 260), 0, bottomY);
-        grad.addColorStop(0, palette.areaFillTop);
-        grad.addColorStop(1, palette.areaFillBottom);
+        const topY = Math.max(0, bottomY - 260);
+        const gradKey = this.theme + ':' + topY + ':' + bottomY;
+        let grad = this._areaGradientCache.key === gradKey ? this._areaGradientCache.grad : null;
+        if (!grad) {
+          grad = ctx.createLinearGradient(0, topY, 0, bottomY);
+          grad.addColorStop(0, palette.areaFillTop);
+          grad.addColorStop(1, palette.areaFillBottom);
+          this._areaGradientCache = { key: gradKey, grad: grad };
+        }
         ctx.fillStyle = grad;
         ctx.fill();
       }
@@ -1429,38 +1601,51 @@
       const bodyW = Math.max(2, Math.min(18, Math.floor(slotW * 0.66)));
       const halfBody = bodyW / 2;
 
-      for (let i = range.startIndex; i <= range.endIndex; i++) {
-        const c = this.data[i];
-        const x = indexToX(i);
-        const cx = Math.round(x) + 0.5;
-        const yHigh = priceToY(c.high);
-        const yLow = priceToY(c.low);
-        const yOpen = priceToY(c.open);
-        const yClose = priceToY(c.close);
+      // Batch all bullish wicks + bodies and all bearish wicks + bodies
+      // into 4 draw passes total instead of per-candle beginPath/fill/stroke.
+      for (let pass = 0; pass < 2; pass++) {
+        const renderBull = pass === 0;
+        const color = renderBull ? palette.emerald : palette.coral;
 
-        const isBull = c.close >= c.open;
-        const color = isBull ? palette.emerald : palette.coral;
-        const top = Math.min(yOpen, yClose);
-        const height = Math.max(1.5, Math.abs(yClose - yOpen));
-
+        // 1. Wicks
         ctx.strokeStyle = color;
-        ctx.fillStyle = color;
         ctx.lineWidth = 1;
-
-        // Wick
         ctx.beginPath();
-        ctx.moveTo(cx, yHigh);
-        ctx.lineTo(cx, yLow);
+        let hasAny = false;
+        for (let i = range.startIndex; i <= range.endIndex; i++) {
+          const c = this.data[i];
+          const isBull = c.close >= c.open;
+          if (isBull !== renderBull) continue;
+          hasAny = true;
+          const cx = Math.round(indexToX(i)) + 0.5;
+          ctx.moveTo(cx, priceToY(c.high));
+          ctx.lineTo(cx, priceToY(c.low));
+        }
+        if (!hasAny) continue;
         ctx.stroke();
 
-        // Body
-        if (isHollow && isBull) {
+        // 2. Bodies
+        ctx.beginPath();
+        for (let i = range.startIndex; i <= range.endIndex; i++) {
+          const c = this.data[i];
+          const isBull = c.close >= c.open;
+          if (isBull !== renderBull) continue;
+          const cx = Math.round(indexToX(i)) + 0.5;
+          const yOpen = priceToY(c.open);
+          const yClose = priceToY(c.close);
+          const top = Math.min(yOpen, yClose);
+          const height = Math.max(1.5, Math.abs(yClose - yOpen));
+          ctx.rect(cx - halfBody, top, bodyW, height);
+        }
+        if (isHollow && renderBull) {
           ctx.fillStyle = palette.bg;
-          ctx.fillRect(cx - halfBody, top, bodyW, height);
+          ctx.fill();
           ctx.lineWidth = 1.25;
-          ctx.strokeRect(cx - halfBody, top, bodyW, height);
+          ctx.strokeStyle = color;
+          ctx.stroke();
         } else {
-          ctx.fillRect(cx - halfBody, top, bodyW, height);
+          ctx.fillStyle = color;
+          ctx.fill();
         }
       }
     }
@@ -1878,7 +2063,7 @@
         pos.y < mainY ||
         pos.y > canvasH - X_AXIS_HEIGHT
       ) {
-        if (this.onCrosshair) this.onCrosshair(null);
+        this._emitCrosshair(null, null);
         return;
       }
 
@@ -1948,7 +2133,8 @@
 
         if (this.onCrosshair) {
           const closeVal = this._getCloseValue(bar);
-          this.onCrosshair({
+          const crosshairKey = snapIdx + ':' + this._dataVersion;
+          this._emitCrosshair({
             index: snapIdx,
             epoch: bar.epoch,
             price: closeVal,
@@ -1964,7 +2150,7 @@
             ema: emaSeries ? emaSeries[snapIdx] : null,
             bb: bbSeries ? bbSeries[snapIdx] : null,
             rsi: rsiSeries ? rsiSeries[snapIdx] : null
-          });
+          }, crosshairKey);
         }
       }
       ctx.restore();
