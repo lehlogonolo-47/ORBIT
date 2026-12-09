@@ -516,3 +516,188 @@ test('DTraderChart deduplicates onCrosshair callbacks on same snapped index', ()
 
   chart.destroy();
 });
+
+// ---------------------------------------------------------------------------
+// 9. DTrader Visual Fidelity, 28% Future Space, & Draggable Blue Barrier Pill
+// ---------------------------------------------------------------------------
+function createInspectableCanvas() {
+  const listeners = {};
+  const attrs = {};
+  const ctxCalls = [];
+  const gradStops = [];
+  const noop = () => {};
+
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    lineJoin: 'miter',
+    lineCap: 'butt',
+    save: noop,
+    restore: noop,
+    scale: noop,
+    fillRect: (...args) => ctxCalls.push({ op: 'fillRect', args, fillStyle: ctx.fillStyle }),
+    strokeRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: (...args) => ctxCalls.push({ op: 'moveTo', args }),
+    lineTo: (...args) => ctxCalls.push({ op: 'lineTo', args }),
+    arc: (...args) => ctxCalls.push({ op: 'arc', args, fillStyle: ctx.fillStyle }),
+    quadraticCurveTo: noop,
+    rect: noop,
+    clip: noop,
+    stroke: () => ctxCalls.push({ op: 'stroke', strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }),
+    fill: () => ctxCalls.push({ op: 'fill', fillStyle: ctx.fillStyle }),
+    setLineDash: (d) => ctxCalls.push({ op: 'setLineDash', args: [d] }),
+    fillText: (...args) => ctxCalls.push({ op: 'fillText', args, fillStyle: ctx.fillStyle, font: ctx.font }),
+    measureText: (t) => ({ width: String(t).length * 6.5 }),
+    createLinearGradient: (...args) => ({
+      addColorStop: (offset, color) => gradStops.push({ args, offset, color })
+    })
+  };
+
+  return {
+    width: 800,
+    height: 400,
+    clientWidth: 800,
+    clientHeight: 400,
+    attrs,
+    listeners,
+    ctxCalls,
+    gradStops,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 400 }),
+    getContext: () => ctx,
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: (ev) => { delete listeners[ev]; },
+    setAttribute: (k, v) => { attrs[k] = v; },
+    removeAttribute: (k) => { delete attrs[k]; }
+  };
+}
+
+test('DTraderChart renders dark obsidian palette, 28% future breathing space, live ray & white price pill', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'dtrader-chart.js'), 'utf8');
+  assert.equal(/\bshadowBlur\b/.test(source), false, 'Should never use shadowBlur');
+
+  const canvas = createInspectableCanvas();
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    pipSize: 2
+  });
+
+  const ticks = [];
+  for (let i = 0; i < 40; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: 100 + Math.sin(i * 0.25) * 1.5 });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+
+  // Verify 28% future breathing space when at live edge (plotW = 720 -> dataAreaW ~ 518 = 72%)
+  const liveRatio = chart._lastLayout.dataAreaW / chart._lastLayout.plotW;
+  assert.ok(liveRatio >= 0.70 && liveRatio <= 0.74, `Expected ~72% dataAreaW at live edge, got ${liveRatio}`);
+
+  // Verify panning smoothly increases dataAreaW (reduces right breathing space)
+  chart.zoomIn();
+  const zoomedLiveDataW = chart._lastLayout.dataAreaW;
+  chart.panOffset = 5;
+  chart.render();
+  assert.ok(chart._lastLayout.dataAreaW > zoomedLiveDataW, 'Panning away from live edge should expand dataAreaW smoothly');
+  chart.jumpToLive();
+  chart.resetView();
+
+  // Inspect draw calls for DTrader dark theme tokens (fresh render with theme toggle to bypass gradient cache)
+  chart.setTheme('light');
+  canvas.ctxCalls.length = 0;
+  canvas.gradStops.length = 0;
+  chart.setTheme('dark');
+
+  const bgFill = canvas.ctxCalls.find((c) => c.op === 'fillRect' && c.args[2] === 800 && c.args[3] === 400);
+  assert.equal(bgFill.fillStyle, '#121417');
+
+  const gridStroke = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.strokeStyle === '#1d2126');
+  assert.ok(gridStroke, 'Should render subtle #1d2126 grid lines');
+
+  const areaStroke = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.strokeStyle === '#ffffff' && c.lineWidth === 2);
+  assert.ok(areaStroke, 'Should render crisp white #ffffff area line with lineWidth 2');
+
+  assert.ok(
+    canvas.gradStops.some((g) => g.offset === 0 && g.color === 'rgba(255, 255, 255, 0.16)') &&
+    canvas.gradStops.some((g) => g.offset === 1 && g.color === 'rgba(255, 255, 255, 0.0)'),
+    'Area fill gradient should run from rgba(255, 255, 255, 0.16) to rgba(255, 255, 255, 0.0)'
+  );
+
+  const liveRay = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.strokeStyle === 'rgba(255, 255, 255, 0.75)');
+  assert.ok(liveRay, 'Should render crisp horizontal live-price ray');
+
+  const haloArc = canvas.ctxCalls.find((c) => c.op === 'arc' && c.args[2] === 8 && c.fillStyle === 'rgba(255, 255, 255, 0.22)');
+  const dotArc = canvas.ctxCalls.find((c) => c.op === 'arc' && c.args[2] === 3.5 && c.fillStyle === '#ffffff');
+  assert.ok(haloArc && dotArc, 'Should draw live dot r=3.5 with r=8 soft halo');
+
+  const livePriceText = ticks[ticks.length - 1].quote.toFixed(2);
+  const livePillLabel = canvas.ctxCalls.find((c) => c.op === 'fillText' && c.args[0] === livePriceText && c.fillStyle === '#121417');
+  assert.ok(livePillLabel, 'Should draw solid white right-axis pill with #121417 bold text');
+
+  // Light theme check: #2b3137 line & #15181c live pill with #ffffff text
+  canvas.ctxCalls.length = 0;
+  chart.setTheme('light');
+  const lightAreaStroke = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.strokeStyle === '#2b3137' && c.lineWidth === 2);
+  const lightPillLabel = canvas.ctxCalls.find((c) => c.op === 'fillText' && c.args[0] === livePriceText && c.fillStyle === '#ffffff');
+  assert.ok(lightAreaStroke && lightPillLabel, 'Light theme should render #2b3137 line and dark #15181c live pill');
+
+  chart.destroy();
+});
+
+test('DTraderChart renders blue = <label> barrier pill and supports vertical onBarrierDrag without panning', () => {
+  const canvas = createInspectableCanvas();
+  const dragged = [];
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    pipSize: 2,
+    onBarrierDrag: (price, idx) => dragged.push({ price, idx })
+  });
+
+  const ticks = [];
+  for (let i = 0; i < 30; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: 100 + (i % 5) * 0.2 });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+
+  canvas.ctxCalls.length = 0;
+  chart.setOverlays({
+    barriers: [{ value: 100.78, label: '+0.78', kind: 'configured' }],
+    contracts: []
+  });
+
+  const barrierStroke = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.strokeStyle === '#3b9eff');
+  const barrierPillText = canvas.ctxCalls.find((c) => c.op === 'fillText' && c.args[0] === '= +0.78' && c.fillStyle === '#ffffff');
+  assert.ok(barrierStroke, 'Configured barrier should draw #3b9eff horizontal line');
+  assert.ok(barrierPillText, 'Configured barrier should draw solid blue Y-axis pill displaying "= +0.78"');
+
+  const target = chart._lastLayout.barrierTargets[0];
+  assert.ok(target && target.index === 0);
+
+  // Hovering over the right-axis barrier pill sets data-cursor="ns-resize"
+  const axisHoverX = chart._lastLayout.axisX + 20;
+  canvas.listeners.mousemove({ clientX: axisHoverX, clientY: target.y });
+  assert.equal(canvas.attrs['data-cursor'], 'ns-resize');
+
+  // Grabbing and dragging vertically triggers onBarrierDrag without panning
+  const initialPan = chart.panOffset;
+  canvas.listeners.mousedown({ button: 0, clientX: axisHoverX, clientY: target.y });
+  const dragTargetY = target.y - 40;
+  canvas.listeners.mousemove({ clientX: axisHoverX + 25, clientY: dragTargetY });
+  canvas.listeners.mouseup();
+
+  assert.equal(chart.panOffset, initialPan, 'Dragging barrier must not pan the chart');
+  assert.equal(dragged.length, 1);
+  assert.equal(dragged[0].idx, 0);
+  assert.ok(dragged[0].price > 100.78, 'Dragging upward should compute higher barrier price');
+  assert.equal(canvas.attrs['data-cursor'], undefined, 'Cursor resets after mouseup');
+
+  chart.destroy();
+});
