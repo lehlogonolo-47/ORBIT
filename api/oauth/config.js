@@ -1,6 +1,6 @@
 'use strict';
 
-const { getConfig, publicErrorMessage, sendJson } = require('../../lib/oauth-session');
+const { getConfig, getConfigDiagnostics, publicErrorMessage, sendJson } = require('../../lib/oauth-session');
 
 module.exports = (req, res) => {
   if (req.method !== 'GET') {
@@ -19,7 +19,8 @@ module.exports = (req, res) => {
   } catch (error) {
     return sendJson(res, 503, {
       enabled: false,
-      error: publicErrorMessage(error, 'Deriv OAuth sign-in is not configured on this server.')
+      error: publicErrorMessage(error, 'Deriv OAuth sign-in is not configured on this server.'),
+      diagnostics: getConfigDiagnostics()
     });
   }
 };

@@ -573,6 +573,30 @@ h2 { color: #282d30; }
 .remember-token { display: flex; align-items: center; gap: 8px; margin-top: 6px !important; color: #4a5257; cursor: pointer; font-size: 10px !important; font-weight: 600 !important; }
 .remember-token input { width: 15px !important; height: 15px !important; margin: 0; accent-color: #ff444f; }
 .remember-warning { margin: -2px 0 2px 23px; font-size: 9px; }
+.oauth-login-button {
+  min-height: 44px;
+  padding: 0 18px;
+  background: #ff444f;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 12px rgba(255, 68, 79, .24);
+}
+.oauth-login-button:hover:not(.loading):not([aria-disabled="true"]) {
+  background: #e23b46;
+  box-shadow: 0 6px 16px rgba(255, 68, 79, .32);
+  transform: translateY(-1px);
+}
+.oauth-login-button:active:not(.loading) {
+  transform: translateY(0);
+}
+.oauth-login-button.loading,
+.oauth-login-button[aria-disabled="true"] {
+  opacity: .84;
+  cursor: progress;
+  transform: none;
+}
 .pat-fallback { border-color: #e1e5e5; }
 .pat-fallback summary { color: #626b70; font-size: 11px; }
 .account-pick select { height: 40px; }

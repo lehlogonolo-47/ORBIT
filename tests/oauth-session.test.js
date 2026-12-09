@@ -825,4 +825,170 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       assert.match(res400Svg.json().error, /non-JSON response/i);
     });
   });
+
+  describe('cleanEnvValue, diagnostics, fallbacks, and optional client_secret', () => {
+    it('trims whitespace and strips wrapping single or double quotes in cleanEnvValue and getConfig', () => {
+      assert.equal(oauthSession.cleanEnvValue('  "12345"  '), '12345');
+      assert.equal(oauthSession.cleanEnvValue(" 'https://orbit.example.com/' "), 'https://orbit.example.com/');
+      assert.equal(oauthSession.cleanEnvValue(undefined), '');
+      assert.equal(oauthSession.cleanEnvValue(null), '');
+
+      process.env.DERIV_CLIENT_ID = '  "99887"  ';
+      process.env.DERIV_REDIRECT_URI = " 'orbit-mu-one-87.vercel.app/' ";
+      process.env.DERIV_CLIENT_SECRET = '  "super-secret-value"  ';
+
+      const cfg = oauthSession.getConfig();
+      assert.equal(cfg.clientId, '99887');
+      assert.equal(cfg.redirectUri, 'https://orbit-mu-one-87.vercel.app/');
+      assert.equal(cfg.clientSecret, 'super-secret-value');
+      assert.equal(cfg.redirectOrigin, 'https://orbit-mu-one-87.vercel.app');
+
+      process.env.DERIV_REDIRECT_URI = 'localhost:3000/';
+      const localCfg = oauthSession.getConfig();
+      assert.equal(localCfg.redirectUri, 'http://localhost:3000/');
+      assert.equal(localCfg.isLocalhost, true);
+    });
+
+    it('falls back to VERCEL_PROJECT_PRODUCTION_URL when DERIV_REDIRECT_URI is empty', () => {
+      delete process.env.DERIV_REDIRECT_URI;
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'orbit-mu-one-87.vercel.app';
+
+      const cfg = oauthSession.getConfig();
+      assert.equal(cfg.redirectUri, 'https://orbit-mu-one-87.vercel.app/');
+      assert.equal(cfg.redirectOrigin, 'https://orbit-mu-one-87.vercel.app');
+
+      const diag = oauthSession.getConfigDiagnostics();
+      assert.deepEqual(diag, {
+        hasClientId: true,
+        hasRedirectUri: true,
+        hasSessionSecret: true,
+        reason: null
+      });
+    });
+
+    it('supports >=32 char non-hex passphrases via SHA-256 while rejecting short or repeated-char secrets', () => {
+      process.env.SESSION_SECRET = 'orbit-passphrase-that-is-longer-than-32-chars!';
+      const key = oauthSession.getKey();
+      assert.equal(key.length, 32);
+
+      const encrypted = oauthSession.encryptPayload({ ok: true });
+      assert.deepEqual(oauthSession.decryptPayload(encrypted), { ok: true });
+
+      process.env.SESSION_SECRET = 'x'.repeat(32);
+      assert.throws(() => oauthSession.getKey(), (err) => err.code === 'CONFIG_ERROR');
+
+      process.env.SESSION_SECRET = 'short-secret';
+      assert.throws(() => oauthSession.getKey(), (err) => err.code === 'CONFIG_ERROR');
+    });
+
+    it('returns safe non-secret diagnostics on GET /api/oauth/config 503', () => {
+      delete process.env.DERIV_CLIENT_ID;
+      let res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.deepEqual(res.json().diagnostics, {
+        hasClientId: false,
+        hasRedirectUri: true,
+        hasSessionSecret: true,
+        reason: 'missing_client_id'
+      });
+
+      process.env.DERIV_CLIENT_ID = 'secret-client-id-value';
+      delete process.env.DERIV_REDIRECT_URI;
+      res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.deepEqual(res.json().diagnostics, {
+        hasClientId: true,
+        hasRedirectUri: false,
+        hasSessionSecret: true,
+        reason: 'missing_redirect_uri'
+      });
+      assert.doesNotMatch(res.body, /secret-client-id-value/);
+
+      process.env.DERIV_REDIRECT_URI = 'https://orbit.example.com/#connection';
+      res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().diagnostics.reason, 'redirect_has_fragment');
+
+      process.env.DERIV_REDIRECT_URI = 'https://orbit.example.com/#';
+      res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().diagnostics.reason, 'redirect_has_fragment');
+
+      process.env.DERIV_REDIRECT_URI = 'ftp://orbit.example.com/';
+      res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().diagnostics.reason, 'invalid_redirect_uri');
+
+      process.env.DERIV_REDIRECT_URI = 'https://orbit.example.com/';
+      process.env.SESSION_SECRET = 'too-short';
+      res = createMockRes();
+      configHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().diagnostics.reason, 'invalid_session_secret');
+      assert.doesNotMatch(res.body, /too-short/);
+    });
+
+    it('forwards client_secret in POST /api/oauth/exchange only when DERIV_CLIENT_SECRET is set', async () => {
+      const startRes = createMockRes();
+      startHandler({
+        method: 'GET',
+        headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' }
+      }, startRes);
+
+      const pkceCookieHeader = extractCookiePair(getSetCookies(startRes)[0]);
+      const state = new URL(startRes.getHeader('Location')).searchParams.get('state');
+
+      let capturedWithoutSecret = null;
+      global.fetch = async (url, options) => {
+        capturedWithoutSecret = new URLSearchParams(options.body.toString());
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ access_token: 'tok-no-secret', expires_in: 3600 })
+        };
+      };
+
+      const res1 = createMockRes();
+      await exchangeHandler({
+        method: 'POST',
+        headers: { origin: 'https://orbit.example.com', host: 'orbit.example.com', cookie: pkceCookieHeader },
+        body: { code: 'code-1', state }
+      }, res1);
+      assert.equal(res1.statusCode, 200);
+      assert.equal(capturedWithoutSecret.has('client_secret'), false);
+
+      process.env.DERIV_CLIENT_SECRET = '  "deriv-app-secret"  ';
+      const startRes2 = createMockRes();
+      startHandler({
+        method: 'GET',
+        headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' }
+      }, startRes2);
+      const pkceCookieHeader2 = extractCookiePair(getSetCookies(startRes2)[0]);
+      const state2 = new URL(startRes2.getHeader('Location')).searchParams.get('state');
+
+      let capturedWithSecret = null;
+      global.fetch = async (url, options) => {
+        capturedWithSecret = new URLSearchParams(options.body.toString());
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ access_token: 'tok-with-secret', expires_in: 3600 })
+        };
+      };
+
+      const res2 = createMockRes();
+      await exchangeHandler({
+        method: 'POST',
+        headers: { origin: 'https://orbit.example.com', host: 'orbit.example.com', cookie: pkceCookieHeader2 },
+        body: { code: 'code-2', state: state2 }
+      }, res2);
+      assert.equal(res2.statusCode, 200);
+      assert.equal(capturedWithSecret.get('client_secret'), 'deriv-app-secret');
+    });
+  });
 });

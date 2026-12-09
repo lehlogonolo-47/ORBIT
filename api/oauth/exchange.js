@@ -21,7 +21,7 @@ module.exports = async (req, res) => {
 
   try {
     assertSameOrigin(req);
-    const { clientId, redirectUri } = getConfig();
+    const { clientId, clientSecret, redirectUri } = getConfig();
     const { code, state } = getRequestBody(req);
 
     if (typeof code !== 'string' || code.length === 0 || code.length > 4096) {
@@ -47,13 +47,17 @@ module.exports = async (req, res) => {
 
     const codeVerifier = pkce.codeVerifier;
 
-    const body = new URLSearchParams({
+    const bodyParams = {
       grant_type: 'authorization_code',
       client_id: clientId,
       code,
       code_verifier: codeVerifier,
       redirect_uri: redirectUri
-    });
+    };
+    if (clientSecret) {
+      bodyParams.client_secret = clientSecret;
+    }
+    const body = new URLSearchParams(bodyParams);
 
     const response = await fetchWithTimeout('https://auth.deriv.com/oauth2/token', {
       method: 'POST',

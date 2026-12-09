@@ -597,9 +597,13 @@
         const detail = (typeof rawErr === 'string' ? rawErr : rawErr?.message) ||
           (payload && payload.errors && payload.errors[0] && payload.errors[0].message);
         if (state.authMode !== 'oauth' && response.status === 401 && /invalid application/i.test(detail || '')) {
-          throw new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
+          const err = new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
+          err.status = response.status;
+          throw err;
         }
-        throw new Error(detail || `${service} request failed (${response.status}).`);
+        const err = new Error(detail || `${service} request failed (${response.status}).`);
+        err.status = response.status;
+        throw err;
       }
       return payload;
     } finally {
@@ -709,6 +713,45 @@
     showToast('Saved App ID and token cleared from this tab.', 'success');
   }
 
+  function resetOAuthLoginButton() {
+    if (!els.oauthLogin) return;
+    els.oauthLogin.classList.remove('loading', 'disabled');
+    els.oauthLogin.removeAttribute('aria-disabled');
+    els.oauthLogin.style.pointerEvents = '';
+    els.oauthLogin.innerHTML = 'Continue with Deriv <span aria-hidden="true">→</span>';
+  }
+
+  function resetExpiredOAuthSession() {
+    state.authMode = '';
+    state.appId = '';
+    state.token = '';
+    state.accounts = [];
+    state.lastAccount = null;
+    els.accountSelect.replaceChildren();
+    els.accountPick.hidden = true;
+    els.connectionForm.hidden = false;
+    if (els.oauthLogout) els.oauthLogout.hidden = true;
+    resetOAuthLoginButton();
+  }
+
+  function formatOAuthDiagnosticsHint(diagnostics) {
+    const reason = diagnostics && diagnostics.reason;
+    switch (reason) {
+      case 'missing_client_id':
+        return 'missing DERIV_CLIENT_ID';
+      case 'missing_redirect_uri':
+        return 'missing DERIV_REDIRECT_URI';
+      case 'redirect_has_fragment':
+        return 'DERIV_REDIRECT_URI includes a # fragment (remove #...)';
+      case 'invalid_redirect_uri':
+        return 'invalid DERIV_REDIRECT_URI (must be a valid https:// URL)';
+      case 'invalid_session_secret':
+        return 'missing or invalid SESSION_SECRET';
+      default:
+        return 'missing or invalid OAuth environment variables';
+    }
+  }
+
   async function loadOAuthAccounts() {
     const previousMode = state.authMode;
     state.authMode = 'oauth';
@@ -723,7 +766,11 @@
 
       state.appId = '';
       state.token = '';
-      clearSavedPat();
+      try {
+        clearSavedPat();
+      } catch {
+        // Ignore storage clear errors
+      }
       els.token.value = '';
       setTokenVisibility(false);
       els.forgetSavedCredentials.hidden = true;
@@ -757,7 +804,17 @@
       stripQuery();
       if (els.patFallback) els.patFallback.open = true;
       if (oauthErrorParam === 'not_configured') {
-        if (els.oauthHint) els.oauthHint.textContent = '1-click Deriv OAuth is not configured on this server yet. Sign in below with your Deriv App ID and Personal Access Token (or add DERIV_CLIENT_ID, DERIV_REDIRECT_URI, and SESSION_SECRET in Vercel Project Settings).';
+        let diagDetail = 'missing or invalid OAuth environment variables';
+        try {
+          const cfgResp = await fetch('/api/oauth/config', { credentials: 'same-origin' });
+          const cfg = await readJsonResponse(cfgResp, 'OAuth configuration could not be read.');
+          if (cfg && cfg.diagnostics) {
+            diagDetail = formatOAuthDiagnosticsHint(cfg.diagnostics);
+          }
+        } catch {
+          // Use fallback detail
+        }
+        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${diagDetail}. Use Personal Access Token below for now.`;
         if (els.oauthLogin) els.oauthLogin.hidden = true;
         showToast('Deriv OAuth sign-in is not configured on this server. Use a Personal Access Token below.', 'error');
       } else {
@@ -821,7 +878,8 @@
         // Non-JSON response (e.g., 404 HTML page from static server)
       }
       if (configResponse.status === 503) {
-        if (els.oauthHint) els.oauthHint.textContent = '1-click Deriv OAuth is not configured on this server yet. Sign in below with your Deriv App ID and Personal Access Token (or add DERIV_CLIENT_ID, DERIV_REDIRECT_URI, and SESSION_SECRET in Vercel Project Settings).';
+        const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
+        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${detail}. Use Personal Access Token below for now.`;
         if (els.oauthLogin) els.oauthLogin.hidden = true;
         if (els.patFallback) els.patFallback.open = true;
         return;
@@ -835,6 +893,11 @@
       if (els.oauthLogin) {
         els.oauthLogin.hidden = false;
         els.oauthLogin.href = config.startUrl || '/api/oauth/start';
+        resetOAuthLoginButton();
+      }
+      if (els.patFallback) els.patFallback.open = false;
+      if (els.oauthHint) {
+        els.oauthHint.textContent = 'Sign in on Deriv’s secure website to load and connect your demo or real accounts in one click.';
       }
     } catch {
       if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
@@ -1292,11 +1355,14 @@
       await openSocket(url, type, { preserveSessionRisk });
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv connection request timed out. Try again.' : error.message;
+      if (state.authMode === 'oauth' && error && error.status === 401) {
+        resetExpiredOAuthSession();
+      }
       showToast(message, 'error');
       logActivity('Connection failed', message, 'error');
       state.connecting = false;
       state.account = null;
-      setConnectionState('error', 'Connection failed');
+      setConnectionState('error', state.authMode ? 'Connection failed' : 'Not connected');
     } finally {
       els.connect.disabled = false;
       els.connect.innerHTML = 'Connect account <span aria-hidden="true">→</span>';
@@ -1334,10 +1400,14 @@
       showToast('Deriv connection restored.', 'success');
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv reconnection timed out.' : error.message;
+      if (state.authMode === 'oauth' && error && error.status === 401) {
+        resetExpiredOAuthSession();
+        showToast(message, 'error');
+      }
       logActivity('Reconnect failed', message, 'error');
       state.connecting = false;
       state.account = null;
-      setConnectionState('error', 'Reconnect failed');
+      setConnectionState('error', state.authMode ? 'Reconnect failed' : 'Not connected');
     } finally {
       state.reconnecting = false;
     }
@@ -4760,6 +4830,17 @@
       setTokenVisibility(els.token.type === 'password');
     });
   }
+  if (els.oauthLogin) {
+    els.oauthLogin.addEventListener('click', (event) => {
+      if (els.oauthLogin.classList.contains('loading')) {
+        event.preventDefault();
+        return;
+      }
+      els.oauthLogin.classList.add('loading');
+      els.oauthLogin.setAttribute('aria-disabled', 'true');
+      els.oauthLogin.textContent = 'Redirecting to Deriv…';
+    });
+  }
   if (els.oauthLogout) els.oauthLogout.addEventListener('click', signOutOAuth);
   if (els.unlockRiskButton) els.unlockRiskButton.addEventListener('click', unlockRiskLock);
   els.accountSelect.addEventListener('change', rememberSelectedAccount);
@@ -4892,11 +4973,7 @@
     els.activity.append(empty);
   });
   window.addEventListener('pageshow', () => {
-    if (els.oauthLogin) {
-      els.oauthLogin.classList.remove('loading', 'disabled');
-      els.oauthLogin.removeAttribute('aria-disabled');
-      els.oauthLogin.style.pointerEvents = '';
-    }
+    resetOAuthLoginButton();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') maybeAutoReconnect();
