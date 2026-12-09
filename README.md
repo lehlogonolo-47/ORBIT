@@ -20,6 +20,29 @@ Open `execution-drawer.html` through the same local server (or via the **Simulat
 - **Exact Backtest Metrics**: Reports Total Cycles, Total Contracts, Single-Leg Wins, Both-Wins, Ties / Dead-Zone Losses, Win Rate %, Net P&L, Max Drawdown, plus a 100-row Transactions table and Execution Journal.
 - **Offline Demo**: Streams simulated ticks locally so you can test the monitor and strategy flow without network access; **Reset** clears all results.
 
+## Bot Configuration Dashboard
+
+The dedicated **Bot Dashboard** link in the sidebar opens a React + TypeScript configuration workspace without changing the existing live-trading builder or OAuth flow.
+
+- Configure cascading market, submarket and symbol options, trade types, contract parameters, barriers and predictions.
+- Schedule simulations in `Africa/Johannesburg` by default with timezone-aware date/time handling and once-only execution.
+- Create, edit, duplicate, delete and independently run multiple saved configurations.
+- Pause, resume and stop simulations while viewing hypothetical outcomes and execution logs.
+- Persist configurations in the separate `orbit_bot_dashboard_v1` local-storage namespace.
+- The dashboard never submits Deriv orders or performs financial transactions.
+
+Run the dashboard locally with:
+
+```sh
+npm run dashboard:dev
+```
+
+Build the production dashboard and existing static app with:
+
+```sh
+npm run dashboard:build
+```
+
 ## Connect with Deriv OAuth
 
 The primary sign-in uses a mobile-safe server-side OAuth redirect via `/api/oauth/start`. Users enter their credentials only on Deriv's website and approve the requested `trade` access there—working reliably across both desktop and mobile browsers.
