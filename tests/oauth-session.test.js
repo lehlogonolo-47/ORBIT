@@ -776,5 +776,53 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       assert.equal(cookies.length, 1);
       assert.ok(cookies[0].startsWith('orbit_deriv_session=;') && cookies[0].includes('Max-Age=0'));
     });
+
+    it('forwards upstream 401 text/plain errors as sanitized 401 JSON while clearing session cookie', async () => {
+      const res401Text = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        res401Text,
+        {
+          status: 401,
+          ok: false,
+          headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+          text: async () => 'Invalid token format\r\n\t\x00'
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(res401Text.statusCode, 401);
+      assert.equal(res401Text.getHeader('Content-Type'), 'application/json; charset=utf-8');
+      assert.deepEqual(res401Text.json(), { error: 'Invalid token format' });
+      const cookies = getSetCookies(res401Text);
+      assert.equal(cookies.length, 1);
+      assert.ok(cookies[0].startsWith('orbit_deriv_session=;') && cookies[0].includes('Max-Age=0'));
+
+      const res200Text = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        res200Text,
+        {
+          status: 200,
+          ok: true,
+          headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+          text: async () => 'Unexpected plain body'
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(res200Text.statusCode, 502);
+      assert.match(res200Text.json().error, /non-JSON response/i);
+
+      const res400Svg = createMockRes();
+      await oauthSession.forwardDerivResponse(
+        res400Svg,
+        {
+          status: 400,
+          ok: false,
+          headers: new Headers({ 'content-type': 'image/svg+xml' }),
+          text: async () => '<svg></svg>'
+        },
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      assert.equal(res400Svg.statusCode, 502);
+      assert.match(res400Svg.json().error, /non-JSON response/i);
+    });
   });
 });

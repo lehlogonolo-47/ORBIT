@@ -382,12 +382,17 @@
     } catch {
       const contentType = response.headers.get('content-type') || 'unknown content type';
       const isHtml = /text\/html/i.test(contentType) || /^\s*</.test(body);
+      const isPlainText = /text\/plain/i.test(contentType) && !isHtml;
       const detail = body.trim().replace(/\s+/g, ' ')
         .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
         .replace(/(access_token[=:]\s*)[^\s&,]+/gi, '$1[redacted]');
       if (fallbackMessage.startsWith('Deriv returned') &&
           response.status === 401 && /invalid application/i.test(detail)) {
-        throw new Error('Deriv rejected this App ID as an invalid application. Enter the numeric App ID registered for your Deriv application, not its name or OAuth client ID.');
+        throw new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
+      }
+      if (!response.ok && isPlainText && detail) {
+        const prefix = fallbackMessage.startsWith('Deriv returned') ? 'Deriv' : 'The server';
+        throw new Error(`${prefix} rejected the request (${response.status}): ${detail.slice(0, 180)}`);
       }
       const excerpt = detail && !isHtml ? ` Response: ${detail.slice(0, 180)}` : '';
       throw new Error(`${fallbackMessage} (HTTP ${response.status}, ${contentType}).${excerpt}`);
@@ -419,8 +424,8 @@
 
   async function restorePatSession() {
     const appId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-    const token = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token));
-    if (!appId || !token) return;
+    const token = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
+    if (!appId || !token || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId) || !/^[\x21-\x7E]+$/.test(token)) return;
 
     els.appId.value = appId;
     els.token.value = token;
@@ -592,7 +597,7 @@
         const detail = (typeof rawErr === 'string' ? rawErr : rawErr?.message) ||
           (payload && payload.errors && payload.errors[0] && payload.errors[0].message);
         if (state.authMode !== 'oauth' && response.status === 401 && /invalid application/i.test(detail || '')) {
-          throw new Error('Deriv rejected this App ID as an invalid application. Enter the numeric App ID registered for your Deriv application, not its name or OAuth client ID.');
+          throw new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
         }
         throw new Error(detail || `${service} request failed (${response.status}).`);
       }
@@ -605,10 +610,11 @@
   async function handleLoadAccounts(event, restored = false) {
     event.preventDefault();
     const appId = sanitizeCredentialInput(els.appId.value);
-    const token = sanitizeCredentialInput(els.token.value);
+    const rawToken = sanitizeCredentialInput(els.token.value);
+    const token = rawToken.replace(/^bearer\s+/i, '');
     els.appId.value = appId;
-    if (!appId || !/^\d+$/.test(appId) || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId)) {
-      showToast('Enter the numeric App ID for your registered Deriv application (digits only, no spaces or hidden characters).', 'error');
+    if (!appId || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId)) {
+      showToast('Enter the App ID for your registered Deriv application (letters, numbers, or symbols; no spaces or hidden characters).', 'error');
       els.appId.focus();
       return;
     }
@@ -751,7 +757,7 @@
       stripQuery();
       if (els.patFallback) els.patFallback.open = true;
       if (oauthErrorParam === 'not_configured') {
-        if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
+        if (els.oauthHint) els.oauthHint.textContent = '1-click Deriv OAuth is not configured on this server yet. Sign in below with your Deriv App ID and Personal Access Token (or add DERIV_CLIENT_ID, DERIV_REDIRECT_URI, and SESSION_SECRET in Vercel Project Settings).';
         if (els.oauthLogin) els.oauthLogin.hidden = true;
         showToast('Deriv OAuth sign-in is not configured on this server. Use a Personal Access Token below.', 'error');
       } else {
@@ -808,7 +814,18 @@
 
     try {
       const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-      const config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
+      let config = null;
+      try {
+        config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
+      } catch {
+        // Non-JSON response (e.g., 404 HTML page from static server)
+      }
+      if (configResponse.status === 503) {
+        if (els.oauthHint) els.oauthHint.textContent = '1-click Deriv OAuth is not configured on this server yet. Sign in below with your Deriv App ID and Personal Access Token (or add DERIV_CLIENT_ID, DERIV_REDIRECT_URI, and SESSION_SECRET in Vercel Project Settings).';
+        if (els.oauthLogin) els.oauthLogin.hidden = true;
+        if (els.patFallback) els.patFallback.open = true;
+        return;
+      }
       if (!configResponse.ok || !config || !config.enabled) {
         if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
         if (els.oauthLogin) els.oauthLogin.hidden = true;
@@ -1214,7 +1231,7 @@
     if (state.token && state.appId) return true;
     try {
       const savedAppId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-      const savedToken = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token));
+      const savedToken = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
       if (savedAppId && savedToken) {
         state.appId = savedAppId;
         state.token = savedToken;
