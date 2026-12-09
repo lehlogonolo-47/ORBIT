@@ -433,84 +433,325 @@
           </div>
         </section>
 
-        <section class="manual-trades-section" id="manual-trades" data-page="manual-trades">
-          <div class="section-heading section-heading-row">
-            <div><p class="eyebrow">ONE-TIME ORDERS</p><h2>Manual trades</h2></div>
-            <span class="section-caption">Live market chart · configured barriers · no bot repetition</span>
-          </div>
-          <div class="manual-trade-layout">
-            <section class="manual-chart-panel panel" aria-label="Live market chart">
-              <div class="manual-chart-header">
-                <div>
-                  <p class="eyebrow">LIVE MARKET</p>
-                  <h3 id="chart-market-name">Select a market in Bot Builder</h3>
-                </div>
-                <div class="chart-price-readout">
-                  <span id="chart-status-dot" class="status-dot"></span>
-                  <span id="chart-status" role="status">Connect an account to see live prices.</span>
-                  <strong id="chart-last-price">—</strong>
+        <section class="manual-trades-section" id="manual-trades-section" data-page="manual-trades" hidden>
+          <div class="dtrader-workspace" id="dtrader-workspace" data-theme="dark">
+            <header class="dt-topbar">
+              <div class="dt-market-picker">
+                <button class="dt-market-trigger" id="dt-market-trigger" type="button" aria-expanded="false" aria-haspopup="listbox" aria-controls="dt-market-popover">
+                  <span class="dt-market-badge" id="dt-market-badge">100</span>
+                  <span class="dt-market-identity">
+                    <span class="dt-market-name" id="dt-market-name">Step 100 Index</span>
+                    <span class="dt-market-quote">
+                      <strong class="dt-market-price" id="dt-market-price">—</strong>
+                      <span class="dt-market-change" id="dt-market-change">0.0</span>
+                    </span>
+                  </span>
+                  <span class="dt-chevron" aria-hidden="true">▾</span>
+                </button>
+                <div class="dt-market-popover" id="dt-market-popover" hidden>
+                  <div class="dt-market-search-wrap">
+                    <input class="dt-market-search" id="dt-market-search" type="search" placeholder="Search markets (Step 100, Volatility 100…)" autocomplete="off" aria-label="Search Deriv markets">
+                  </div>
+                  <div class="dt-market-list" id="dt-market-list" role="listbox" aria-label="Available markets"></div>
                 </div>
               </div>
-              <div class="price-chart-viewport">
-                <svg id="price-chart-svg" class="price-chart-svg" viewBox="0 0 840 320" role="img" aria-label="Live market price chart" hidden>
-                  <g id="chart-grid"></g>
-                  <g id="chart-barrier-lines"></g>
-                  <polyline id="chart-price-line" class="chart-price-line" points=""></polyline>
-                  <g id="chart-trade-markers"></g>
-                  <circle id="chart-last-marker" class="chart-last-marker" r="4"></circle>
-                </svg>
-                <p class="chart-empty" id="chart-empty">Connect a Deriv account to start the live price chart.</p>
+
+              <div class="dt-topbar-right">
+                <div class="dt-feed-pill" title="Live market data feed">
+                  <span class="dt-feed-dot" id="dt-feed-dot" aria-hidden="true"></span>
+                  <span id="dt-feed-status">Live public feed</span>
+                </div>
+                <label class="dt-quick-trade-label" for="dt-quick-trade" title="Skip order confirmation when trading on Demo">
+                  <input id="dt-quick-trade" type="checkbox">
+                  <span>Quick trade</span>
+                </label>
+                <button class="dt-theme-toggle" id="dt-theme-toggle" type="button" aria-label="Switch between Dark and Light theme" title="Switch theme">
+                  <svg class="dt-theme-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M10 3.2v1.6M10 15.2v1.6M4.8 4.8l1.1 1.1M14.1 14.1l1.1 1.1M3.2 10h1.6M15.2 10h1.6M4.8 15.2l1.1-1.1M14.1 5.9l1.1-1.1M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                  <span class="dt-theme-label">Light</span>
+                </button>
+                <div class="dt-account-balance" id="dt-account-balance">Demo · Not connected</div>
               </div>
-              <div class="chart-legend" aria-label="Chart legend">
-                <span><i class="legend-price"></i>Live price</span>
-                <span><i class="legend-configured"></i>Configured barrier</span>
-                <span><i class="legend-active"></i>Open contract barrier</span>
-                <span><i class="legend-entry"></i>Trade entry</span>
+            </header>
+
+            <div class="dt-main-grid">
+              <section class="dt-chart-stage" aria-label="Interactive DTrader market chart">
+                <div class="dt-ohlc-hud" id="dt-ohlc-hud" aria-live="polite">
+                  <span class="dt-hud-item">Spot <strong id="dt-hud-spot">—</strong></span>
+                  <span class="dt-hud-sep" aria-hidden="true">·</span>
+                  <span class="dt-hud-item">Waiting for live ticks</span>
+                </div>
+
+                <div class="dt-chart-body">
+                  <aside class="dt-chart-toolbar" aria-label="Chart tools">
+                    <div class="dt-tool-group">
+                      <button class="dt-tool-btn" id="dt-chart-type-btn" type="button" title="Chart type" aria-label="Chart type" aria-expanded="false" aria-controls="dt-chart-type-menu">
+                        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M4 15V9M8 15V5M12 15v-4M16 15V7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                          <rect x="6.5" y="7" width="3" height="5" rx=".6" fill="currentColor"/>
+                        </svg>
+                      </button>
+                      <div class="dt-tool-popover" id="dt-chart-type-menu" role="menu" hidden>
+                        <div class="dt-popover-title">Chart types</div>
+                        <button class="dt-popover-item is-active" type="button" role="menuitem" data-chart-type="area">Area</button>
+                        <button class="dt-popover-item" type="button" role="menuitem" data-chart-type="candles">Candles</button>
+                        <button class="dt-popover-item" type="button" role="menuitem" data-chart-type="hollow">Hollow candles</button>
+                        <button class="dt-popover-item" type="button" role="menuitem" data-chart-type="line">Line</button>
+                      </div>
+                    </div>
+
+                    <div class="dt-tool-group">
+                      <button class="dt-tool-btn dt-tool-btn-text" id="dt-interval-btn" type="button" title="Time interval" aria-label="Time interval" aria-expanded="false" aria-controls="dt-interval-menu">1t</button>
+                      <div class="dt-tool-popover dt-interval-popover" id="dt-interval-menu" role="menu" hidden>
+                        <div class="dt-popover-title">Time interval</div>
+                        <div class="dt-interval-grid">
+                          <button class="dt-popover-chip is-active" type="button" role="menuitem" data-interval="1t">1t</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="1m">1m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="2m">2m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="3m">3m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="5m">5m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="15m">15m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="30m">30m</button>
+                          <button class="dt-popover-chip" type="button" role="menuitem" data-interval="1h">1h</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="dt-tool-group">
+                      <button class="dt-tool-btn" id="dt-indicators-btn" type="button" title="Technical indicators" aria-label="Technical indicators" aria-expanded="false" aria-controls="dt-indicators-menu">
+                        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M3 13.5 7.2 9.2l3.4 2.8L17 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M13.5 5.5H17V9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                      <div class="dt-tool-popover dt-indicators-popover" id="dt-indicators-menu" hidden>
+                        <div class="dt-popover-title">Indicators</div>
+                        <label class="dt-ind-option" for="dt-ind-sma">
+                          <input id="dt-ind-sma" type="checkbox">
+                          <span>SMA 14</span>
+                        </label>
+                        <label class="dt-ind-option" for="dt-ind-ema">
+                          <input id="dt-ind-ema" type="checkbox">
+                          <span>EMA 20</span>
+                        </label>
+                        <label class="dt-ind-option" for="dt-ind-bb">
+                          <input id="dt-ind-bb" type="checkbox">
+                          <span>Bollinger 20,2</span>
+                        </label>
+                        <label class="dt-ind-option" for="dt-ind-rsi">
+                          <input id="dt-ind-rsi" type="checkbox">
+                          <span>RSI 14</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <span class="dt-tool-divider" aria-hidden="true"></span>
+
+                    <button class="dt-tool-btn" id="dt-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <circle cx="9" cy="9" r="5.2" stroke="currentColor" stroke-width="1.5"/>
+                        <path d="M13 13l3.6 3.6M9 6.8v4.4M6.8 9h4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                    </button>
+                    <button class="dt-tool-btn" id="dt-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <circle cx="9" cy="9" r="5.2" stroke="currentColor" stroke-width="1.5"/>
+                        <path d="M13 13l3.6 3.6M6.8 9h4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                    </button>
+                    <button class="dt-tool-btn" id="dt-zoom-reset" type="button" title="Reset view" aria-label="Reset view">
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M4.5 9.5a5.5 5.5 0 1 1 1.4 3.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                        <path d="M4.2 5.8v3.9h3.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </button>
+                  </aside>
+
+                  <div class="dt-canvas-wrap">
+                    <canvas class="dt-chart-canvas" id="dt-chart-canvas"></canvas>
+                    <button class="dt-jump-live" id="dt-jump-live" type="button" hidden>Jump to live →</button>
+                    <p class="dt-chart-overlay" id="dt-chart-overlay">Loading live Deriv market feed…</p>
+                  </div>
+                </div>
+
+                <footer class="dt-chart-footer">
+                  <div class="dt-legend" aria-label="Chart legend">
+                    <span class="dt-legend-chip"><i class="dt-dot dt-dot-spot" aria-hidden="true"></i>Spot</span>
+                    <span class="dt-legend-chip"><i class="dt-dot dt-dot-barrier" aria-hidden="true"></i>Barrier</span>
+                    <span class="dt-legend-chip"><i class="dt-dot dt-dot-entry" aria-hidden="true"></i>Entry</span>
+                    <span class="dt-legend-chip"><i class="dt-dot dt-dot-ind" aria-hidden="true"></i>Indicators</span>
+                  </div>
+                  <time class="dt-gmt-clock" id="dt-gmt-clock">-- --- ---- · --:--:-- GMT</time>
+                </footer>
+              </section>
+
+              <aside class="dt-order-ticket" id="dt-order-ticket" aria-label="DTrader order ticket">
+                <div class="dt-field-card dt-trade-type-card">
+                  <label class="dt-field-label" for="dt-trade-type-select">Trade type</label>
+                  <select class="dt-select" id="dt-trade-type-select">
+                    <option value="rise_fall">Rise / Fall</option>
+                    <option value="higher_lower">Higher / Lower</option>
+                    <option value="even_odd">Even / Odd</option>
+                    <option value="over_under">Over / Under</option>
+                    <option value="touch_no_touch">Touch / No Touch</option>
+                    <option value="matches_differs">Matches / Differs</option>
+                  </select>
+                </div>
+
+                <div class="dt-segmented" id="dt-basis-group" role="group" aria-label="Order basis">
+                  <button class="dt-seg-btn is-active" id="dt-basis-stake" type="button" data-basis="stake">Stake</button>
+                  <button class="dt-seg-btn" id="dt-basis-payout" type="button" data-basis="payout">Payout</button>
+                </div>
+
+                <div class="dt-field-card">
+                  <div class="dt-card-head">
+                    <label class="dt-field-label" for="dt-duration-input">Duration</label>
+                    <div class="dt-unit-tabs" role="group" aria-label="Duration unit">
+                      <button class="dt-unit-tab is-active" id="dt-dur-unit-t" type="button" data-unit="t">Ticks</button>
+                      <button class="dt-unit-tab" id="dt-dur-unit-s" type="button" data-unit="s">Sec</button>
+                      <button class="dt-unit-tab" id="dt-dur-unit-m" type="button" data-unit="m">Min</button>
+                    </div>
+                  </div>
+                  <div class="dt-stepper">
+                    <button class="dt-step-btn" id="dt-dur-minus" type="button" aria-label="Decrease duration">−</button>
+                    <input class="dt-step-input" id="dt-duration-input" type="number" min="1" max="10" step="1" value="2">
+                    <button class="dt-step-btn" id="dt-dur-plus" type="button" aria-label="Increase duration">+</button>
+                  </div>
+                  <div class="dt-quick-chips" id="dt-dur-chips">
+                    <button class="dt-chip" type="button" data-dt-dur="1">1</button>
+                    <button class="dt-chip is-active" type="button" data-dt-dur="2">2</button>
+                    <button class="dt-chip" type="button" data-dt-dur="4">4</button>
+                    <button class="dt-chip" type="button" data-dt-dur="5">5</button>
+                    <button class="dt-chip" type="button" data-dt-dur="6">6</button>
+                    <button class="dt-chip" type="button" data-dt-dur="10">10</button>
+                  </div>
+                  <div class="dt-field-hint" id="dt-dur-hint">1–10 ticks</div>
+                </div>
+
+                <div class="dt-field-card">
+                  <div class="dt-card-head">
+                    <label class="dt-field-label" for="dt-stake-input" id="dt-amount-label">Stake</label>
+                    <span class="dt-currency-code" id="dt-currency-code">USD</span>
+                  </div>
+                  <div class="dt-stepper">
+                    <button class="dt-step-btn" id="dt-stake-minus" type="button" aria-label="Decrease stake">−</button>
+                    <input class="dt-step-input" id="dt-stake-input" type="number" min="0.35" step="0.01" value="2">
+                    <button class="dt-step-btn" id="dt-stake-plus" type="button" aria-label="Increase stake">+</button>
+                  </div>
+                  <div class="dt-quick-chips" id="dt-stake-chips">
+                    <button class="dt-chip" type="button" data-dt-stake="1">$1</button>
+                    <button class="dt-chip is-active" type="button" data-dt-stake="2">$2</button>
+                    <button class="dt-chip" type="button" data-dt-stake="5">$5</button>
+                    <button class="dt-chip" type="button" data-dt-stake="10">$10</button>
+                    <button class="dt-chip" type="button" data-dt-stake="25">$25</button>
+                  </div>
+                </div>
+
+                <div class="dt-field-card" id="dt-barrier-card" hidden>
+                  <div class="dt-barrier-group">
+                    <label class="dt-field-label" id="dt-barrier-a-label" for="dt-barrier-a-input">Barrier</label>
+                    <input class="dt-input" id="dt-barrier-a-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="+0.50">
+                  </div>
+                  <div class="dt-barrier-group" id="dt-barrier-b-wrap" hidden>
+                    <label class="dt-field-label" id="dt-barrier-b-label" for="dt-barrier-b-input">Lower barrier</label>
+                    <input class="dt-input" id="dt-barrier-b-input" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="-0.50">
+                  </div>
+                </div>
+
+                <div class="dt-field-card" id="dt-digit-card" hidden>
+                  <span class="dt-field-label" id="dt-digit-label">Last digit prediction</span>
+                  <div class="dt-digit-grid" id="dt-digit-grid" role="group" aria-label="Last digit selector">
+                    <button class="dt-digit-btn" type="button" data-dt-digit="0">0</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="1">1</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="2">2</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="3">3</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="4">4</button>
+                    <button class="dt-digit-btn is-active" type="button" data-dt-digit="5">5</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="6">6</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="7">7</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="8">8</button>
+                    <button class="dt-digit-btn" type="button" data-dt-digit="9">9</button>
+                  </div>
+                  <div class="dt-digit-b-wrap" id="dt-digit-b-wrap" hidden>
+                    <label class="dt-field-label" for="dt-digit-b-select">Under leg digit (dual-leg)</label>
+                    <select class="dt-select" id="dt-digit-b-select">
+                      <option value="0">0</option>
+                      <option value="1">1</option>
+                      <option value="2">2</option>
+                      <option value="3">3</option>
+                      <option value="4" selected>4</option>
+                      <option value="5">5</option>
+                      <option value="6">6</option>
+                      <option value="7">7</option>
+                      <option value="8">8</option>
+                      <option value="9">9</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="dt-switch-row" id="dt-equals-row" for="dt-allow-equals">
+                  <span>Allow equals</span>
+                  <span class="dt-switch-control">
+                    <input id="dt-allow-equals" type="checkbox">
+                    <span class="dt-switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <div class="dt-quote-status" id="dt-quote-status" role="status">Live Deriv quotes</div>
+
+                <div class="dt-buy-stack">
+                  <button class="dt-buy-btn dt-buy-a" id="dt-buy-a-button" type="button">
+                    <span class="dt-buy-top">
+                      <span class="dt-buy-title" id="dt-buy-a-label">Rise</span>
+                      <span class="dt-buy-payout" id="dt-buy-a-payout">Payout —</span>
+                    </span>
+                    <span class="dt-buy-bottom">
+                      <span class="dt-buy-meta" id="dt-buy-a-profit">Net profit —</span>
+                    </span>
+                  </button>
+
+                  <button class="dt-buy-btn dt-buy-b" id="dt-buy-b-button" type="button">
+                    <span class="dt-buy-top">
+                      <span class="dt-buy-title" id="dt-buy-b-label">Fall</span>
+                      <span class="dt-buy-payout" id="dt-buy-b-payout">Payout —</span>
+                    </span>
+                    <span class="dt-buy-bottom">
+                      <span class="dt-buy-meta" id="dt-buy-b-profit">Net profit —</span>
+                    </span>
+                  </button>
+                </div>
+
+                <div class="dt-dual-card" id="dt-dual-card">
+                  <div class="dt-dual-head">
+                    <strong>Simultaneous Dual-Leg</strong>
+                    <span class="dt-dual-badge" id="dt-dual-badge">&gt;200% Profitable</span>
+                  </div>
+                  <div class="dt-dual-controls">
+                    <label class="dt-batch-field" for="dt-batch-input">
+                      <span>Batch</span>
+                      <input id="dt-batch-input" type="number" min="1" max="10" step="1" value="1">
+                    </label>
+                    <button class="dt-buy-both-btn" id="dt-buy-both-button" type="button">Buy Both Simultaneously</button>
+                  </div>
+                  <div class="dt-dual-summary" id="dt-dual-summary">1-leg win: — · Tie/Dead-zone: —</div>
+                  <button class="text-button dt-send-bot-btn" id="dt-send-to-bot-button" type="button">Copy setup to Bot Builder →</button>
+                </div>
+              </aside>
+            </div>
+
+            <section class="dt-positions-strip" id="dt-positions-strip" aria-label="Open manual positions">
+              <div class="dt-positions-head">
+                <div class="dt-positions-title">
+                  <h3>Open Positions</h3>
+                  <span class="dt-positions-count" id="dt-positions-count">0</span>
+                </div>
+                <span class="dt-session-pnl" id="dt-session-pnl">Session P&amp;L: —</span>
+              </div>
+              <div class="dt-positions-list" id="dt-positions-list">
+                <p class="dt-positions-empty">No open manual positions</p>
               </div>
             </section>
-
-            <aside class="manual-trade-side">
-              <div class="manual-config-note panel">
-                <div><strong>Trade settings</strong><span>Shared with Bot Builder</span></div>
-                <p>Choose the market, contract, stake, duration, and barrier in the builder. The chart and one-time quotes follow those settings.</p>
-                <a class="text-button" href="#bot-builder">Configure trade settings ↗</a>
-              </div>
-              <section class="quote-manual-panel" id="quote-manual-panel" aria-label="Payout estimate and manual trades">
-                <div class="quote-panel-header">
-                  <div><p class="eyebrow">LIVE DERIV QUOTE</p><h4>Possible payout</h4></div>
-                  <span class="quote-status" id="quote-status" role="status">Connect an account to see a live estimate.</span>
-                </div>
-                <div class="quote-results" id="quote-results" aria-live="polite">
-                  <p class="quote-empty">Choose a market and contract settings in Bot Builder to preview the payout.</p>
-                </div>
-                <div class="quote-totals" id="quote-totals" hidden>
-                  <div class="quote-totals-header">
-                    <span>3-Scenario Payoff Preview</span>
-                    <span class="payoff-badge" id="quote-payoff-badge">—</span>
-                  </div>
-                  <div class="payoff-scenarios">
-                    <div class="payoff-scenario-item"><span>Leg A only wins P&amp;L</span><strong id="quote-single-leg-a">—</strong></div>
-                    <div class="payoff-scenario-item"><span>Leg B only wins P&amp;L</span><strong id="quote-single-leg-b">—</strong></div>
-                    <div class="payoff-scenario-item"><span>Both-lose (tie/dead-zone) P&amp;L</span><strong id="quote-deadzone-loss">—</strong></div>
-                  </div>
-                  <div><span>Combined payout if both legs win</span><strong id="quote-total-payout">—</strong></div>
-                  <div><span>Combined profit if both legs win</span><strong id="quote-total-profit">—</strong></div>
-                </div>
-                <p class="quote-disclaimer">Estimates use current Deriv quotes. Payout is conditional on winning; quotes can change and are not guaranteed.</p>
-                <div class="manual-trade-area">
-                  <div class="manual-trade-heading"><strong>Place a one-time order</strong><span>No repeat</span></div>
-                  <div class="manual-single-actions" id="manual-single-actions">
-                    <button class="button button-outline manual-trade-button" id="manual-single-button" type="button" disabled>Buy selected contract once</button>
-                  </div>
-                  <div class="manual-hedge-actions" id="manual-hedge-actions" hidden>
-                    <button class="button button-outline manual-trade-button" id="manual-higher-button" type="button" disabled>Buy Higher once</button>
-                    <button class="button button-outline manual-trade-button" id="manual-lower-button" type="button" disabled>Buy Lower once</button>
-                    <button class="button button-primary manual-trade-button" id="manual-both-button" type="button" disabled>Buy both once</button>
-                  </div>
-                  <p class="manual-trade-note">A single Hedge leg uses half the total pair stake; Buy both opens Higher and Lower once at half stake each. Existing position and session-loss limits apply.</p>
-                </div>
-              </section>
-            </aside>
           </div>
         </section>
 
@@ -581,6 +822,7 @@
     </div>
   </div>
   <script src="strategy-engine.js"></script>
+  <script src="dtrader-chart.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

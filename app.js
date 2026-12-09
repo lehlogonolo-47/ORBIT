@@ -122,18 +122,43 @@
     riskLocked: false,
     riskLockReason: '',
     manualDisconnect: false,
-    quoteTimer: null,
-    quoteRequestSequence: 0,
-    quotePreview: null,
     scanRequestSequence: 0,
-    manualBusy: false,
-    chartRequestSequence: 0,
-    chartSymbol: '',
-    chartSubscriptionId: '',
-    chartTicks: [],
-    chartStatus: 'Connect a Deriv account to see live prices.',
     botTickStreams: new Map(),
-    presets: []
+    presets: [],
+    dt: {
+      symbol: 'stpRNG',
+      symbols: [],
+      contracts: [],
+      tradeType: 'rise_fall',
+      basis: 'stake',
+      durationUnit: 't',
+      duration: 2,
+      stake: 2,
+      allowEquals: false,
+      barrierA: '+0.50',
+      barrierB: '-0.50',
+      digitA: 5,
+      digitB: 4,
+      batchCount: 1,
+      chartType: 'area',
+      interval: '1t',
+      granularity: 0,
+      indicators: { sma: false, ema: false, bb: false, rsi: false },
+      theme: 'dark',
+      subscriptionId: '',
+      subscriptionSocket: null,
+      feedSeq: 0,
+      contractsSeq: 0,
+      quoteSeq: 0,
+      quoteTimer: null,
+      quotes: { A: null, B: null },
+      lastPrice: null,
+      prevPrice: null,
+      pipSize: 1,
+      ticks: [],
+      busy: false,
+      initialized: false
+    }
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -242,32 +267,91 @@
     stakeStepsWrap: $('#stake-steps-wrap'),
     stakeStepsLabel: $('#stake-steps-label'),
     stakeStepsInput: $('#stake-steps-input'),
-    quoteStatus: $('#quote-status'),
-    quoteResults: $('#quote-results'),
-    quoteTotals: $('#quote-totals'),
-    quotePayoffBadge: $('#quote-payoff-badge'),
-    quoteSingleLegA: $('#quote-single-leg-a'),
-    quoteSingleLegB: $('#quote-single-leg-b'),
-    quoteDeadzoneLoss: $('#quote-deadzone-loss'),
-    quoteTotalPayout: $('#quote-total-payout'),
-    quoteTotalProfit: $('#quote-total-profit'),
-    chartMarketName: $('#chart-market-name'),
-    chartStatusDot: $('#chart-status-dot'),
-    chartStatus: $('#chart-status'),
-    chartLastPrice: $('#chart-last-price'),
-    priceChart: $('#price-chart-svg'),
-    chartEmpty: $('#chart-empty'),
-    chartGrid: $('#chart-grid'),
-    chartBarrierLines: $('#chart-barrier-lines'),
-    chartPriceLine: $('#chart-price-line'),
-    chartTradeMarkers: $('#chart-trade-markers'),
-    chartLastMarker: $('#chart-last-marker'),
-    manualSingleActions: $('#manual-single-actions'),
-    manualHedgeActions: $('#manual-hedge-actions'),
-    manualSingle: $('#manual-single-button'),
-    manualHigher: $('#manual-higher-button'),
-    manualLower: $('#manual-lower-button'),
-    manualBoth: $('#manual-both-button'),
+    manualTradesSection: $('#manual-trades-section'),
+    dtraderWorkspace: $('#dtrader-workspace'),
+    dtMarketTrigger: $('#dt-market-trigger'),
+    dtMarketBadge: $('#dt-market-badge'),
+    dtMarketName: $('#dt-market-name'),
+    dtMarketPrice: $('#dt-market-price'),
+    dtMarketChange: $('#dt-market-change'),
+    dtMarketPopover: $('#dt-market-popover'),
+    dtMarketSearch: $('#dt-market-search'),
+    dtMarketList: $('#dt-market-list'),
+    dtFeedDot: $('#dt-feed-dot'),
+    dtFeedStatus: $('#dt-feed-status'),
+    dtQuickTrade: $('#dt-quick-trade'),
+    dtThemeToggle: $('#dt-theme-toggle'),
+    dtAccountBalance: $('#dt-account-balance'),
+    dtOhlcHud: $('#dt-ohlc-hud'),
+    dtHudSpot: $('#dt-hud-spot'),
+    dtChartTypeBtn: $('#dt-chart-type-btn'),
+    dtChartTypeMenu: $('#dt-chart-type-menu'),
+    dtIntervalBtn: $('#dt-interval-btn'),
+    dtIntervalMenu: $('#dt-interval-menu'),
+    dtIndicatorsBtn: $('#dt-indicators-btn'),
+    dtIndicatorsMenu: $('#dt-indicators-menu'),
+    dtIndSma: $('#dt-ind-sma'),
+    dtIndEma: $('#dt-ind-ema'),
+    dtIndBb: $('#dt-ind-bb'),
+    dtIndRsi: $('#dt-ind-rsi'),
+    dtZoomIn: $('#dt-zoom-in'),
+    dtZoomOut: $('#dt-zoom-out'),
+    dtZoomReset: $('#dt-zoom-reset'),
+    dtChartCanvas: $('#dt-chart-canvas'),
+    dtJumpLive: $('#dt-jump-live'),
+    dtChartOverlay: $('#dt-chart-overlay'),
+    dtGmtClock: $('#dt-gmt-clock'),
+    dtOrderTicket: $('#dt-order-ticket'),
+    dtTradeTypeSelect: $('#dt-trade-type-select'),
+    dtBasisGroup: $('#dt-basis-group'),
+    dtBasisStake: $('#dt-basis-stake'),
+    dtBasisPayout: $('#dt-basis-payout'),
+    dtDurUnitT: $('#dt-dur-unit-t'),
+    dtDurUnitS: $('#dt-dur-unit-s'),
+    dtDurUnitM: $('#dt-dur-unit-m'),
+    dtDurMinus: $('#dt-dur-minus'),
+    dtDurationInput: $('#dt-duration-input'),
+    dtDurPlus: $('#dt-dur-plus'),
+    dtDurChips: $('#dt-dur-chips'),
+    dtDurHint: $('#dt-dur-hint'),
+    dtAmountLabel: $('#dt-amount-label'),
+    dtCurrencyCode: $('#dt-currency-code'),
+    dtStakeMinus: $('#dt-stake-minus'),
+    dtStakeInput: $('#dt-stake-input'),
+    dtStakePlus: $('#dt-stake-plus'),
+    dtStakeChips: $('#dt-stake-chips'),
+    dtBarrierCard: $('#dt-barrier-card'),
+    dtBarrierALabel: $('#dt-barrier-a-label'),
+    dtBarrierAInput: $('#dt-barrier-a-input'),
+    dtBarrierBWrap: $('#dt-barrier-b-wrap'),
+    dtBarrierBLabel: $('#dt-barrier-b-label'),
+    dtBarrierBInput: $('#dt-barrier-b-input'),
+    dtDigitCard: $('#dt-digit-card'),
+    dtDigitLabel: $('#dt-digit-label'),
+    dtDigitGrid: $('#dt-digit-grid'),
+    dtDigitBWrap: $('#dt-digit-b-wrap'),
+    dtDigitBSelect: $('#dt-digit-b-select'),
+    dtEqualsRow: $('#dt-equals-row'),
+    dtAllowEquals: $('#dt-allow-equals'),
+    dtQuoteStatus: $('#dt-quote-status'),
+    dtBuyAButton: $('#dt-buy-a-button'),
+    dtBuyALabel: $('#dt-buy-a-label'),
+    dtBuyAPayout: $('#dt-buy-a-payout'),
+    dtBuyAProfit: $('#dt-buy-a-profit'),
+    dtBuyBButton: $('#dt-buy-b-button'),
+    dtBuyBLabel: $('#dt-buy-b-label'),
+    dtBuyBPayout: $('#dt-buy-b-payout'),
+    dtBuyBProfit: $('#dt-buy-b-profit'),
+    dtDualCard: $('#dt-dual-card'),
+    dtDualBadge: $('#dt-dual-badge'),
+    dtBatchInput: $('#dt-batch-input'),
+    dtBuyBothButton: $('#dt-buy-both-button'),
+    dtDualSummary: $('#dt-dual-summary'),
+    dtSendToBotButton: $('#dt-send-to-bot-button'),
+    dtPositionsStrip: $('#dt-positions-strip'),
+    dtPositionsCount: $('#dt-positions-count'),
+    dtSessionPnl: $('#dt-session-pnl'),
+    dtPositionsList: $('#dt-positions-list'),
     openContractList: $('#open-contract-list'),
     openContractCount: $('#open-contract-count'),
     tradeLimit: $('#trade-limit-input'),
@@ -505,7 +589,7 @@
       setConnectionState(getAccountType(state.account), state.sessionReady ? 'Connected' : 'Connected · syncing');
     }
     renderBots();
-    updateManualButtons();
+    updateDTraderActionButtons();
     logActivity('Risk lock cleared', 'Trading unlocked by user.');
     showToast('Trading unlocked. Review your bots before starting.', 'success');
   }
@@ -1033,12 +1117,15 @@
     if (message.msg_type === 'proposal_open_contract' && message.proposal_open_contract) {
       processContract(message.proposal_open_contract, message.subscription && message.subscription.id);
     }
+    if ((message.msg_type === 'tick' && message.tick) || (message.msg_type === 'ohlc' && message.ohlc)) {
+      handleDTraderFeedMessage(message);
+    }
     if (message.msg_type === 'tick' && message.tick) handlePriceTick(message.tick);
   }
 
   function getSymbolTicks(symbol) {
-    if (state.chartSymbol === symbol && state.chartTicks.length) {
-      return state.chartTicks;
+    if (state.dt.symbol === symbol && state.dt.ticks.length) {
+      return state.dt.ticks;
     }
     const stream = state.botTickStreams.get(symbol);
     return stream ? stream.ticks : [];
@@ -1049,26 +1136,6 @@
     return ticks.length ? ticks[ticks.length - 1] : null;
   }
 
-  function setPriceChartStatus(message, tone = '') {
-    state.chartStatus = message;
-    els.chartStatus.textContent = message;
-    els.chartStatusDot.className = `status-dot${tone === 'live' ? ' connected' : tone === 'error' ? ' error' : tone === 'loading' ? ' connecting' : ''}`;
-  }
-
-  function createChartElement(tag, attributes = {}, text = '') {
-    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
-    if (text) element.textContent = text;
-    return element;
-  }
-
-  function formatChartPrice(value, decimalPlaces = 5) {
-    return Number(value).toLocaleString(undefined, {
-      minimumFractionDigits: Math.min(decimalPlaces, 2),
-      maximumFractionDigits: Math.min(Math.max(decimalPlaces, 2), 8)
-    });
-  }
-
   function chartBarrierPrice(entryPrice, barrier) {
     const valueText = String(barrier || '').trim();
     const value = Number(valueText);
@@ -1076,143 +1143,8 @@
     return /^[+-]/.test(valueText) ? entryPrice + value : value;
   }
 
-  function getPriceChartBarriers(symbol, currentPrice) {
-    const barriers = [];
-    for (const [id, record] of state.contracts) {
-      if (record.settled || record.symbol !== symbol || /^DIGIT/.test(record.contractType || '') ||
-          !Number.isFinite(record.entryPrice)) continue;
-      for (const [index, rawBarrier] of [record.barrier, record.barrierTwo].entries()) {
-        const price = chartBarrierPrice(record.entryPrice, rawBarrier);
-        if (price !== null) barriers.push({
-          price,
-          label: `${record.contractType || 'Open'} #${id}${index ? ' · B2' : ''}`,
-          kind: 'active'
-        });
-      }
-    }
-
-    if (Number.isFinite(currentPrice) && els.market.value === symbol) {
-      if (els.tradeMode.value === 'hedge') {
-        const pairType = els.hedgePair ? els.hedgePair.value : 'rise_fall';
-        if (pairType === 'higher_lower') {
-          const pair = selectedHedgePair();
-          const legALabel = pair ? pair.legALabel : 'Higher';
-          const legBLabel = pair ? pair.legBLabel : 'Lower';
-          const legSpecs = [
-            { label: legALabel, rawList: [els.higherBarrier.value.trim(), els.higherBarrierTwo.value.trim()] },
-            { label: legBLabel, rawList: [els.lowerBarrier.value.trim(), els.lowerBarrierTwo.value.trim()] }
-          ];
-          for (const spec of legSpecs) {
-            for (const [index, rawBarrier] of spec.rawList.entries()) {
-              const price = chartBarrierPrice(currentPrice, rawBarrier);
-              if (price !== null) barriers.push({
-                price,
-                label: `${spec.label} · configured${index ? ' · B2' : ''}`,
-                kind: 'configured'
-              });
-            }
-          }
-        }
-      } else {
-        const metadata = selectedContractMetadata();
-        if (!metadata || !/^DIGIT/.test(metadata.contract_type || '')) {
-          const label = metadata ? contractSummary(metadata) : 'Selected';
-          for (const [index, rawBarrier] of [els.barrier.value.trim(), els.barrierTwo.value.trim()].entries()) {
-            const price = chartBarrierPrice(currentPrice, rawBarrier);
-            if (price !== null) barriers.push({
-              price,
-              label: `${label} · configured${index ? ' · B2' : ''}`,
-              kind: 'configured'
-            });
-          }
-        }
-      }
-    }
-    return barriers.slice(0, 8);
-  }
-
-  function renderPriceChart() {
-    const symbol = els.market.value;
-    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
-    els.chartMarketName.textContent = symbolInfo ? `${symbolInfo.name} · ${symbol}` : 'Select a market in Bot Builder';
-    const ticks = state.chartSymbol === symbol ? state.chartTicks : [];
-    const hasTicks = ticks.length > 0;
-    if (hasTicks) els.priceChart.removeAttribute('hidden');
-    else els.priceChart.setAttribute('hidden', '');
-    els.chartEmpty.hidden = hasTicks;
-    if (!hasTicks) {
-      els.chartLastPrice.textContent = '—';
-      els.chartEmpty.textContent = state.connected
-        ? (symbol ? `Waiting for live prices for ${symbol}…` : 'Choose a market in Bot Builder to start the live price chart.')
-        : 'Connect a Deriv account to start the live price chart.';
-      return;
-    }
-
-    const currentPrice = ticks[ticks.length - 1].quote;
-    const decimalPlaces = (ticks[ticks.length - 1].displayQuote.split('.')[1] || '').length;
-    els.chartLastPrice.textContent = formatChartPrice(currentPrice, decimalPlaces);
-    const barriers = getPriceChartBarriers(symbol, currentPrice);
-    const prices = ticks.map((tick) => tick.quote).concat(barriers.map((barrier) => barrier.price));
-    let minimum = Math.min(...prices);
-    let maximum = Math.max(...prices);
-    const padding = Math.max((maximum - minimum) * 0.12, Math.abs(currentPrice) * 0.00002, 0.000001);
-    minimum -= padding;
-    maximum += padding;
-
-    const left = 78;
-    const right = 824;
-    const top = 18;
-    const bottom = 292;
-    const plotHeight = bottom - top;
-    const yFor = (price) => bottom - ((price - minimum) / (maximum - minimum)) * plotHeight;
-    const xFor = (index) => ticks.length === 1 ? right : left + (right - left) * index / (ticks.length - 1);
-    const points = ticks.map((tick, index) => `${xFor(index).toFixed(2)},${yFor(tick.quote).toFixed(2)}`).join(' ');
-    els.chartPriceLine.setAttribute('points', points);
-    els.chartLastMarker.setAttribute('cx', xFor(ticks.length - 1));
-    els.chartLastMarker.setAttribute('cy', yFor(currentPrice));
-
-    els.chartGrid.replaceChildren();
-    for (let index = 0; index <= 4; index += 1) {
-      const y = top + plotHeight * index / 4;
-      const price = maximum - (maximum - minimum) * index / 4;
-      els.chartGrid.append(
-        createChartElement('line', { x1: left, x2: right, y1: y, y2: y, class: 'chart-grid-line' }),
-        createChartElement('text', { x: left - 9, y: y + 4, class: 'chart-axis-label', 'text-anchor': 'end' }, formatChartPrice(price, decimalPlaces))
-      );
-    }
-
-    els.chartBarrierLines.replaceChildren();
-    for (const barrier of barriers) {
-      const y = Math.max(top, Math.min(bottom, yFor(barrier.price)));
-      const className = barrier.kind === 'active' ? 'chart-barrier-line active' : 'chart-barrier-line configured';
-      els.chartBarrierLines.append(
-        createChartElement('line', { x1: left, x2: right, y1: y, y2: y, class: className }),
-        createChartElement('text', {
-          x: right - 5,
-          y: Math.max(top + 10, y - 5),
-          class: `chart-barrier-label ${barrier.kind}`,
-          'text-anchor': 'end'
-        }, `${barrier.label} · ${formatChartPrice(barrier.price, decimalPlaces)}`)
-      );
-    }
-
-    els.chartTradeMarkers.replaceChildren();
-    for (const record of state.contracts.values()) {
-      if (record.settled || record.symbol !== symbol || !Number.isFinite(record.entryPrice)) continue;
-      const entryIndex = Number.isFinite(record.entryEpoch)
-        ? Math.max(0, ticks.findIndex((tick) => tick.epoch >= record.entryEpoch))
-        : ticks.length - 1;
-      const markerX = xFor(entryIndex < 0 ? 0 : entryIndex);
-      const markerY = yFor(record.entryPrice);
-      els.chartTradeMarkers.append(
-        createChartElement('line', { x1: markerX, x2: markerX, y1: top, y2: bottom, class: 'chart-entry-line' }),
-        createChartElement('circle', { cx: markerX, cy: markerY, r: 4, class: 'chart-entry-marker' })
-      );
-    }
-  }
-
   function handlePriceTick(tick) {
-    const symbol = tick.symbol || state.chartSymbol;
+    const symbol = tick.symbol || state.dt.symbol;
     const quote = Number(tick.quote);
     if (!symbol || !Number.isFinite(quote)) return;
     const tickItem = {
@@ -1222,21 +1154,14 @@
     };
     const pipSize = Number(tick.pip_size);
 
-    if (symbol === state.chartSymbol) {
-      state.chartTicks.push(tickItem);
-      if (state.chartTicks.length > 100) state.chartTicks.shift();
-      setPriceChartStatus(`Live price feed · ${symbol}`, 'live');
-      renderPriceChart();
-    }
-
     const stream = state.botTickStreams.get(symbol);
     if (stream) {
       if (Number.isFinite(pipSize) && pipSize > 0) stream.pipSize = pipSize;
       stream.ticks.push(tickItem);
       if (stream.ticks.length > 100) stream.ticks.shift();
-    } else if (symbol === state.chartSymbol && Number.isFinite(pipSize) && pipSize > 0) {
+    } else if (symbol === state.dt.symbol && Number.isFinite(pipSize) && pipSize > 0) {
       state.botTickStreams.set(symbol, {
-        ticks: [],
+        ticks: [tickItem],
         subscriptionId: '',
         pipSize,
         subscribing: false
@@ -1246,43 +1171,645 @@
     onSymbolTickForBots(symbol, tickItem);
   }
 
-  async function updatePriceChartSubscription() {
-    const requestId = ++state.chartRequestSequence;
-    const socket = state.socket;
-    const symbol = els.market.value;
-    const previousSubscription = state.chartSubscriptionId;
-    state.chartSubscriptionId = '';
-    state.chartSymbol = symbol || '';
-    state.chartTicks = [];
+  function formatDtPrice(value, pipSize = state.dt.pipSize) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '—';
+    const decimals = Number.isInteger(pipSize) && pipSize >= 0 ? Math.min(8, pipSize) : 2;
+    return num.toFixed(decimals);
+  }
 
-    if (previousSubscription && socket && socket.readyState === WebSocket.OPEN) {
-      socketRequest({ forget: previousSubscription }).catch((error) => {
-        logActivity('Chart feed cleanup failed', error.message, 'error');
-      });
+  function detectDtPipSize(samples, explicitPip = null) {
+    const rawPip = Number(explicitPip);
+    if (Number.isInteger(rawPip) && rawPip >= 0 && rawPip <= 8) return rawPip;
+    if (Number.isFinite(rawPip) && rawPip > 0 && rawPip < 1) {
+      return Math.min(8, Math.max(0, Math.round(-Math.log10(rawPip))));
     }
-    if (!state.connected || !symbol || !socket || socket.readyState !== WebSocket.OPEN) {
-      setPriceChartStatus(state.connected ? 'Choose a market to view live prices.' : 'Connect an account to see live prices.');
-      renderPriceChart();
+    let maxDecimals = 0;
+    const list = Array.isArray(samples) ? samples : [];
+    const start = Math.max(0, list.length - 60);
+    for (let i = start; i < list.length; i += 1) {
+      const s = String(list[i] ?? '');
+      const dotIdx = s.indexOf('.');
+      if (dotIdx !== -1 && s.indexOf('e') === -1 && s.indexOf('E') === -1) {
+        const dec = s.length - dotIdx - 1;
+        if (dec > maxDecimals) maxDecimals = dec;
+      }
+    }
+    return maxDecimals > 0 ? Math.min(8, maxDecimals) : 1;
+  }
+
+  function normalizeSymbolItem(item) {
+    return {
+      symbol: item.underlying_symbol || item.symbol,
+      name: item.underlying_symbol_name || item.display_name || item.underlying_symbol || item.symbol,
+      market: item.market_display_name || item.market || 'Other markets',
+      submarket: item.submarket_display_name || item.submarket || '',
+      exchangeOpen: !(item.exchange_is_open === false || item.exchange_is_open === 0 || item.exchange_is_open === '0' || item.exchange_is_open === 'false' || item.exchange_is_open === 'closed'),
+      suspended: item.is_trading_suspended === true || item.is_trading_suspended === 1 || item.is_trading_suspended === '1' || item.is_trading_suspended === 'true'
+    };
+  }
+
+  function getDtMarketBadge(symbol, name = '') {
+    const sym = String(symbol || '');
+    const nm = String(name || '');
+    if (/^stpRNG/i.test(sym) || /step/i.test(nm)) {
+      const m = sym.match(/\d+/) || nm.match(/\d+/);
+      return m ? m[0] : 'STP';
+    }
+    if (/^(R_|1HZ)/i.test(sym)) {
+      const m = sym.match(/\d+(?!HZ)/);
+      return m ? `V${m[0]}` : 'VOL';
+    }
+    if (/^(BOOM|CRASH)/i.test(sym)) {
+      const prefix = sym.startsWith('BOOM') ? 'B' : 'C';
+      const m = sym.match(/\d+/);
+      return m ? `${prefix}${m[0]}` : prefix;
+    }
+    if (/^JD/i.test(sym)) return sym.slice(0, 4).toUpperCase();
+    return sym.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'MKT';
+  }
+
+  function getDtMarketGroup(item) {
+    const sym = String(item.symbol || '');
+    const nm = String(item.name || '');
+    const mkt = String(item.market || '');
+    const sub = String(item.submarket || '');
+    if (/^stpRNG/i.test(sym) || /step/i.test(nm) || /step/i.test(sub)) return 'Step Indices';
+    if (/^(R_|1HZ)/i.test(sym) || /volatility/i.test(nm) || /random_index/i.test(sub)) return 'Volatility Indices';
+    if (/^(BOOM|CRASH)/i.test(sym) || /crash|boom/i.test(nm) || /crash|boom/i.test(sub)) return 'Crash / Boom';
+    if (/synthetic|derived|indices/i.test(mkt) || /jump|range|bear|bull|dex|drift|basket/i.test(nm + ' ' + sub)) {
+      return 'Other Synthetic';
+    }
+    return 'Forex & Markets';
+  }
+
+  const dtraderChart = els.dtChartCanvas && window.OrbitDTraderChart
+    ? new window.OrbitDTraderChart(els.dtChartCanvas, {
+        theme: state.dt.theme,
+        chartType: state.dt.chartType,
+        granularity: state.dt.granularity,
+        pipSize: state.dt.pipSize,
+        indicators: state.dt.indicators,
+        onCrosshair: renderDtOhlcHud,
+        onPanStateChange: (atLive) => {
+          if (els.dtJumpLive) els.dtJumpLive.hidden = atLive;
+        }
+      })
+    : null;
+
+  function updateDTraderClock() {
+    if (!els.dtGmtClock) return;
+    const now = new Date();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const dd = String(now.getUTCDate()).padStart(2, '0');
+    const mon = months[now.getUTCMonth()];
+    const yyyy = now.getUTCFullYear();
+    const hh = String(now.getUTCHours()).padStart(2, '0');
+    const mm = String(now.getUTCMinutes()).padStart(2, '0');
+    const ss = String(now.getUTCSeconds()).padStart(2, '0');
+    els.dtGmtClock.textContent = `${dd} ${mon} ${yyyy} · ${hh}:${mm}:${ss} GMT`;
+  }
+  updateDTraderClock();
+  window.setInterval(updateDTraderClock, 1000);
+
+  function renderDtOhlcHud(crosshairData) {
+    if (!els.dtOhlcHud || !els.dtHudSpot) return;
+    const pip = state.dt.pipSize;
+    const items = [];
+
+    const makeItem = (label, value, cls = '') => {
+      const span = document.createElement('span');
+      span.className = `dt-hud-item${cls ? ` ${cls}` : ''}`;
+      if (label) span.append(document.createTextNode(`${label} `));
+      const strong = document.createElement('strong');
+      strong.textContent = value;
+      span.append(strong);
+      return span;
+    };
+    const makeSep = () => {
+      const sep = document.createElement('span');
+      sep.className = 'dt-hud-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '·';
+      return sep;
+    };
+
+    const spotItem = document.createElement('span');
+    spotItem.className = 'dt-hud-item';
+    spotItem.append(document.createTextNode('Spot '));
+    els.dtHudSpot.textContent = crosshairData ? formatDtPrice(crosshairData.close, pip) : formatDtPrice(state.dt.lastPrice, pip);
+    spotItem.append(els.dtHudSpot);
+    items.push(spotItem);
+
+    if (crosshairData) {
+      if (state.dt.granularity > 0) {
+        items.push(
+          makeSep(),
+          makeItem('O', formatDtPrice(crosshairData.open, pip)),
+          makeItem('H', formatDtPrice(crosshairData.high, pip)),
+          makeItem('L', formatDtPrice(crosshairData.low, pip)),
+          makeItem('C', formatDtPrice(crosshairData.close, pip))
+        );
+      }
+      if (Number.isFinite(crosshairData.epoch)) {
+        const dt = new Date(crosshairData.epoch * 1000);
+        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
+        items.push(makeSep(), makeItem('', ts));
+      }
+      if (Number.isFinite(crosshairData.sma)) {
+        items.push(makeSep(), makeItem('SMA', formatDtPrice(crosshairData.sma, pip)));
+      }
+      if (Number.isFinite(crosshairData.ema)) {
+        items.push(makeSep(), makeItem('EMA', formatDtPrice(crosshairData.ema, pip)));
+      }
+      if (crosshairData.bb && Number.isFinite(crosshairData.bb.mid)) {
+        items.push(makeSep(), makeItem('BB', `${formatDtPrice(crosshairData.bb.upper, pip)} / ${formatDtPrice(crosshairData.bb.lower, pip)}`));
+      }
+      if (Number.isFinite(crosshairData.rsi)) {
+        items.push(makeSep(), makeItem('RSI', crosshairData.rsi.toFixed(1)));
+      }
+    } else if (dtraderChart && dtraderChart.data && dtraderChart.data.length > 0) {
+      const last = dtraderChart.data[dtraderChart.data.length - 1];
+      if (state.dt.granularity > 0) {
+        items.push(
+          makeSep(),
+          makeItem('O', formatDtPrice(last.open, pip)),
+          makeItem('H', formatDtPrice(last.high, pip)),
+          makeItem('L', formatDtPrice(last.low, pip)),
+          makeItem('C', formatDtPrice(last.close, pip))
+        );
+      } else {
+        const dt = new Date(last.epoch * 1000);
+        const ts = `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}:${String(dt.getUTCSeconds()).padStart(2, '0')} GMT`;
+        items.push(makeSep(), makeItem('Interval', state.dt.interval), makeSep(), makeItem('Tick', ts));
+      }
+    } else {
+      items.push(makeSep(), makeItem('', 'Waiting for live ticks'));
+    }
+
+    els.dtOhlcHud.replaceChildren(...items);
+  }
+
+  function updateDTraderTopbar() {
+    const symList = state.dt.symbols.length ? state.dt.symbols : state.symbols;
+    const info = symList.find((item) => item.symbol === state.dt.symbol);
+    const displayName = info ? info.name : (state.dt.symbol === 'stpRNG' ? 'Step 100 Index' : (state.dt.symbol || 'Select Market'));
+    if (els.dtMarketBadge) els.dtMarketBadge.textContent = getDtMarketBadge(state.dt.symbol, displayName);
+    if (els.dtMarketName) els.dtMarketName.textContent = displayName;
+    if (els.dtMarketPrice) els.dtMarketPrice.textContent = formatDtPrice(state.dt.lastPrice, state.dt.pipSize);
+    if (els.dtMarketChange) {
+      if (Number.isFinite(state.dt.lastPrice) && Number.isFinite(state.dt.prevPrice)) {
+        const diff = state.dt.lastPrice - state.dt.prevPrice;
+        const sign = diff > 0 ? '+' : '';
+        els.dtMarketChange.textContent = `${sign}${diff.toFixed(Math.min(4, state.dt.pipSize))}`;
+        els.dtMarketChange.classList.toggle('is-up', diff > 0);
+        els.dtMarketChange.classList.toggle('is-down', diff < 0);
+      } else {
+        els.dtMarketChange.textContent = '0.0';
+        els.dtMarketChange.classList.remove('is-up', 'is-down');
+      }
+    }
+    if (els.dtFeedDot && els.dtFeedStatus) {
+      els.dtFeedDot.classList.remove('is-demo', 'is-real', 'is-error');
+      if (state.connected && state.account) {
+        const acctType = getAccountType(state.account);
+        els.dtFeedDot.classList.add(acctType === 'real' ? 'is-real' : 'is-demo');
+        els.dtFeedStatus.textContent = acctType === 'real' ? 'Live Real feed' : 'Live Demo feed';
+      } else {
+        els.dtFeedStatus.textContent = 'Live public feed';
+      }
+    }
+    if (els.dtAccountBalance) {
+      if (state.connected && state.account) {
+        const acctLabel = getAccountType(state.account) === 'demo' ? 'Demo' : 'Real';
+        const balText = state.balance !== null ? formatMoney(state.balance, state.currency) : 'Syncing…';
+        els.dtAccountBalance.textContent = `${acctLabel} · ${balText}`;
+      } else {
+        els.dtAccountBalance.textContent = 'Demo · Not connected';
+      }
+    }
+    if (els.dtSessionPnl) {
+      els.dtSessionPnl.textContent = state.connected
+        ? `Session P&L: ${formatMoney(state.sessionPnl, state.currency, true)}`
+        : 'Session P&L: —';
+    }
+    if (els.dtCurrencyCode) {
+      els.dtCurrencyCode.textContent = state.currency || 'USD';
+    }
+    if (els.dtStakeChips) {
+      const sym = state.currency && state.currency !== 'USD' ? `${state.currency} ` : '$';
+      for (const chip of els.dtStakeChips.querySelectorAll('[data-dt-stake]')) {
+        const val = chip.dataset.dtStake;
+        chip.textContent = state.currency && state.currency !== 'USD' ? `${val} ${state.currency}` : `${sym}${val}`;
+      }
+    }
+  }
+
+  function renderDTraderMarketList(filterText = '') {
+    if (!els.dtMarketList) return;
+    const query = String(filterText || (els.dtMarketSearch && els.dtMarketSearch.value) || '').trim().toLowerCase();
+    const list = (state.dt.symbols.length ? state.dt.symbols : state.symbols).filter((item) => {
+      if (!item.exchangeOpen) return false;
+      if (!query) return true;
+      return item.name.toLowerCase().includes(query) || item.symbol.toLowerCase().includes(query);
+    });
+
+    els.dtMarketList.replaceChildren();
+    if (!list.length) {
+      const empty = document.createElement('p');
+      empty.className = 'dt-market-empty';
+      empty.textContent = state.dt.symbols.length || state.symbols.length
+        ? 'No open markets match that search.'
+        : 'Loading Deriv markets…';
+      els.dtMarketList.append(empty);
       return;
     }
 
-    setPriceChartStatus(`Starting live feed for ${symbol}…`, 'loading');
-    renderPriceChart();
-    try {
-      const response = await socketRequest({ ticks: symbol, subscribe: 1 });
-      const subscriptionId = response.subscription && response.subscription.id;
-      if (requestId !== state.chartRequestSequence || state.socket !== socket || state.chartSymbol !== symbol) {
-        if (subscriptionId) socketRequest({ forget: subscriptionId }).catch(() => {});
+    const groupOrder = ['Step Indices', 'Volatility Indices', 'Crash / Boom', 'Other Synthetic', 'Forex & Markets'];
+    const grouped = new Map();
+    for (const g of groupOrder) grouped.set(g, []);
+    for (const item of list) {
+      const g = getDtMarketGroup(item);
+      if (!grouped.has(g)) grouped.set(g, []);
+      grouped.get(g).push(item);
+    }
+
+    for (const [groupName, items] of grouped) {
+      if (!items.length) continue;
+      const heading = document.createElement('div');
+      heading.className = 'dt-market-group-title';
+      heading.textContent = groupName;
+      els.dtMarketList.append(heading);
+
+      for (const item of items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.role = 'option';
+        const isActive = item.symbol === state.dt.symbol;
+        btn.className = `dt-market-item${isActive ? ' is-active' : ''}`;
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        btn.dataset.symbol = item.symbol;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = item.name;
+        const codeSpan = document.createElement('span');
+        codeSpan.className = 'dt-market-item-meta';
+        codeSpan.textContent = item.symbol;
+        btn.append(nameSpan, codeSpan);
+
+        btn.addEventListener('click', () => {
+          closeAllDTraderPopovers();
+          selectDTraderMarket(item.symbol);
+        });
+        els.dtMarketList.append(btn);
+      }
+    }
+  }
+
+  function syncDTraderChartOverlays() {
+    if (!dtraderChart) return;
+    const symbol = state.dt.symbol;
+    const spot = state.dt.lastPrice;
+    const barriers = [];
+
+    for (const [id, record] of state.contracts) {
+      if (record.settled || record.symbol !== symbol || /^DIGIT/.test(record.contractType || '') ||
+          !Number.isFinite(record.entryPrice)) continue;
+      for (const [index, rawBarrier] of [record.barrier, record.barrierTwo].entries()) {
+        const val = chartBarrierPrice(record.entryPrice, rawBarrier);
+        if (val !== null) {
+          barriers.push({
+            value: val,
+            label: `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Open'} #${id}${index ? ' · B2' : ''}`,
+            kind: 'active'
+          });
+        }
+      }
+    }
+
+    if (Number.isFinite(spot)) {
+      if (state.dt.tradeType === 'higher_lower') {
+        const pA = chartBarrierPrice(spot, state.dt.barrierA);
+        const pB = chartBarrierPrice(spot, state.dt.barrierB);
+        if (pA !== null) barriers.push({ value: pA, label: 'Higher', kind: 'configured' });
+        if (pB !== null) barriers.push({ value: pB, label: 'Lower', kind: 'configured' });
+      } else if (state.dt.tradeType === 'touch_no_touch') {
+        const pA = chartBarrierPrice(spot, state.dt.barrierA);
+        if (pA !== null) barriers.push({ value: pA, label: 'Touch', kind: 'configured' });
+      }
+    }
+
+    const contracts = [];
+    for (const [id, record] of state.contracts) {
+      if (record.settled || record.symbol !== symbol) continue;
+      const ct = String(record.contractType || '').toUpperCase();
+      const direction = /CALL|HIGHER|ONETOUCH|OVER|EVEN|MATCH|UP/i.test(ct) ? 'CALL' : 'PUT';
+      const barrierVal = (!/^DIGIT/.test(ct) && Number.isFinite(record.entryPrice))
+        ? chartBarrierPrice(record.entryPrice, record.barrier)
+        : null;
+      contracts.push({
+        entryPrice: record.entryPrice,
+        entryEpoch: record.entryEpoch,
+        barrier: barrierVal,
+        profit: record.profit,
+        direction,
+        label: `${CONTRACT_NAMES[ct] || ct || 'Trade'} #${id}`
+      });
+    }
+
+    dtraderChart.setOverlays({ barriers: barriers.slice(0, 10), contracts });
+  }
+
+  function handleDTraderFeedMessage(message) {
+    if (!message) return;
+    if (message.msg_type === 'tick' && message.tick) {
+      const tick = message.tick;
+      if (tick.symbol && tick.symbol !== state.dt.symbol) return;
+      if (state.dt.granularity !== 0) {
+        // Also aggregate live tick if stream sends tick in candle mode
+        const epoch = Number(tick.epoch);
+        const quote = Number(tick.quote);
+        if (Number.isFinite(epoch) && Number.isFinite(quote) && dtraderChart) {
+          state.dt.prevPrice = state.dt.lastPrice;
+          state.dt.lastPrice = quote;
+          dtraderChart.pushTick({ epoch, quote });
+          updateDTraderTopbar();
+          renderDtOhlcHud(null);
+          syncDTraderChartOverlays();
+        }
         return;
       }
-      state.chartSubscriptionId = subscriptionId || '';
-      setPriceChartStatus(`Live price feed · ${symbol}`, 'live');
-      renderPriceChart();
-    } catch (error) {
-      if (requestId !== state.chartRequestSequence || state.socket !== socket) return;
-      setPriceChartStatus(`Live chart unavailable: ${error.message}`, 'error');
-      renderPriceChart();
+      const quote = Number(tick.quote);
+      const epoch = Number.isFinite(Number(tick.epoch)) ? Number(tick.epoch) : Math.floor(Date.now() / 1000);
+      if (!Number.isFinite(quote)) return;
+      const detectedPip = detectDtPipSize([String(tick.quote)], tick.pip_size);
+      if (detectedPip > state.dt.pipSize) {
+        state.dt.pipSize = detectedPip;
+        if (dtraderChart) dtraderChart.setPipSize(detectedPip);
+      }
+      state.dt.prevPrice = state.dt.lastPrice;
+      state.dt.lastPrice = quote;
+      state.dt.ticks.push({ quote, displayQuote: String(tick.quote), epoch });
+      if (state.dt.ticks.length > 300) state.dt.ticks.shift();
+      if (dtraderChart) dtraderChart.pushTick({ epoch, quote });
+      if (els.dtChartOverlay) els.dtChartOverlay.hidden = true;
+      updateDTraderTopbar();
+      renderDtOhlcHud(null);
+      syncDTraderChartOverlays();
+    } else if (message.msg_type === 'ohlc' && message.ohlc) {
+      const ohlc = message.ohlc;
+      if (ohlc.symbol && ohlc.symbol !== state.dt.symbol) return;
+      if (Number.isFinite(Number(ohlc.granularity)) && state.dt.granularity > 0 && Number(ohlc.granularity) !== state.dt.granularity) {
+        return;
+      }
+      const epoch = Number(ohlc.open_time ?? ohlc.epoch);
+      const open = Number(ohlc.open);
+      const high = Number(ohlc.high);
+      const low = Number(ohlc.low);
+      const close = Number(ohlc.close);
+      if (!Number.isFinite(epoch) || !Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) {
+        return;
+      }
+      const detectedPip = detectDtPipSize([String(ohlc.close)], ohlc.pip_size);
+      if (detectedPip > state.dt.pipSize) {
+        state.dt.pipSize = detectedPip;
+        if (dtraderChart) dtraderChart.setPipSize(detectedPip);
+      }
+      state.dt.prevPrice = state.dt.lastPrice;
+      state.dt.lastPrice = close;
+      if (dtraderChart) dtraderChart.pushOhlc({ epoch, open, high, low, close });
+      if (els.dtChartOverlay) els.dtChartOverlay.hidden = true;
+      updateDTraderTopbar();
+      renderDtOhlcHud(null);
+      syncDTraderChartOverlays();
     }
+  }
+
+  async function forgetDTraderSubscription() {
+    const prevId = state.dt.subscriptionId;
+    const prevSock = state.dt.subscriptionSocket;
+    const prevSymbol = state.dt.symbol;
+    state.dt.subscriptionId = '';
+    state.dt.subscriptionSocket = null;
+    if (!prevId || !prevSock || prevSock.readyState !== WebSocket.OPEN) return;
+    const payload = { forget: prevId, req_id: ++state.requestSequence };
+    try {
+      if (prevSock === state.socket && state.connected) {
+        await socketRequest({ forget: prevId });
+      } else {
+        prevSock.send(JSON.stringify(payload));
+      }
+    } catch {
+      // Ignore forget errors on stale socket
+    }
+    if (prevSock === state.socket && state.connected && prevSymbol) {
+      const botNeedsTicks = state.bots.some(
+        (b) => b.status === 'running' && b.symbol === prevSymbol && (b.entryTrigger !== 'immediate' || b.hedgeCycle === 'gap_lock')
+      );
+      if (botNeedsTicks) ensureBotTickStream(prevSymbol);
+    }
+  }
+
+  async function subscribeDTraderFeed() {
+    const seq = ++state.dt.feedSeq;
+    const symbol = state.dt.symbol;
+    const granularity = state.dt.granularity;
+
+    await forgetDTraderSubscription();
+    if (seq !== state.dt.feedSeq) return;
+
+    if (!symbol) {
+      if (els.dtChartOverlay) {
+        els.dtChartOverlay.hidden = false;
+        els.dtChartOverlay.textContent = 'Choose a market to load the live DTrader chart.';
+      }
+      return;
+    }
+
+    state.dt.lastPrice = null;
+    state.dt.prevPrice = null;
+    state.dt.ticks = [];
+    updateDTraderTopbar();
+    renderDtOhlcHud(null);
+
+    if (els.dtChartOverlay) {
+      els.dtChartOverlay.hidden = false;
+      els.dtChartOverlay.textContent = `Loading live ${granularity > 0 ? state.dt.interval : 'tick'} feed for ${symbol}…`;
+    }
+
+    try {
+      const usePrivate = state.connected && state.socket && state.socket.readyState === WebSocket.OPEN;
+      const activeSocket = usePrivate ? state.socket : await ensurePublicSocket();
+      if (seq !== state.dt.feedSeq) return;
+
+      // Avoid AlreadySubscribed if botTickStreams already subscribed on private socket
+      if (usePrivate && granularity === 0) {
+        const botStream = state.botTickStreams.get(symbol);
+        if (botStream && botStream.subscriptionId) {
+          const botSubId = botStream.subscriptionId;
+          botStream.subscriptionId = '';
+          await socketRequest({ forget: botSubId }).catch(() => {});
+          if (seq !== state.dt.feedSeq) return;
+        }
+      }
+
+      const payload = granularity === 0
+        ? { ticks_history: symbol, count: 300, end: 'latest', style: 'ticks', subscribe: 1 }
+        : { ticks_history: symbol, count: 200, end: 'latest', style: 'candles', granularity, subscribe: 1 };
+
+      const response = usePrivate
+        ? await socketRequest(payload)
+        : await publicRequest(payload);
+
+      if (seq !== state.dt.feedSeq) {
+        const staleSub = response && response.subscription && response.subscription.id;
+        if (staleSub && activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+          try {
+            activeSocket.send(JSON.stringify({ forget: staleSub, req_id: ++state.requestSequence }));
+          } catch { /* ignore */ }
+        }
+        return;
+      }
+
+      const subId = response && response.subscription && response.subscription.id;
+      state.dt.subscriptionId = subId || '';
+      state.dt.subscriptionSocket = activeSocket;
+
+      if (granularity === 0) {
+        const history = response && response.history;
+        const times = Array.isArray(history && history.times) ? history.times : [];
+        const prices = Array.isArray(history && history.prices) ? history.prices : [];
+        const data = [];
+        for (let i = 0; i < Math.min(times.length, prices.length); i += 1) {
+          const epoch = Number(times[i]);
+          const quote = Number(prices[i]);
+          if (Number.isFinite(epoch) && Number.isFinite(quote)) {
+            data.push({ epoch, quote });
+          }
+        }
+        state.dt.pipSize = detectDtPipSize(prices, response && response.pip_size);
+        state.dt.ticks = data.map((d, idx) => ({
+          quote: d.quote,
+          displayQuote: String(prices[idx] ?? d.quote),
+          epoch: d.epoch
+        }));
+        if (data.length >= 2) {
+          state.dt.prevPrice = data[data.length - 2].quote;
+          state.dt.lastPrice = data[data.length - 1].quote;
+        } else if (data.length === 1) {
+          state.dt.lastPrice = data[0].quote;
+        }
+        if (dtraderChart) {
+          dtraderChart.setPipSize(state.dt.pipSize);
+          dtraderChart.setSeries({ mode: 'ticks', data, granularity: 0 });
+        }
+      } else {
+        const rawCandles = Array.isArray(response && response.candles) ? response.candles : [];
+        const data = [];
+        const closeSamples = [];
+        for (const c of rawCandles) {
+          const epoch = Number(c.epoch);
+          const open = Number(c.open);
+          const high = Number(c.high);
+          const low = Number(c.low);
+          const close = Number(c.close);
+          if (Number.isFinite(epoch) && Number.isFinite(open) && Number.isFinite(high) && Number.isFinite(low) && Number.isFinite(close)) {
+            data.push({ epoch, open, high, low, close });
+            closeSamples.push(String(c.close));
+          }
+        }
+        state.dt.pipSize = detectDtPipSize(closeSamples, response && response.pip_size);
+        if (data.length >= 2) {
+          state.dt.prevPrice = data[data.length - 2].close;
+          state.dt.lastPrice = data[data.length - 1].close;
+        } else if (data.length === 1) {
+          state.dt.lastPrice = data[0].close;
+        }
+        if (dtraderChart) {
+          dtraderChart.setPipSize(state.dt.pipSize);
+          dtraderChart.setSeries({ mode: 'candles', data, granularity });
+        }
+      }
+
+      if (els.dtChartOverlay) {
+        els.dtChartOverlay.hidden = Boolean(dtraderChart && dtraderChart.data && dtraderChart.data.length > 0);
+        if (!els.dtChartOverlay.hidden) {
+          els.dtChartOverlay.textContent = `Waiting for live ticks on ${symbol}…`;
+        }
+      }
+      updateDTraderTopbar();
+      renderDtOhlcHud(null);
+      syncDTraderChartOverlays();
+    } catch (error) {
+      if (seq !== state.dt.feedSeq) return;
+      if (els.dtFeedDot) {
+        els.dtFeedDot.classList.remove('is-demo', 'is-real');
+        els.dtFeedDot.classList.add('is-error');
+      }
+      if (els.dtFeedStatus) els.dtFeedStatus.textContent = 'Feed unavailable';
+      if (els.dtChartOverlay) {
+        els.dtChartOverlay.hidden = false;
+        els.dtChartOverlay.textContent = `Live chart unavailable: ${error.message}`;
+      }
+    }
+  }
+
+  async function selectDTraderMarket(symbol) {
+    if (!symbol) return;
+    state.dt.symbol = symbol;
+    renderDTraderMarketList();
+    updateDTraderTopbar();
+    await Promise.all([
+      loadDTraderContracts(symbol),
+      subscribeDTraderFeed()
+    ]);
+  }
+
+  async function bootstrapDTrader() {
+    updateDTraderTopbar();
+    if (!state.dt.initialized) {
+      state.dt.initialized = true;
+      try {
+        if (state.symbols.length) {
+          state.dt.symbols = state.symbols.slice();
+        } else {
+          const rawSymbols = await fetchPublicActiveSymbols();
+          state.dt.symbols = rawSymbols
+            .map(normalizeSymbolItem)
+            .filter((item) => item.symbol && item.name && !item.suspended)
+            .map(({ symbol, name, market, submarket, exchangeOpen }) => ({ symbol, name, market, submarket, exchangeOpen }))
+            .sort((a, b) => Number(b.exchangeOpen) - Number(a.exchangeOpen) || a.name.localeCompare(b.name));
+        }
+        const preferred = state.dt.symbols.find((s) => s.symbol === state.dt.symbol && s.exchangeOpen)
+          || state.dt.symbols.find((s) => /step 100/i.test(s.name) && s.exchangeOpen)
+          || state.dt.symbols.find((s) => s.exchangeOpen);
+        if (preferred) state.dt.symbol = preferred.symbol;
+        renderDTraderMarketList();
+        updateDTraderTopbar();
+      } catch (error) {
+        if (els.dtChartOverlay) {
+          els.dtChartOverlay.hidden = false;
+          els.dtChartOverlay.textContent = `Could not load markets: ${error.message}`;
+        }
+      }
+      await Promise.all([
+        loadDTraderContracts(state.dt.symbol),
+        subscribeDTraderFeed()
+      ]);
+    } else {
+      if (state.symbols.length && !state.dt.symbols.length) {
+        state.dt.symbols = state.symbols.slice();
+        renderDTraderMarketList();
+      }
+      if (!state.dt.subscriptionId) {
+        subscribeDTraderFeed();
+      }
+      if (!state.dt.contracts.length && state.dt.symbol) {
+        loadDTraderContracts(state.dt.symbol);
+      }
+    }
+    scheduleDTraderQuote();
+    renderDTraderPositions();
   }
 
   function accountCurrency(account) {
@@ -1433,7 +1960,8 @@
         state.connecting = false;
         state.sessionReady = false;
         state.sessionIssue = '';
-        scheduleQuoteUpdate();
+        updateDTraderTopbar();
+        updateDTraderActionButtons();
         state.liveConfirmed = false;
         const accountId = getAccountId(state.account);
         const keepRisk = Boolean(preserveSessionRisk) && Boolean(accountId) && state.connectedAccountId === accountId;
@@ -1499,14 +2027,7 @@
   function renderMarketsSelect(symbols, preferredSymbol = '') {
     const previousSymbol = preferredSymbol || els.market.value;
     state.symbols = symbols
-      .map((item) => ({
-        symbol: item.underlying_symbol || item.symbol,
-        name: item.underlying_symbol_name || item.display_name || item.underlying_symbol || item.symbol,
-        market: item.market_display_name || item.market || 'Other markets',
-        submarket: item.submarket_display_name || item.submarket || '',
-        exchangeOpen: !(item.exchange_is_open === false || item.exchange_is_open === 0 || item.exchange_is_open === '0' || item.exchange_is_open === 'false' || item.exchange_is_open === 'closed'),
-        suspended: item.is_trading_suspended === true || item.is_trading_suspended === 1 || item.is_trading_suspended === '1' || item.is_trading_suspended === 'true'
-      }))
+      .map(normalizeSymbolItem)
       .filter((item) => item.symbol && item.name && !item.suspended)
       .map(({ symbol, name, market, submarket, exchangeOpen }) => ({ symbol, name, market, submarket, exchangeOpen }))
       .sort((a, b) => Number(b.exchangeOpen) - Number(a.exchangeOpen) || a.name.localeCompare(b.name));
@@ -1598,12 +2119,16 @@
       showToast(`Could not verify existing positions. Bot starts are disabled; reconnect before trading. ${error.message}`, 'error');
       logActivity('Portfolio sync failed', error.message, 'error');
       setConnectionState(getAccountType(state.account), 'Connected · sync failed');
-      scheduleQuoteUpdate();
+      updateDTraderTopbar();
+      updateDTraderActionButtons();
       return;
     }
     try {
       await refreshActiveSymbols();
       if (state.socket !== connection || !state.connected) return;
+      state.dt.symbols = state.symbols.slice();
+      renderDTraderMarketList();
+      updateDTraderTopbar();
       logActivity('Markets ready', `${state.symbols.length} active markets loaded.`);
     } catch (error) {
       if (state.socket !== connection || !state.connected) return;
@@ -1611,10 +2136,10 @@
       logActivity('Markets unavailable', error.message, 'error');
       showToast(error.message, 'error');
       setConnectionState(getAccountType(state.account), 'Connected · markets unavailable');
-      scheduleQuoteUpdate();
+      updateDTraderTopbar();
+      updateDTraderActionButtons();
       return;
     }
-    updatePriceChartSubscription();
     if (!await loadMarketContracts(true)) return;
     if (state.socket !== connection || !state.connected) return;
     state.sessionIssue = '';
@@ -1622,7 +2147,12 @@
     setConnectionState(getAccountType(state.account), state.riskLocked ? 'Connected · risk guard active' : 'Connected');
     renderBots();
     updateSummary();
-    scheduleQuoteUpdate();
+    renderDTraderPositions();
+    if (state.dt.initialized) {
+      subscribeDTraderFeed();
+      loadDTraderContracts(state.dt.symbol);
+    }
+    scheduleDTraderQuote();
   }
 
   function friendlyLabel(value) {
@@ -1702,21 +2232,30 @@
         } catch {
           return;
         }
-        if (!response.req_id || !state.publicPending.has(response.req_id)) return;
-        const pending = state.publicPending.get(response.req_id);
-        state.publicPending.delete(response.req_id);
-        if (response.error) {
-          const err = new Error(response.error.message || 'Deriv public data request failed.');
-          err.isApiError = true;
-          err.code = response.error.code || '';
-          pending.reject(err);
+        if (response.req_id && state.publicPending.has(response.req_id)) {
+          const pending = state.publicPending.get(response.req_id);
+          state.publicPending.delete(response.req_id);
+          if (response.error) {
+            const err = new Error(response.error.message || 'Deriv public data request failed.');
+            err.isApiError = true;
+            err.code = response.error.code || '';
+            pending.reject(err);
+            return;
+          }
+          if (pending.resultField) {
+            if (response[pending.resultField] === undefined) {
+              pending.reject(new Error(`Deriv returned an unexpected ${pending.resultField} response.`));
+              return;
+            }
+            pending.resolve(response[pending.resultField]);
+          } else {
+            pending.resolve(response);
+          }
           return;
         }
-        if (response[pending.resultField] === undefined) {
-          pending.reject(new Error(`Deriv returned an unexpected ${pending.resultField} response.`));
-          return;
+        if ((response.msg_type === 'tick' && response.tick) || (response.msg_type === 'ohlc' && response.ohlc)) {
+          handleDTraderFeedMessage(response);
         }
-        pending.resolve(response[pending.resultField]);
       };
 
       socket.onerror = () => {
@@ -1753,14 +2292,14 @@
     return publicSocketPromise;
   }
 
-  async function requestPublicData(payload, resultField) {
+  async function requestPublicData(payload, resultField = null, timeoutMs = 12000) {
     const socket = await ensurePublicSocket();
     const reqId = ++state.requestSequence;
     return new Promise((resolve, reject) => {
       const timeout = window.setTimeout(() => {
         state.publicPending.delete(reqId);
         reject(new Error('Deriv public market request timed out.'));
-      }, 12000);
+      }, timeoutMs);
       state.publicPending.set(reqId, {
         socket,
         resultField,
@@ -1777,12 +2316,15 @@
     });
   }
 
+  function publicRequest(payload, timeoutMs = 12000) {
+    return requestPublicData(payload, null, timeoutMs);
+  }
+
   async function loadMarketContracts(notify = true) {
     const requestId = ++state.marketRequestSequence;
     const symbol = els.market.value;
     state.sessionReady = false;
     state.sessionIssue = '';
-    scheduleQuoteUpdate();
     state.marketContracts = [];
     state.hedgeOptions = [];
     els.barrier.value = '';
@@ -1818,7 +2360,6 @@
       state.sessionReady = true;
       setConnectionState(getAccountType(state.account), 'Connected');
       renderBots();
-      scheduleQuoteUpdate();
       if (notify) logActivity('Contract types ready', `${state.marketContracts.length} contract choices loaded for ${symbol}.`);
       return true;
     } catch (error) {
@@ -1828,7 +2369,6 @@
       setConnectionState(getAccountType(state.account), 'Connected · contract types unavailable');
       renderContractChoices();
       renderBots();
-      scheduleQuoteUpdate();
       if (notify) {
         logActivity('Contract types unavailable', `${symbol}: ${error.message}`, 'error');
         showToast(error.message, 'error');
@@ -2103,108 +2643,26 @@
     return Strategy.splitPairStake(totalStake, currency, customA, customB);
   }
 
-  function currentProposalPlans(action = 'all') {
-    if (!state.connected || !state.socket) return { plans: [], error: 'Connect a Deriv account to request live payout estimates.' };
-    if (!state.sessionReady) return { plans: [], error: 'Account setup is still loading. Try again when it is ready.' };
-    const symbol = els.market.value;
-    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
-    if (!symbolInfo) return { plans: [], error: 'Choose an available market.' };
-    if (!symbolInfo.exchangeOpen) return { plans: [], error: 'This market is closed. Choose an open market for a live quote.' };
-    const duration = Number(els.duration.value);
-    const durationUnit = els.durationUnit.value;
-    const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
-    if (!Number.isInteger(duration) || duration < 1 || !DURATION_FACTORS[durationUnit]) {
-      return { plans: [], error: 'Enter a valid duration before requesting a quote.' };
-    }
-    const metadata = selectedContractMetadata();
-    if (!metadata || !durationUnits(metadata).includes(durationUnit)) {
-      return { plans: [], error: 'Choose a supported contract type and duration.' };
-    }
-    const range = durationRange(metadata);
-    if (els.tradeMode.value !== 'hedge' && range &&
-        (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
-      return { plans: [], error: `This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.` };
-    }
-
-    const createPlan = (contractMetadata, contractStake, label, barrier, barrierTwo, legKey) => ({
-      legKey,
-      contractType: contractMetadata.contract_type,
-      label,
-      stake: contractStake,
-      symbol,
-      symbolName: symbolInfo.name,
-      duration,
-      durationUnit,
-      barrier: barrier || '',
-      barrierTwo: barrierTwo || ''
-    });
-
-    if (els.tradeMode.value === 'hedge') {
-      const pair = selectedHedgePair();
-      if (!pair) return { plans: [], error: 'Dual-leg contracts are unavailable for this market and pair type.' };
-      const rangeA = durationRange(pair.legA);
-      const rangeB = durationRange(pair.legB);
-      if (action !== 'lower' && rangeA &&
-          (durationInBaseUnits < rangeA.minimum.base || durationInBaseUnits > rangeA.maximum.base)) {
-        return { plans: [], error: `The selected duration is not available for the ${pair.legALabel} contract.` };
-      }
-      if (action !== 'higher' && rangeB &&
-          (durationInBaseUnits < rangeB.minimum.base || durationInBaseUnits > rangeB.maximum.base)) {
-        return { plans: [], error: action === 'lower'
-          ? `The selected duration is not available for the ${pair.legBLabel} contract.`
-          : 'The selected duration is not available for both dual-leg contracts.' };
-      }
-      const split = getConfiguredPairStakes();
-      if (!split.valid) {
-        return { plans: [], error: split.error || 'Enter valid stakes for both legs.' };
-      }
-      const needsBarriers = pair.pairType === 'higher_lower' || pair.pairType === 'over_under';
-      const barrierA = needsBarriers ? els.higherBarrier.value.trim() : '';
-      const barrierATwo = needsBarriers ? els.higherBarrierTwo.value.trim() : '';
-      const barrierB = needsBarriers ? els.lowerBarrier.value.trim() : '';
-      const barrierBTwo = needsBarriers ? els.lowerBarrierTwo.value.trim() : '';
-
-      const legABarrierError = (action === 'lower' || !needsBarriers) ? '' :
-        barrierValidationMessage(pair.legALabel, pair.legA, barrierA, barrierATwo);
-      if (legABarrierError) return { plans: [], error: legABarrierError };
-      const legBBarrierError = (action === 'higher' || !needsBarriers) ? '' :
-        barrierValidationMessage(pair.legBLabel, pair.legB, barrierB, barrierBTwo);
-      if (legBBarrierError) return { plans: [], error: legBBarrierError };
-
-      const plans = [
-        createPlan(pair.legA, split.legA, pair.legALabel, barrierA, barrierATwo, 'A'),
-        createPlan(pair.legB, split.legB, pair.legBLabel, barrierB, barrierBTwo, 'B')
-      ];
-      if (action === 'higher') return { plans: [plans[0]], error: '' };
-      if (action === 'lower') return { plans: [plans[1]], error: '' };
-      return { plans, error: '' };
-    }
-
-    const totalStake = Number(els.stake.value);
-    if (!Number.isFinite(totalStake) || totalStake <= 0) return { plans: [], error: 'Enter a valid stake before requesting a quote.' };
-    if (action !== 'all' && action !== 'single') return { plans: [], error: 'Choose a valid manual trade action.' };
-    const barrierError = barrierValidationMessage('selected', metadata, els.barrier.value.trim(), els.barrierTwo.value.trim());
-    if (barrierError) return { plans: [], error: barrierError };
-    return {
-      plans: [createPlan(metadata, totalStake, contractSummary(metadata), els.barrier.value.trim(), els.barrierTwo.value.trim(), 'SINGLE')],
-      error: ''
-    };
-  }
-
   function proposalRequest(plan) {
     const request = {
       proposal: 1,
       amount: plan.stake,
-      basis: 'stake',
+      basis: plan.basis || 'stake',
       contract_type: plan.contractType,
       currency: state.currency,
       duration: plan.duration,
       duration_unit: plan.durationUnit,
       underlying_symbol: plan.symbol
     };
-    if (plan.barrier) request.barrier = plan.barrier;
-    if (plan.barrierTwo) request.barrier2 = plan.barrierTwo;
-    if (plan.contractType === 'TICKHIGH' || plan.contractType === 'TICKLOW') request.selected_tick = plan.duration;
+    if (plan.barrier !== undefined && plan.barrier !== null && plan.barrier !== '') {
+      request.barrier = String(plan.barrier);
+    }
+    if (plan.barrierTwo !== undefined && plan.barrierTwo !== null && plan.barrierTwo !== '') {
+      request.barrier2 = String(plan.barrierTwo);
+    }
+    if (plan.contractType === 'TICKHIGH' || plan.contractType === 'TICKLOW') {
+      request.selected_tick = plan.duration;
+    }
     return request;
   }
 
@@ -2224,85 +2682,880 @@
     };
   }
 
-  function setQuoteMessage(message, tone = '') {
-    els.quoteStatus.textContent = message;
-    els.quoteStatus.className = `quote-status${tone ? ` ${tone}` : ''}`;
-    els.quoteResults.replaceChildren();
-    const empty = document.createElement('p');
-    empty.className = 'quote-empty';
-    empty.textContent = message;
-    els.quoteResults.append(empty);
-    els.quoteTotals.hidden = true;
-    updateManualButtons();
-  }
+  const DTRADER_TRADE_SPECS = {
+    rise_fall: { label: 'Rise / Fall', legALabel: 'Rise', legBLabel: 'Fall' },
+    higher_lower: { label: 'Higher / Lower', legALabel: 'Higher', legBLabel: 'Lower' },
+    even_odd: { label: 'Even / Odd', legALabel: 'Even', legBLabel: 'Odd' },
+    over_under: { label: 'Over / Under', legALabel: 'Over', legBLabel: 'Under' },
+    touch_no_touch: { label: 'Touch / No Touch', legALabel: 'Touch', legBLabel: 'No Touch' },
+    matches_differs: { label: 'Matches / Differs', legALabel: 'Matches', legBLabel: 'Differs' }
+  };
 
-  function renderQuotePreview(quotes, sequence) {
-    state.quotePreview = { quotes, sequence };
-    els.quoteResults.replaceChildren();
-    for (const quote of quotes) {
-      const card = document.createElement('article');
-      card.className = 'quote-leg-card';
-      const title = document.createElement('strong');
-      title.textContent = quote.label;
-      const details = document.createElement('div');
-      details.className = 'quote-leg-details';
-      for (const [label, value] of [
-        ['Stake', formatMoney(quote.stake, state.currency)],
-        ['Possible payout', formatMoney(quote.payout, state.currency)],
-        ['Possible profit', formatMoney(quote.profit, state.currency)]
-      ]) {
-        const row = document.createElement('div');
-        const name = document.createElement('span');
-        name.textContent = label;
-        const amount = document.createElement('strong');
-        amount.textContent = value;
-        row.append(name, amount);
-        details.append(row);
-      }
-      card.append(title, details);
-      els.quoteResults.append(card);
-    }
-    if (els.tradeMode.value === 'hedge' && quotes.length === 2) {
-      const pairType = els.hedgePair ? els.hedgePair.value : 'rise_fall';
-      const minNetProfitPct = Math.max(0, Number(els.minProfitPct && els.minProfitPct.value) || 0);
-      const payoff = Strategy.evaluateDualLegPayoff({
-        legA: quotes[0],
-        legB: quotes[1],
-        pairType,
-        minNetProfitPct,
-        currency: state.currency || 'USD'
-      });
-      const combinedPayout = quotes[0].payout + quotes[1].payout;
-      const combinedProfit = combinedPayout - payoff.totalStake;
-      els.quoteTotalPayout.textContent = formatMoney(combinedPayout, state.currency);
-      els.quoteTotalProfit.textContent = formatMoney(combinedProfit, state.currency, true);
-      if (els.quotePayoffBadge) {
-        els.quotePayoffBadge.className = `payoff-badge ${payoff.passesProfitGate ? 'good' : 'warn'}`;
-        if (payoff.passesProfitGate) {
-          els.quotePayoffBadge.textContent = `PROFIT GATE OK (+${payoff.minSingleLegRoiPct.toFixed(1)}%)`;
-        } else if (payoff.minSingleLegNet > 0) {
-          els.quotePayoffBadge.textContent = `BELOW GATE (+${payoff.minSingleLegRoiPct.toFixed(1)}% < +${minNetProfitPct}%)`;
-        } else {
-          els.quotePayoffBadge.textContent = `NEGATIVE (${payoff.minSingleLegRoiPct.toFixed(1)}%)`;
+  function getDTraderPairsForType(contracts, tradeType, allowEquals = false) {
+    const list = (Array.isArray(contracts) ? contracts : []).filter((item) => item.supported);
+    const pairs = [];
+    const seen = new Set();
+
+    const pushPair = (legA, legB, legALabel, legBLabel) => {
+      if (!legA || !legB || seen.has(legA.expiry_type)) return;
+      seen.add(legA.expiry_type);
+      pairs.push({ expiryType: legA.expiry_type, legA, legB, legALabel, legBLabel });
+    };
+
+    if (tradeType === 'rise_fall') {
+      if (allowEquals) {
+        for (const a of list.filter((m) => m.contract_type === 'CALLE')) {
+          const b = list.find((m) => m.contract_type === 'PUTE' && m.expiry_type === a.expiry_type);
+          pushPair(a, b, 'Rise', 'Fall');
         }
       }
-      if (els.quoteSingleLegA) {
-        els.quoteSingleLegA.textContent = `${formatMoney(payoff.legAOnlyNet, state.currency, true)} (${payoff.legAOnlyRoiPct >= 0 ? '+' : ''}${payoff.legAOnlyRoiPct.toFixed(1)}%)`;
+      if (!pairs.length) {
+        const isRise = (m) => m.contract_type === 'CALL' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
+        const isFall = (m) => m.contract_type === 'PUT' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
+        for (const a of list.filter(isRise)) {
+          const b = list.find((m) => isFall(m) && m.expiry_type === a.expiry_type);
+          pushPair(a, b, 'Rise', 'Fall');
+        }
       }
-      if (els.quoteSingleLegB) {
-        els.quoteSingleLegB.textContent = `${formatMoney(payoff.legBOnlyNet, state.currency, true)} (${payoff.legBOnlyRoiPct >= 0 ? '+' : ''}${payoff.legBOnlyRoiPct.toFixed(1)}%)`;
+    } else if (tradeType === 'higher_lower') {
+      for (const a of list.filter((m) => m.contract_type === 'HIGHER')) {
+        const b = list.find((m) => m.contract_type === 'LOWER' && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Higher', 'Lower');
       }
-      if (els.quoteDeadzoneLoss) {
-        els.quoteDeadzoneLoss.textContent = formatMoney(payoff.bothLoseNet, state.currency, true);
+      const isHlCall = (m) => m.contract_type === 'CALL' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
+      const isHlPut = (m) => m.contract_type === 'PUT' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
+      for (const a of list.filter(isHlCall)) {
+        const b = list.find((m) => isHlPut(m) && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Higher', 'Lower');
       }
-      els.quoteTotals.hidden = false;
-    } else {
-      els.quoteTotals.hidden = true;
+    } else if (tradeType === 'even_odd') {
+      for (const a of list.filter((m) => m.contract_type === 'DIGITEVEN')) {
+        const b = list.find((m) => m.contract_type === 'DIGITODD' && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Even', 'Odd');
+      }
+    } else if (tradeType === 'over_under') {
+      for (const a of list.filter((m) => m.contract_type === 'DIGITOVER')) {
+        const b = list.find((m) => m.contract_type === 'DIGITUNDER' && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Over', 'Under');
+      }
+    } else if (tradeType === 'touch_no_touch') {
+      for (const a of list.filter((m) => m.contract_type === 'ONETOUCH')) {
+        const b = list.find((m) => m.contract_type === 'NOTOUCH' && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Touch', 'No Touch');
+      }
+    } else if (tradeType === 'matches_differs') {
+      for (const a of list.filter((m) => m.contract_type === 'DIGITMATCH')) {
+        const b = list.find((m) => m.contract_type === 'DIGITDIFF' && m.expiry_type === a.expiry_type);
+        pushPair(a, b, 'Matches', 'Differs');
+      }
     }
-    const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
-    els.quoteStatus.textContent = `Live estimate · updated ${time}`;
-    els.quoteStatus.className = 'quote-status';
-    updateManualButtons();
+
+    return pairs;
+  }
+
+  function getDTraderSupportedTradeTypes(contracts) {
+    return Object.keys(DTRADER_TRADE_SPECS).filter(
+      (type) => getDTraderPairsForType(contracts, type, false).length > 0
+    );
+  }
+
+  function getDTraderUnitBounds(pairs, unit) {
+    const expiryTarget = unit === 't' ? 'tick' : 'intraday';
+    const pair = pairs.find((p) => p.expiryType === expiryTarget);
+    if (!pair) return null;
+    const rA = durationRange(pair.legA);
+    const rB = durationRange(pair.legB);
+    const bA = rA ? unitDurationBounds(rA, unit) : (unit === 't' ? { min: 1, max: 10, valid: true } : { min: 15, max: 3600, valid: true });
+    const bB = rB ? unitDurationBounds(rB, unit) : (unit === 't' ? { min: 1, max: 10, valid: true } : { min: 15, max: 3600, valid: true });
+    if (!bA.valid || !bB.valid) return null;
+    const min = Math.max(1, bA.min, bB.min);
+    const max = Math.min(unit === 't' ? 10 : 86400, bA.max, bB.max);
+    if (max < min) return null;
+    return { min, max, pair };
+  }
+
+  function getDTraderActivePair() {
+    const pairs = getDTraderPairsForType(state.dt.contracts, state.dt.tradeType, state.dt.allowEquals);
+    const bounds = getDTraderUnitBounds(pairs, state.dt.durationUnit);
+    return bounds ? bounds.pair : (pairs[0] || null);
+  }
+
+  async function loadDTraderContracts(symbol) {
+    const seq = ++state.dt.contractsSeq;
+    if (!symbol) {
+      state.dt.contracts = [];
+      syncDTraderOrderTicket(false);
+      return;
+    }
+    try {
+      const response = await requestPublicData({ contracts_for: symbol }, 'contracts_for');
+      if (seq !== state.dt.contractsSeq || state.dt.symbol !== symbol) return;
+      const available = response && response.available;
+      if (!Array.isArray(available)) throw new Error('Contract availability missing.');
+      state.dt.contracts = available.map((item, idx) => ({
+        ...item,
+        supported: item.expiry_type !== 'no_expiry' && SUPPORTED_CONTRACT_TYPES.has(item.contract_type),
+        optionKey: `${item.contract_type}:${item.expiry_type}:${idx}`
+      }));
+      syncDTraderOrderTicket(true);
+      scheduleDTraderQuote();
+    } catch (error) {
+      if (seq !== state.dt.contractsSeq) return;
+      state.dt.contracts = [];
+      syncDTraderOrderTicket(false);
+      setDtQuoteStatus(`Contracts unavailable: ${error.message}`, 'is-error');
+    }
+  }
+
+  function syncDTraderOrderTicket(resetBarriers = false) {
+    const supportedTypes = getDTraderSupportedTradeTypes(state.dt.contracts);
+    if (els.dtTradeTypeSelect) {
+      for (const option of els.dtTradeTypeSelect.options) {
+        const ok = supportedTypes.includes(option.value);
+        option.disabled = supportedTypes.length > 0 && !ok;
+      }
+      if (supportedTypes.length && !supportedTypes.includes(state.dt.tradeType)) {
+        state.dt.tradeType = supportedTypes.includes('rise_fall') ? 'rise_fall' : supportedTypes[0];
+      }
+      els.dtTradeTypeSelect.value = state.dt.tradeType;
+    }
+
+    const equalPairs = state.dt.tradeType === 'rise_fall'
+      ? getDTraderPairsForType(state.dt.contracts, 'rise_fall', true)
+      : [];
+    const supportsEquals = state.dt.tradeType === 'rise_fall' && equalPairs.some((p) => p.legA.contract_type === 'CALLE');
+    if (!supportsEquals) state.dt.allowEquals = false;
+    if (els.dtEqualsRow) els.dtEqualsRow.hidden = !supportsEquals;
+    if (els.dtAllowEquals) els.dtAllowEquals.checked = Boolean(state.dt.allowEquals);
+
+    const pairs = getDTraderPairsForType(state.dt.contracts, state.dt.tradeType, state.dt.allowEquals);
+    const unitMap = { t: els.dtDurUnitT, s: els.dtDurUnitS, m: els.dtDurUnitM };
+    const unitBounds = {
+      t: getDTraderUnitBounds(pairs, 't'),
+      s: getDTraderUnitBounds(pairs, 's'),
+      m: getDTraderUnitBounds(pairs, 'm')
+    };
+
+    const availableUnits = ['t', 's', 'm'].filter((u) => Boolean(unitBounds[u]));
+    if (availableUnits.length && !availableUnits.includes(state.dt.durationUnit)) {
+      state.dt.durationUnit = availableUnits[0];
+    }
+
+    for (const [unit, btn] of Object.entries(unitMap)) {
+      if (!btn) continue;
+      const available = availableUnits.length === 0 ? unit === 't' : Boolean(unitBounds[unit]);
+      btn.disabled = !available;
+      btn.classList.toggle('is-active', state.dt.durationUnit === unit);
+    }
+
+    const activeBounds = unitBounds[state.dt.durationUnit] || { min: 1, max: 10, pair: pairs[0] || null };
+    const safeMin = Math.max(1, activeBounds.min);
+    const safeMax = Math.max(safeMin, activeBounds.max);
+    let dur = Math.floor(Number(state.dt.duration) || safeMin);
+    if (dur < safeMin) dur = safeMin;
+    if (dur > safeMax) dur = safeMax;
+    state.dt.duration = dur;
+
+    if (els.dtDurationInput) {
+      els.dtDurationInput.min = String(safeMin);
+      els.dtDurationInput.max = String(safeMax);
+      els.dtDurationInput.value = String(dur);
+    }
+    if (els.dtDurHint) {
+      const unitNames = { t: 'ticks', s: 'sec', m: 'min' };
+      els.dtDurHint.textContent = `${safeMin}–${safeMax} ${unitNames[state.dt.durationUnit] || ''}`;
+    }
+
+    if (els.dtDurChips) {
+      const presetsByUnit = {
+        t: [1, 2, 4, 5, 6, 10],
+        s: [15, 30, 45, 60, 120, 300],
+        m: [1, 2, 5, 10, 15, 30]
+      };
+      const chipValues = presetsByUnit[state.dt.durationUnit] || presetsByUnit.t;
+      const chips = [...els.dtDurChips.querySelectorAll('.dt-chip')];
+      chips.forEach((chip, idx) => {
+        const val = chipValues[idx];
+        if (val == null) return;
+        chip.dataset.dtDur = String(val);
+        chip.textContent = String(val);
+        chip.disabled = val < safeMin || val > safeMax;
+        chip.classList.toggle('is-active', val === state.dt.duration);
+      });
+    }
+
+    // Basis & Stake UI
+    if (els.dtBasisStake) els.dtBasisStake.classList.toggle('is-active', state.dt.basis === 'stake');
+    if (els.dtBasisPayout) els.dtBasisPayout.classList.toggle('is-active', state.dt.basis === 'payout');
+    if (els.dtAmountLabel) els.dtAmountLabel.textContent = state.dt.basis === 'payout' ? 'Payout' : 'Stake';
+    if (els.dtStakeInput) els.dtStakeInput.value = String(state.dt.stake);
+    if (els.dtStakeChips) {
+      for (const chip of els.dtStakeChips.querySelectorAll('[data-dt-stake]')) {
+        chip.classList.toggle('is-active', Number(chip.dataset.dtStake) === Number(state.dt.stake));
+      }
+    }
+
+    // Barriers & Digits visibility
+    const tt = state.dt.tradeType;
+    const showBarriers = tt === 'higher_lower' || tt === 'touch_no_touch';
+    const showDigits = tt === 'over_under' || tt === 'matches_differs';
+    if (els.dtBarrierCard) els.dtBarrierCard.hidden = !showBarriers;
+    if (els.dtBarrierBWrap) els.dtBarrierBWrap.hidden = tt !== 'higher_lower';
+    if (els.dtBarrierALabel) els.dtBarrierALabel.textContent = tt === 'higher_lower' ? 'Higher barrier' : 'Barrier';
+    if (els.dtBarrierBLabel) els.dtBarrierBLabel.textContent = 'Lower barrier';
+
+    if (resetBarriers && activeBounds.pair) {
+      const legA = activeBounds.pair.legA;
+      const legB = activeBounds.pair.legB;
+      if (tt === 'higher_lower') {
+        state.dt.barrierA = String(legA.barrier || legA.high_barrier || '+0.50');
+        state.dt.barrierB = String(legB.barrier || legB.low_barrier || '-0.50');
+      } else if (tt === 'touch_no_touch') {
+        state.dt.barrierA = String(legA.barrier || legA.high_barrier || '+0.50');
+      }
+    }
+    if (els.dtBarrierAInput) els.dtBarrierAInput.value = state.dt.barrierA;
+    if (els.dtBarrierBInput) els.dtBarrierBInput.value = state.dt.barrierB;
+
+    if (els.dtDigitCard) els.dtDigitCard.hidden = !showDigits;
+    if (els.dtDigitBWrap) els.dtDigitBWrap.hidden = tt !== 'over_under';
+    if (els.dtDigitLabel) {
+      els.dtDigitLabel.textContent = tt === 'over_under' ? 'Over leg digit (0–9)' : 'Last digit prediction';
+    }
+    if (els.dtDigitGrid) {
+      for (const btn of els.dtDigitGrid.querySelectorAll('[data-dt-digit]')) {
+        btn.classList.toggle('is-active', Number(btn.dataset.dtDigit) === Number(state.dt.digitA));
+      }
+    }
+    if (els.dtDigitBSelect) els.dtDigitBSelect.value = String(state.dt.digitB);
+
+    const spec = DTRADER_TRADE_SPECS[tt] || DTRADER_TRADE_SPECS.rise_fall;
+    if (els.dtBuyALabel) els.dtBuyALabel.textContent = spec.legALabel;
+    if (els.dtBuyBLabel) els.dtBuyBLabel.textContent = spec.legBLabel;
+    if (els.dtBatchInput) els.dtBatchInput.value = String(state.dt.batchCount);
+
+    syncDTraderChartOverlays();
+    updateDTraderActionButtons();
+  }
+
+  function getDtBatchCount() {
+    const raw = Number(els.dtBatchInput ? els.dtBatchInput.value : state.dt.batchCount);
+    if (!Number.isFinite(raw)) return 1;
+    return Math.max(1, Math.min(10, Math.floor(raw)));
+  }
+
+  function buildDTraderProposalPlans() {
+    const symbol = state.dt.symbol;
+    const symList = state.dt.symbols.length ? state.dt.symbols : state.symbols;
+    const symbolInfo = symList.find((item) => item.symbol === symbol);
+    if (!symbol) return { plans: [], error: 'Choose a Deriv market.' };
+    if (symbolInfo && !symbolInfo.exchangeOpen) return { plans: [], error: 'This market is currently closed.' };
+
+    const pair = getDTraderActivePair();
+    if (!pair) return { plans: [], error: 'Selected trade type is unavailable on this market.' };
+
+    const duration = Math.floor(Number(state.dt.duration));
+    const durationUnit = state.dt.durationUnit;
+    if (!Number.isInteger(duration) || duration < 1 || !['t', 's', 'm'].includes(durationUnit)) {
+      return { plans: [], error: 'Enter a valid duration.' };
+    }
+
+    const amount = Number(state.dt.stake);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { plans: [], error: `Enter a valid ${state.dt.basis === 'payout' ? 'payout' : 'stake'} amount.` };
+    }
+
+    let barrierA = '';
+    let barrierB = '';
+    if (state.dt.tradeType === 'higher_lower') {
+      barrierA = String(state.dt.barrierA || '').trim();
+      barrierB = String(state.dt.barrierB || '').trim();
+      if (!barrierA || !Number.isFinite(Number(barrierA))) {
+        return { plans: [], error: 'Enter a numeric Higher barrier.' };
+      }
+      if (!barrierB || !Number.isFinite(Number(barrierB))) {
+        return { plans: [], error: 'Enter a numeric Lower barrier.' };
+      }
+    } else if (state.dt.tradeType === 'touch_no_touch') {
+      barrierA = String(state.dt.barrierA || '').trim();
+      if (!barrierA || !Number.isFinite(Number(barrierA))) {
+        return { plans: [], error: 'Enter a numeric Touch / No Touch barrier.' };
+      }
+      barrierB = barrierA;
+    } else if (state.dt.tradeType === 'over_under') {
+      barrierA = String(Math.max(0, Math.min(9, Math.floor(Number(state.dt.digitA) || 0))));
+      barrierB = String(Math.max(0, Math.min(9, Math.floor(Number(state.dt.digitB) || 0))));
+    } else if (state.dt.tradeType === 'matches_differs') {
+      const digit = String(Math.max(0, Math.min(9, Math.floor(Number(state.dt.digitA) || 0))));
+      barrierA = digit;
+      barrierB = digit;
+    }
+
+    const symbolName = symbolInfo ? symbolInfo.name : symbol;
+    const planA = {
+      legKey: 'A',
+      contractType: pair.legA.contract_type,
+      label: pair.legALabel,
+      stake: amount,
+      basis: state.dt.basis,
+      symbol,
+      symbolName,
+      duration,
+      durationUnit,
+      barrier: barrierA,
+      barrierTwo: ''
+    };
+    const planB = {
+      legKey: 'B',
+      contractType: pair.legB.contract_type,
+      label: pair.legBLabel,
+      stake: amount,
+      basis: state.dt.basis,
+      symbol,
+      symbolName,
+      duration,
+      durationUnit,
+      barrier: barrierB,
+      barrierTwo: ''
+    };
+
+    return { plans: [planA, planB], error: '' };
+  }
+
+  function setDtQuoteStatus(message, toneClass = '') {
+    if (!els.dtQuoteStatus) return;
+    els.dtQuoteStatus.textContent = message;
+    els.dtQuoteStatus.className = `dt-quote-status${toneClass ? ` ${toneClass}` : ''}`;
+  }
+
+  function renderDTraderQuotes() {
+    const curr = state.currency || 'USD';
+    const spec = DTRADER_TRADE_SPECS[state.dt.tradeType] || DTRADER_TRADE_SPECS.rise_fall;
+    const qA = state.dt.quotes.A;
+    const qB = state.dt.quotes.B;
+
+    if (els.dtBuyALabel) els.dtBuyALabel.textContent = qA ? qA.label : spec.legALabel;
+    if (els.dtBuyBLabel) els.dtBuyBLabel.textContent = qB ? qB.label : spec.legBLabel;
+
+    if (qA) {
+      const roiA = qA.askPrice > 0 ? ((qA.profit / qA.askPrice) * 100) : 0;
+      if (els.dtBuyAPayout) {
+        els.dtBuyAPayout.textContent = state.dt.basis === 'payout'
+          ? `Stake ${formatMoney(qA.askPrice, curr)} → ${formatMoney(qA.payout, curr)}`
+          : `Payout ${formatMoney(qA.payout, curr)}`;
+      }
+      if (els.dtBuyAProfit) {
+        els.dtBuyAProfit.textContent = `Net ${formatMoney(qA.profit, curr, true)} (${roiA >= 0 ? '+' : ''}${roiA.toFixed(1)}%)`;
+      }
+    } else {
+      if (els.dtBuyAPayout) els.dtBuyAPayout.textContent = 'Payout —';
+      if (els.dtBuyAProfit) els.dtBuyAProfit.textContent = 'Net profit —';
+    }
+
+    if (qB) {
+      const roiB = qB.askPrice > 0 ? ((qB.profit / qB.askPrice) * 100) : 0;
+      if (els.dtBuyBPayout) {
+        els.dtBuyBPayout.textContent = state.dt.basis === 'payout'
+          ? `Stake ${formatMoney(qB.askPrice, curr)} → ${formatMoney(qB.payout, curr)}`
+          : `Payout ${formatMoney(qB.payout, curr)}`;
+      }
+      if (els.dtBuyBProfit) {
+        els.dtBuyBProfit.textContent = `Net ${formatMoney(qB.profit, curr, true)} (${roiB >= 0 ? '+' : ''}${roiB.toFixed(1)}%)`;
+      }
+    } else {
+      if (els.dtBuyBPayout) els.dtBuyBPayout.textContent = 'Payout —';
+      if (els.dtBuyBProfit) els.dtBuyBProfit.textContent = 'Net profit —';
+    }
+
+    if (qA && qB) {
+      const pairType = state.dt.tradeType === 'rise_fall' && state.dt.allowEquals
+        ? 'rise_fall_equal'
+        : state.dt.tradeType;
+      const payoff = Strategy.evaluateDualLegPayoff({
+        legA: qA,
+        legB: qB,
+        pairType,
+        minNetProfitPct: 0,
+        currency: curr
+      });
+      if (els.dtDualBadge) {
+        els.dtDualBadge.className = `dt-dual-badge ${payoff.passesProfitGate ? 'good' : 'warn is-loss'}`;
+        if (payoff.passesProfitGate) {
+          els.dtDualBadge.textContent = `>200% Profitable (+${payoff.minSingleLegRoiPct.toFixed(1)}%)`;
+        } else if (payoff.bothWinPossible && payoff.bothWinNet > 0) {
+          els.dtDualBadge.textContent = `Overlap +${payoff.bothWinRoiPct.toFixed(1)}%`;
+        } else {
+          els.dtDualBadge.textContent = `${payoff.minSingleLegRoiPct.toFixed(1)}% (<0%)`;
+        }
+      }
+      if (els.dtDualSummary) {
+        const overlapNote = payoff.bothWinPossible
+          ? ` · Overlap: ${formatMoney(payoff.bothWinNet, curr, true)}`
+          : '';
+        els.dtDualSummary.textContent = `1-leg win: ${formatMoney(payoff.minSingleLegNet, curr, true)} (${payoff.minSingleLegRoiPct >= 0 ? '+' : ''}${payoff.minSingleLegRoiPct.toFixed(1)}%) · Tie/Dead-zone: ${formatMoney(payoff.bothLoseNet, curr, true)}${overlapNote}`;
+      }
+    } else {
+      if (els.dtDualBadge) {
+        els.dtDualBadge.className = 'dt-dual-badge';
+        els.dtDualBadge.textContent = '—';
+      }
+      if (els.dtDualSummary) {
+        els.dtDualSummary.textContent = '1-leg win: — · Tie/Dead-zone: —';
+      }
+    }
+
+    updateDTraderActionButtons();
+  }
+
+  function updateDTraderActionButtons() {
+    const batchCount = getDtBatchCount();
+    const spec = DTRADER_TRADE_SPECS[state.dt.tradeType] || DTRADER_TRADE_SPECS.rise_fall;
+    const readyBase = state.connected && state.sessionReady && !state.riskLocked && !state.dt.busy;
+    const freeSlots = state.maxPositions - state.openPositions - state.pendingPurchases;
+
+    if (els.dtBuyAButton) {
+      els.dtBuyAButton.disabled = !(readyBase && state.dt.quotes.A && freeSlots >= 1);
+    }
+    if (els.dtBuyBButton) {
+      els.dtBuyBButton.disabled = !(readyBase && state.dt.quotes.B && freeSlots >= 1);
+    }
+    if (els.dtBuyBothButton) {
+      els.dtBuyBothButton.textContent = batchCount > 1
+        ? `Buy ${spec.legALabel} + ${spec.legBLabel} (${batchCount}×)`
+        : 'Buy Both Simultaneously';
+      els.dtBuyBothButton.disabled = !(readyBase && state.dt.quotes.A && state.dt.quotes.B && freeSlots >= 2 * batchCount);
+    }
+  }
+
+  async function refreshDTraderQuotes(seq) {
+    if (!state.connected || !state.sessionReady) {
+      state.dt.quotes = { A: null, B: null };
+      renderDTraderQuotes();
+      setDtQuoteStatus('Connect a Deriv account in Overview to load live payouts and trade.');
+      return;
+    }
+
+    const { plans, error } = buildDTraderProposalPlans();
+    if (error) {
+      state.dt.quotes = { A: null, B: null };
+      renderDTraderQuotes();
+      setDtQuoteStatus(error, 'is-error');
+      return;
+    }
+
+    setDtQuoteStatus('Requesting live Deriv quotes…');
+    try {
+      const [resA, resB] = await Promise.allSettled([
+        socketRequest(proposalRequest(plans[0])),
+        socketRequest(proposalRequest(plans[1]))
+      ]);
+      if (seq !== state.dt.quoteSeq || !state.connected) return;
+
+      let quoteA = null;
+      let quoteB = null;
+      let errMsg = '';
+      if (resA.status === 'fulfilled') {
+        try { quoteA = parseProposalQuote(resA.value, plans[0]); } catch (e) { errMsg = e.message; }
+      } else {
+        errMsg = (resA.reason && resA.reason.message) || 'Leg A quote failed.';
+      }
+      if (resB.status === 'fulfilled') {
+        try { quoteB = parseProposalQuote(resB.value, plans[1]); } catch (e) { if (!errMsg) errMsg = e.message; }
+      } else if (!errMsg) {
+        errMsg = (resB.reason && resB.reason.message) || 'Leg B quote failed.';
+      }
+
+      state.dt.quotes = { A: quoteA, B: quoteB };
+      renderDTraderQuotes();
+
+      if (quoteA && quoteB) {
+        const t = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
+        setDtQuoteStatus(`Live Deriv quotes · ${t}`, 'is-ready');
+      } else {
+        setDtQuoteStatus(errMsg || 'Live quote unavailable.', 'is-error');
+      }
+    } catch (err) {
+      if (seq !== state.dt.quoteSeq) return;
+      state.dt.quotes = { A: null, B: null };
+      renderDTraderQuotes();
+      setDtQuoteStatus(`Quote error: ${err.message}`, 'is-error');
+    }
+  }
+
+  function scheduleDTraderQuote() {
+    const seq = ++state.dt.quoteSeq;
+    if (state.dt.quoteTimer) {
+      window.clearTimeout(state.dt.quoteTimer);
+      state.dt.quoteTimer = null;
+    }
+    if (!state.connected || !state.sessionReady) {
+      state.dt.quotes = { A: null, B: null };
+      renderDTraderQuotes();
+      setDtQuoteStatus('Connect a Deriv account in Overview to load live payouts and trade.');
+      return;
+    }
+    setDtQuoteStatus('Updating live quotes…');
+    state.dt.quoteTimer = window.setTimeout(() => {
+      state.dt.quoteTimer = null;
+      refreshDTraderQuotes(seq);
+    }, 260);
+  }
+
+  async function executeDTraderTrade(side) {
+    if (state.dt.busy) return;
+    if (!state.connected || !state.sessionReady) {
+      return showToast('Connect a Deriv account in Overview before placing trades.', 'error');
+    }
+    if (state.riskLocked) {
+      return showToast('The session risk guard has stopped new trades.', 'error');
+    }
+    if (checkSessionRiskGuard(true)) return;
+
+    const { plans, error } = buildDTraderProposalPlans();
+    if (error) return showToast(error, 'error');
+
+    const selectedPlans = side === 'A' ? [plans[0]] : side === 'B' ? [plans[1]] : plans;
+    const previewQuotes = selectedPlans.map((p) => state.dt.quotes[p.legKey]);
+    if (previewQuotes.some((q) => !q)) {
+      return showToast('Wait for live Deriv quotes before executing this order.', 'error');
+    }
+
+    const batchCount = side === 'BOTH' ? getDtBatchCount() : 1;
+    const totalOrders = selectedPlans.length * batchCount;
+    if (state.openPositions + state.pendingPurchases + totalOrders > state.maxPositions) {
+      return showToast(`This order needs ${totalOrders} free position slot${totalOrders === 1 ? '' : 's'} (limit ${state.maxPositions}).`, 'error');
+    }
+
+    const connection = state.socket;
+    const accountType = getAccountType(state.account);
+    const quickTrade = accountType === 'demo' && Boolean(els.dtQuickTrade && els.dtQuickTrade.checked);
+
+    state.dt.busy = true;
+    let reservedSlots = 0;
+    let confirmed = 0;
+    let driftAborted = false;
+    updateSummary();
+    updateDTraderActionButtons();
+
+    try {
+      if (!quickTrade) {
+        const batchNote = batchCount > 1 ? ` × ${batchCount} simultaneous (${totalOrders} contracts)` : '';
+        const orderDetails = previewQuotes.map((q) =>
+          `${q.label}${batchCount > 1 ? ` (${batchCount}×)` : ''}: ${formatMoney(q.askPrice * batchCount, state.currency)} stake → ${formatMoney(q.payout * batchCount, state.currency)} payout (${formatMoney(q.profit * batchCount, state.currency, true)})`
+        ).join('\n');
+        const accepted = await showConfirmModal({
+          title: `Place ${accountType === 'real' ? 'real' : 'demo'} DTrader order?`,
+          message: `Execute manual order${batchNote} on ${selectedPlans[0].symbolName} (${accountType === 'real' ? 'REAL' : 'DEMO'})?\n\n${orderDetails}\n\nContracts can lose the full stake.`,
+          confirmLabel: accountType === 'real' ? 'Place real order' : 'Place order',
+          danger: accountType === 'real'
+        });
+        if (!accepted) return;
+      }
+
+      if (!state.connected || state.socket !== connection || !state.sessionReady) {
+        throw new Error('The Deriv connection changed before the order could be placed.');
+      }
+      if (state.riskLocked) throw new Error('The session risk guard stopped new trades.');
+      if (state.openPositions + state.pendingPurchases + totalOrders > state.maxPositions) {
+        throw new Error('Global open-position limit reached.');
+      }
+
+      const expandedPlans = [];
+      for (let b = 0; b < batchCount; b += 1) {
+        for (const p of selectedPlans) expandedPlans.push({ ...p });
+      }
+      reservedSlots = expandedPlans.length;
+      state.pendingPurchases += reservedSlots;
+      updateSummary();
+      updateDTraderActionButtons();
+
+      const freshQuotes = await Promise.all(expandedPlans.map(async (plan) =>
+        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
+      ));
+      if (!state.connected || state.socket !== connection) {
+        throw new Error('The Deriv connection changed before the order could be placed.');
+      }
+      if (state.riskLocked) throw new Error('The session risk guard stopped new trades.');
+
+      for (const fq of freshQuotes) {
+        const pq = previewQuotes.find((q) => q.legKey === fq.legKey);
+        const stakeExceeded = fq.basis === 'payout'
+          ? (pq && fq.askPrice > pq.askPrice * 1.03 + 1e-9)
+          : (fq.askPrice > fq.stake + 1e-9);
+        const payoutDropped = pq && Number.isFinite(pq.payout) && pq.payout > 0 && fq.payout < pq.payout * 0.97;
+        if (stakeExceeded || payoutDropped) {
+          driftAborted = true;
+          showToast('Live quote drifted (>3%). Order cancelled and quote refreshed.', 'error');
+          logActivity('DTrader quote drifted', `${fq.label} · payout or price drifted before purchase.`, 'error');
+          const nextSeq = ++state.dt.quoteSeq;
+          refreshDTraderQuotes(nextSeq);
+          return;
+        }
+      }
+
+      const buyResults = await Promise.allSettled(
+        freshQuotes.map((q) => socketRequest({ buy: q.proposalId, price: q.askPrice }))
+      );
+
+      let apiErrorMessage = '';
+      let marketClosedSymbol = '';
+      let uncertainBuy = false;
+
+      for (let i = 0; i < buyResults.length; i += 1) {
+        const quote = freshQuotes[i];
+        const result = buyResults[i];
+        if (result.status === 'fulfilled') {
+          const bought = result.value && result.value.buy;
+          if (!bought || !bought.contract_id) {
+            uncertainBuy = true;
+            continue;
+          }
+          confirmed += 1;
+          if (reservedSlots > 0) {
+            reservedSlots -= 1;
+            state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
+          }
+          state.openPositions += 1;
+          const contractId = String(bought.contract_id);
+          const entryTick = getLatestChartTick(quote.symbol);
+          const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : quote.askPrice;
+          state.contracts.set(contractId, {
+            botId: null,
+            settled: false,
+            trackPnl: true,
+            manual: true,
+            contractType: quote.contractType,
+            symbol: quote.symbol,
+            symbolName: quote.symbolName,
+            stake: buyCost,
+            barrier: quote.barrier,
+            barrierTwo: quote.barrierTwo,
+            entryPrice: Number.isFinite(Number(bought.spot)) ? Number(bought.spot) : (entryTick ? entryTick.quote : null),
+            entryEpoch: entryTick ? entryTick.epoch : Math.floor(Date.now() / 1000),
+            profit: 0,
+            status: 'Open',
+            leg: null,
+            existing: false,
+            isValidToSell: false,
+            bidPrice: null,
+            currentSpot: null,
+            tickCount: null,
+            pipSize: state.dt.pipSize,
+            subscriptionId: ''
+          });
+          logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(buyCost, state.currency)} · #${contractId}`, 'trade');
+          watchContractWithRetry(contractId, null).catch((watchError) => {
+            logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
+          });
+        } else {
+          const buyError = result.reason;
+          if (buyError && buyError.isApiError) {
+            if (buyError.code === 'MarketIsClosed') marketClosedSymbol = quote.symbol;
+            if (!apiErrorMessage) apiErrorMessage = buyError.message;
+          } else {
+            uncertainBuy = true;
+            if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
+          }
+        }
+      }
+
+      renderOpenContracts();
+      renderDTraderPositions();
+      syncDTraderChartOverlays();
+      updateSummary();
+
+      if (marketClosedSymbol) handleMarketClosedError(marketClosedSymbol);
+      if (uncertainBuy) {
+        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
+      }
+      if (apiErrorMessage) throw new Error(apiErrorMessage);
+
+      showToast(`${confirmed} manual contract${confirmed === 1 ? '' : 's'} opened.`, 'success');
+    } catch (err) {
+      const msg = confirmed
+        ? `Only ${confirmed} of ${totalOrders} contracts were confirmed. ${err.message}`
+        : err.message;
+      showToast(msg, 'error');
+      logActivity(confirmed ? 'Manual order partially completed' : 'Manual trade failed', msg, 'error');
+    } finally {
+      if (state.socket === connection) {
+        if (reservedSlots > 0) {
+          state.pendingPurchases = Math.max(0, state.pendingPurchases - reservedSlots);
+        }
+        state.dt.busy = false;
+        updateSummary();
+        renderOpenContracts();
+        renderDTraderPositions();
+        updateDTraderActionButtons();
+        if (!driftAborted) scheduleDTraderQuote();
+      }
+    }
+  }
+
+  async function sellContractEarly(contractId, buttonEl = null) {
+    if (!state.connected || !state.socket) {
+      return showToast('Connect your Deriv account before selling a contract.', 'error');
+    }
+    const id = String(contractId);
+    const record = state.contracts.get(id);
+    if (!record || record.settled) return;
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = 'Selling…';
+    }
+    try {
+      const response = await socketRequest({ sell: Number(id), price: 0 });
+      const sold = response && response.sell;
+      const soldFor = sold && Number.isFinite(Number(sold.sold_for))
+        ? formatMoney(Number(sold.sold_for), state.currency)
+        : 'market price';
+      logActivity('Contract sold early', `#${id} · Sold at ${soldFor}`, 'trade');
+      showToast(`Sold contract #${id} at ${soldFor}.`, 'success');
+    } catch (error) {
+      showToast(`Early sell failed: ${error.message}`, 'error');
+      logActivity('Early sell failed', `#${id}: ${error.message}`, 'error');
+      if (buttonEl && !record.settled) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = record.bidPrice != null
+          ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
+          : 'Sell';
+      }
+    }
+  }
+
+  function renderDTraderPositions() {
+    if (!els.dtPositionsList || !els.dtPositionsCount) return;
+    const records = [...state.contracts.entries()]
+      .filter(([, record]) => !record.settled)
+      .map(([id, record]) => ({ id, record }));
+
+    els.dtPositionsCount.textContent = String(records.length);
+    if (els.dtSessionPnl) {
+      els.dtSessionPnl.textContent = state.connected
+        ? `Session P&L: ${formatMoney(state.sessionPnl, state.currency, true)}`
+        : 'Session P&L: —';
+    }
+
+    els.dtPositionsList.replaceChildren();
+    if (!records.length) {
+      const empty = document.createElement('p');
+      empty.className = 'dt-positions-empty';
+      empty.textContent = state.connected ? 'No open positions' : 'Connect an account to trade and track open positions';
+      els.dtPositionsList.append(empty);
+      return;
+    }
+
+    for (const { id, record } of records) {
+      const card = document.createElement('article');
+      card.className = 'dt-position-card';
+
+      const head = document.createElement('div');
+      head.className = 'dt-position-head';
+      const title = document.createElement('strong');
+      title.textContent = `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      const pnl = document.createElement('span');
+      const profitNum = Number(record.profit) || 0;
+      pnl.className = `dt-position-pnl ${profitNum >= 0 ? 'is-profit' : 'is-loss'}`;
+      pnl.textContent = formatMoney(profitNum, state.currency, true);
+      head.append(title, pnl);
+
+      const pip = Number.isInteger(record.pipSize) ? record.pipSize : state.dt.pipSize;
+      const meta = document.createElement('div');
+      meta.className = 'dt-position-meta';
+      const entryStr = Number.isFinite(record.entryPrice) ? formatDtPrice(record.entryPrice, pip) : '—';
+      const spotStr = Number.isFinite(record.currentSpot) ? formatDtPrice(record.currentSpot, pip) : '—';
+      meta.textContent = `#${id} · Stake ${formatMoney(record.stake, state.currency)} · Entry ${entryStr} · Spot ${spotStr}`;
+
+      card.append(head, meta);
+
+      if (record.isValidToSell && record.bidPrice != null) {
+        const sellBtn = document.createElement('button');
+        sellBtn.type = 'button';
+        sellBtn.className = 'dt-sell-early-btn';
+        sellBtn.textContent = `Sell at ${formatMoney(record.bidPrice, state.currency)}`;
+        sellBtn.addEventListener('click', () => sellContractEarly(id, sellBtn));
+        card.append(sellBtn);
+      }
+
+      els.dtPositionsList.append(card);
+    }
+  }
+
+  async function copyDTraderToBotBuilder() {
+    if (!state.connected || !state.sessionReady) {
+      return showToast('Connect your Deriv account in Overview before copying into Bot Builder.', 'error');
+    }
+    const targetSym = state.dt.symbol;
+    if (targetSym && state.symbols.some((s) => s.symbol === targetSym && s.exchangeOpen) && els.market.value !== targetSym) {
+      els.market.value = targetSym;
+      await loadMarketContracts(false);
+    }
+
+    const tt = state.dt.tradeType;
+    const isHedgeSupported = ['rise_fall', 'higher_lower', 'even_odd', 'over_under'].includes(tt);
+
+    if (isHedgeSupported) {
+      els.tradeMode.value = 'hedge';
+      if (els.hedgePair) els.hedgePair.value = tt;
+      renderHedgeExpiryChoices();
+      const targetExpiry = state.dt.durationUnit === 't' ? 'tick' : 'intraday';
+      if (els.hedgeExpiry && [...els.hedgeExpiry.options].some((o) => o.value === targetExpiry && !o.disabled)) {
+        els.hedgeExpiry.value = targetExpiry;
+      }
+      updateTradeTypeFields(true);
+    } else {
+      els.tradeMode.value = 'single';
+      const targetType = tt === 'touch_no_touch' ? 'ONETOUCH' : 'DIGITMATCH';
+      const targetExpiry = state.dt.durationUnit === 't' ? 'tick' : 'intraday';
+      const matchOption = state.marketContracts.find((c) => c.supported && c.contract_type === targetType && c.expiry_type === targetExpiry)
+        || state.marketContracts.find((c) => c.supported && c.contract_type === targetType);
+      if (matchOption && els.contractType) {
+        els.contractType.value = matchOption.optionKey;
+      }
+      updateTradeTypeFields(true);
+    }
+
+    if (els.durationUnit && [...els.durationUnit.options].some((o) => o.value === state.dt.durationUnit && !o.disabled)) {
+      els.durationUnit.value = state.dt.durationUnit;
+      updateDurationConstraints(selectedContractMetadata());
+    }
+    if (els.duration) els.duration.value = String(state.dt.duration);
+
+    const perLegStake = state.dt.quotes.A && state.dt.basis === 'payout'
+      ? state.dt.quotes.A.askPrice
+      : Number(state.dt.stake) || 1;
+    const builderStake = isHedgeSupported
+      ? Strategy.roundCurrency(perLegStake * 2, state.currency || 'USD')
+      : Strategy.roundCurrency(perLegStake, state.currency || 'USD');
+    if (els.stake) {
+      els.stake.value = String(builderStake);
+      els.stake.dataset.userEdited = 'true';
+    }
+    if (els.batchCount) els.batchCount.value = String(getDtBatchCount());
+
+    if (isHedgeSupported) {
+      if (tt === 'higher_lower') {
+        if (els.higherBarrier) els.higherBarrier.value = state.dt.barrierA;
+        if (els.lowerBarrier) els.lowerBarrier.value = state.dt.barrierB;
+      } else if (tt === 'over_under') {
+        if (els.higherBarrier) els.higherBarrier.value = String(state.dt.digitA);
+        if (els.lowerBarrier) els.lowerBarrier.value = String(state.dt.digitB);
+      }
+    } else if (els.barrier) {
+      els.barrier.value = tt === 'touch_no_touch' ? state.dt.barrierA : String(state.dt.digitA);
+    }
+
+    const symInfo = state.symbols.find((s) => s.symbol === els.market.value);
+    const spec = DTRADER_TRADE_SPECS[tt] || DTRADER_TRADE_SPECS.rise_fall;
+    if (els.botName) {
+      els.botName.value = `DTrader ${symInfo ? symInfo.name : targetSym} · ${spec.label}`;
+    }
+
+    updateBatchRiskHint();
+    window.location.hash = '#bots';
+    updateActiveNavigation('bots');
+    showToast('DTrader setup copied into Bot Builder.', 'success');
   }
 
   function getTickBoundsForPair(pair) {
@@ -2420,9 +3673,7 @@
           updateDurationConstraints(metadata);
         }
         els.duration.value = String(candidate.duration);
-        state.quoteRequestSequence += 1;
-        refreshQuote(state.quoteRequestSequence);
-        renderPriceChart();
+        updateBatchRiskHint();
       });
       els.scanResults.append(pill);
     }
@@ -2518,89 +3769,13 @@
     }
   }
 
-  async function refreshQuote(sequence) {
-    const { plans, error } = currentProposalPlans();
-    if (error) {
-      if (sequence === state.quoteRequestSequence) setQuoteMessage(error);
-      return;
-    }
-    els.quoteStatus.textContent = 'Requesting live quote…';
-    els.quoteStatus.className = 'quote-status loading';
-    try {
-      const quotes = await Promise.all(plans.map(async (plan) =>
-        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
-      ));
-      if (sequence !== state.quoteRequestSequence || !state.connected) return;
-      renderQuotePreview(quotes, sequence);
-    } catch (error) {
-      if (sequence !== state.quoteRequestSequence) return;
-      state.quotePreview = null;
-      setQuoteMessage(`Live quote unavailable: ${error.message}`, 'error');
-    }
-  }
-
-  function scheduleQuoteUpdate() {
-    state.quoteRequestSequence += 1;
-    const sequence = state.quoteRequestSequence;
-    if (state.quoteTimer) window.clearTimeout(state.quoteTimer);
-    state.quoteTimer = null;
-    state.quotePreview = null;
-    if (!state.connected || !state.sessionReady) {
-      const message = !state.connected
-        ? 'Connect a Deriv account to request live payout estimates.'
-        : state.sessionIssue
-          ? `Live quotes unavailable: ${state.sessionIssue}.`
-          : 'Account setup is still loading.';
-      setQuoteMessage(message);
-      return;
-    }
-    setQuoteMessage('Updating estimate…', 'loading');
-    state.quoteTimer = window.setTimeout(() => {
-      state.quoteTimer = null;
-      refreshQuote(sequence);
-    }, 400);
-  }
-
-  function manualActionPlans(action) {
-    return currentProposalPlans(action);
-  }
-
-  function canManualTrade(action) {
-    if (!state.connected || !state.sessionReady || state.riskLocked || state.manualBusy ||
-        !state.quotePreview || state.quotePreview.sequence !== state.quoteRequestSequence) return false;
-    const result = manualActionPlans(action);
-    if (result.error || !result.plans.length) return false;
-    const batchCount = getBatchCount();
-    const market = state.symbols.find((item) => item.symbol === result.plans[0].symbol);
-    return !!market && market.exchangeOpen &&
-      state.openPositions + state.pendingPurchases + result.plans.length * batchCount <= state.maxPositions;
-  }
-
-  function updateManualButtons() {
-    const hedgeMode = els.tradeMode.value === 'hedge';
-    const batchCount = getBatchCount();
-    const batchSuffix = batchCount > 1 ? ` (${batchCount}x)` : '';
-    const pair = selectedHedgePair();
-    const legALabel = pair ? pair.legALabel : 'Leg A';
-    const legBLabel = pair ? pair.legBLabel : 'Leg B';
-
-    els.manualSingleActions.hidden = hedgeMode;
-    els.manualHedgeActions.hidden = !hedgeMode;
-    els.manualSingle.textContent = batchCount > 1 ? `Buy ${batchCount}x selected contracts once` : 'Buy selected contract once';
-    els.manualHigher.textContent = `Buy ${legALabel}${batchSuffix} once`;
-    els.manualLower.textContent = `Buy ${legBLabel}${batchSuffix} once`;
-    els.manualBoth.textContent = `Buy ${legALabel} + ${legBLabel}${batchSuffix} once`;
-    els.manualSingle.disabled = !canManualTrade('single');
-    els.manualHigher.disabled = !canManualTrade('higher');
-    els.manualLower.disabled = !canManualTrade('lower');
-    els.manualBoth.disabled = !canManualTrade('both');
-  }
-
   async function handleMarketClosedError(symbol) {
     if (!symbol) return;
     const previousMarket = els.market.value;
     const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
     if (symbolInfo) symbolInfo.exchangeOpen = false;
+    const dtSymbolInfo = state.dt.symbols.find((item) => item.symbol === symbol);
+    if (dtSymbolInfo) dtSymbolInfo.exchangeOpen = false;
     const option = els.market.querySelector(`option[value="${CSS.escape(symbol)}"]`);
     if (option) {
       option.disabled = true;
@@ -2613,13 +3788,12 @@
         stopBot(item, 'Market is currently closed.');
       }
     }
-    updateManualButtons();
-    scheduleQuoteUpdate();
+    updateDTraderActionButtons();
+    scheduleDTraderQuote();
     try {
       await refreshActiveSymbols(previousMarket);
       if (els.market.value && els.market.value !== previousMarket) {
         await loadMarketContracts(true);
-        updatePriceChartSubscription();
       }
     } catch {
       // Ignore transient active symbol refresh errors
@@ -2635,179 +3809,7 @@
     } else {
       renderRiskLockBanner();
     }
-    updateManualButtons();
-  }
-
-  async function executeManualTrade(action) {
-    if (state.manualBusy) return;
-    const { plans, error } = manualActionPlans(action);
-    if (error) return showToast(error, 'error');
-    if (state.riskLocked) return showToast('The session risk guard has stopped new trades.', 'error');
-    const batchCount = getBatchCount();
-    const totalOrders = plans.length * batchCount;
-    if (state.openPositions + state.pendingPurchases + totalOrders > state.maxPositions) {
-      return showToast(`This order needs ${totalOrders} free position slot${totalOrders === 1 ? '' : 's'}.`, 'error');
-    }
-    const market = state.symbols.find((item) => item.symbol === plans[0].symbol);
-    if (!market || !market.exchangeOpen) return showToast('This market is currently closed. Choose an open market before trading.', 'error');
-    if (!state.quotePreview || state.quotePreview.sequence !== state.quoteRequestSequence) {
-      return showToast('Wait for a current payout estimate before placing a manual trade.', 'error');
-    }
-    const previewQuotes = plans.map((plan) =>
-      state.quotePreview.quotes.find((quote) => quote.legKey === plan.legKey)
-    );
-    if (previewQuotes.some((quote) => !quote)) {
-      return showToast('Wait for a current payout estimate before placing a manual trade.', 'error');
-    }
-
-    const connection = state.socket;
-    const accountType = getAccountType(state.account);
-    state.manualBusy = true;
-    let reservedSlots = 0;
-    let confirmed = 0;
-    let driftAborted = false;
-    updateSummary();
-    updateManualButtons();
-    try {
-      const batchNote = batchCount > 1 ? ` × ${batchCount} simultaneous orders (${totalOrders} contracts total)` : '';
-      const orderDetails = previewQuotes.map((quote) =>
-        `${quote.label}${batchCount > 1 ? ` (${batchCount}x)` : ''}: ${formatMoney(quote.stake * batchCount, state.currency)} stake, ${formatMoney(quote.payout * batchCount, state.currency)} possible payout, ${formatMoney(quote.profit * batchCount, state.currency)} possible profit`
-      ).join('\n');
-      const accepted = await showConfirmModal({
-        title: `Place ${accountType === 'real' ? 'real' : 'demo'} manual order?`,
-        message: `Place this one-time manual order${batchNote} on your ${accountType === 'real' ? 'REAL' : 'DEMO'} account?\n\n${orderDetails}\n\nPayout and profit are conditional on the contract winning. This will not create or start a repeating bot. Contracts can lose the full stake.`,
-        confirmLabel: accountType === 'real' ? 'Place real order' : 'Place order',
-        danger: accountType === 'real'
-      });
-      if (!accepted) return;
-
-      if (!state.connected || state.socket !== connection || !state.sessionReady) {
-        throw new Error('The Deriv connection changed before the order could be placed.');
-      }
-      if (state.riskLocked) throw new Error('The session risk guard stopped new trades before confirmation.');
-      if (state.openPositions + state.pendingPurchases + totalOrders > state.maxPositions) {
-        throw new Error('The global open-position limit was reached before confirmation.');
-      }
-
-      const expandedPlans = [];
-      for (let b = 0; b < batchCount; b += 1) {
-        for (const plan of plans) expandedPlans.push({ ...plan });
-      }
-
-      reservedSlots = expandedPlans.length;
-      state.pendingPurchases += reservedSlots;
-      updateSummary();
-      updateManualButtons();
-
-      const freshQuotes = await Promise.all(expandedPlans.map(async (plan) =>
-        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
-      ));
-      if (!state.connected || state.socket !== connection) throw new Error('The Deriv connection changed before the order could be placed.');
-      if (state.riskLocked) throw new Error('The session risk guard stopped new trades before purchase.');
-
-      for (const freshQuote of freshQuotes) {
-        const previewQuote = previewQuotes.find((q) => q.legKey === freshQuote.legKey);
-        if (freshQuote.askPrice > freshQuote.stake + 1e-9 ||
-            (previewQuote && Number.isFinite(previewQuote.payout) && previewQuote.payout > 0 && freshQuote.payout < previewQuote.payout * 0.97)) {
-          driftAborted = true;
-          showToast('Live quote drifted (>3% payout drop or ask price exceeded stake). Order cancelled and quote refreshed.', 'error');
-          logActivity('Manual quote drifted', `${freshQuote.label} · payout or price drifted before purchase; aborted cleanly.`, 'error');
-          state.quoteRequestSequence += 1;
-          refreshQuote(state.quoteRequestSequence);
-          return;
-        }
-      }
-
-      const buyResults = await Promise.allSettled(
-        freshQuotes.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
-      );
-
-      let apiErrorMessage = '';
-      let marketClosedSymbol = '';
-      let uncertainBuy = false;
-
-      for (let i = 0; i < buyResults.length; i += 1) {
-        const quote = freshQuotes[i];
-        const settledResult = buyResults[i];
-        if (settledResult.status === 'fulfilled') {
-          const bought = settledResult.value && settledResult.value.buy;
-          if (!bought || !bought.contract_id) {
-            uncertainBuy = true;
-            continue;
-          }
-          confirmed += 1;
-          if (reservedSlots > 0) {
-            reservedSlots -= 1;
-            state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
-          }
-          state.openPositions += 1;
-          const contractId = String(bought.contract_id);
-          const entryTick = getLatestChartTick(quote.symbol);
-          state.contracts.set(contractId, {
-            botId: null,
-            settled: false,
-            trackPnl: true,
-            manual: true,
-            contractType: quote.contractType,
-            symbol: quote.symbol,
-            symbolName: quote.symbolName,
-            stake: quote.stake,
-            barrier: quote.barrier,
-            barrierTwo: quote.barrierTwo,
-            entryPrice: entryTick ? entryTick.quote : null,
-            entryEpoch: entryTick ? entryTick.epoch : null,
-            profit: 0,
-            status: 'Open',
-            leg: null,
-            existing: false,
-            subscriptionId: ''
-          });
-          logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(quote.stake, state.currency)} · #${contractId}`, 'trade');
-          watchContractWithRetry(contractId, null).catch((watchError) => {
-            logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
-          });
-        } else {
-          const buyError = settledResult.reason;
-          if (buyError && buyError.isApiError) {
-            if (buyError.code === 'MarketIsClosed') marketClosedSymbol = quote.symbol;
-            if (!apiErrorMessage) apiErrorMessage = buyError.message;
-          } else {
-            uncertainBuy = true;
-            if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
-          }
-        }
-      }
-
-      renderOpenContracts();
-      renderPriceChart();
-      updateSummary();
-
-      if (marketClosedSymbol) handleMarketClosedError(marketClosedSymbol);
-      if (uncertainBuy) {
-        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
-        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
-      }
-      if (apiErrorMessage) throw new Error(apiErrorMessage);
-
-      showToast(`${confirmed} manual contract${confirmed === 1 ? '' : 's'} purchased. No repeating bot was started.`, 'success');
-    } catch (err) {
-      const message = confirmed
-        ? `Only ${confirmed} of ${plans.length * batchCount} manual contracts were confirmed; confirmed position${confirmed === 1 ? '' : 's'} remain open. ${err.message}`
-        : err.message;
-      showToast(message, 'error');
-      logActivity(confirmed ? 'Manual order partially completed' : 'Manual trade failed', message, 'error');
-    } finally {
-      if (state.socket === connection) {
-        if (reservedSlots > 0) {
-          state.pendingPurchases = Math.max(0, state.pendingPurchases - reservedSlots);
-        }
-        state.manualBusy = false;
-        updateSummary();
-        renderOpenContracts();
-        updateManualButtons();
-        if (!driftAborted) scheduleQuoteUpdate();
-      }
-    }
+    updateDTraderActionButtons();
   }
 
   function updateBatchRiskHint() {
@@ -2933,9 +3935,6 @@
         input.required = false;
       }
       updateBatchRiskHint();
-      updateManualButtons();
-      scheduleQuoteUpdate();
-      renderPriceChart();
       return;
     }
     if (resetBarriers && !els.stake.dataset.userEdited) {
@@ -2987,9 +3986,6 @@
       els.barrierFields.hidden = barrierCount === 0;
     }
     updateBatchRiskHint();
-    updateManualButtons();
-    scheduleQuoteUpdate();
-    renderPriceChart();
   }
 
   function updateBalance(balance) {
@@ -3058,6 +4054,7 @@
     if (els.trailingStopInput) els.trailingStopInput.step = step;
     els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
+    updateDTraderTopbar();
   }
 
   function formatMoney(amount, currency, showPlus = false) {
@@ -3100,7 +4097,8 @@
     els.botCount.textContent = String(state.bots.length);
     els.botsHeadingCount.textContent = String(state.bots.length);
     updateBatchRiskHint();
-    updateManualButtons();
+    updateDTraderTopbar();
+    updateDTraderActionButtons();
   }
 
   function renderOpenContracts() {
@@ -3430,8 +4428,20 @@
 
   function ensureBotTickStream(symbol) {
     if (!state.connected || !state.socket || !symbol) return;
-    if (symbol === state.chartSymbol && state.chartSubscriptionId) return;
+    const dtSharingSocketTick = symbol === state.dt.symbol && state.dt.granularity === 0 &&
+      state.dt.subscriptionId && state.dt.subscriptionSocket === state.socket;
     const existing = state.botTickStreams.get(symbol);
+    if (dtSharingSocketTick) {
+      if (!existing) {
+        state.botTickStreams.set(symbol, {
+          ticks: state.dt.ticks.slice(-100),
+          subscriptionId: '',
+          pipSize: state.dt.pipSize || 0.1,
+          subscribing: false
+        });
+      }
+      return;
+    }
     if (existing && (existing.subscriptionId || existing.subscribing)) return;
 
     const entry = existing || { ticks: [], subscriptionId: '', pipSize: 0.1, subscribing: false };
@@ -3465,7 +4475,7 @@
       const stillNeeded = state.bots.some(
         (b) => b.status === 'running' && b.symbol === symbol && (b.entryTrigger !== 'immediate' || b.hedgeCycle === 'gap_lock')
       );
-      if (!stillNeeded && symbol !== state.chartSymbol) {
+      if (!stillNeeded) {
         if (entry.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
           socketRequest({ forget: entry.subscriptionId }).catch(() => {});
         }
@@ -3835,7 +4845,8 @@
       }
 
       renderOpenContracts();
-      renderPriceChart();
+      renderDTraderPositions();
+      syncDTraderChartOverlays();
 
       if (marketClosedSymbol) handleMarketClosedError(marketClosedSymbol);
       if (uncertainBuy) {
@@ -4173,8 +5184,16 @@
     }
     if (Number.isFinite(Number(contract.buy_price))) record.stake = Number(contract.buy_price);
     if (contract.date_expiry) record.expiry = contract.date_expiry;
+    record.isValidToSell = Boolean(contract.is_valid_to_sell === 1 || contract.is_valid_to_sell === true || contract.is_valid_to_sell === '1');
+    const bidPrice = Number(contract.bid_price);
+    record.bidPrice = Number.isFinite(bidPrice) ? bidPrice : null;
+    const currentSpot = Number(contract.current_spot);
+    record.currentSpot = Number.isFinite(currentSpot) ? currentSpot : null;
+    const tickCount = Number(contract.tick_count);
+    record.tickCount = Number.isFinite(tickCount) ? tickCount : null;
     renderOpenContracts();
-    renderPriceChart();
+    renderDTraderPositions();
+    syncDTraderChartOverlays();
     if (!(contract.is_sold === 1 || contract.is_sold === true || contract.is_sold === '1') || record.settled) return;
     record.settled = true;
     if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
@@ -4198,7 +5217,8 @@
     updateSummary();
     renderBots();
     renderOpenContracts();
-    renderPriceChart();
+    renderDTraderPositions();
+    syncDTraderChartOverlays();
     logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && Number.isFinite(profit) ? formatMoney(profit, state.currency, true) : 'not included in this session'}`, record.trackPnl && profit < 0 ? 'error' : 'trade');
 
     if (record.trackPnl && Number.isFinite(profit)) {
@@ -4280,8 +5300,15 @@
     state.sessionReady = false;
     state.sessionIssue = '';
     state.socket = null;
-    state.manualBusy = false;
-    state.quotePreview = null;
+    state.dt.busy = false;
+    state.dt.quotes = { A: null, B: null };
+    if (state.dt.quoteTimer) {
+      window.clearTimeout(state.dt.quoteTimer);
+      state.dt.quoteTimer = null;
+    }
+    state.dt.quoteSeq += 1;
+    state.dt.subscriptionId = '';
+    state.dt.subscriptionSocket = null;
     if (state.manualDisconnect) {
       state.riskLocked = false;
       state.riskLockReason = '';
@@ -4291,16 +5318,7 @@
       state.connectedAccountId = '';
       state.lastAccount = null;
     }
-    state.chartRequestSequence += 1;
-    state.chartSubscriptionId = '';
-    state.chartSymbol = '';
-    state.chartTicks = [];
     state.botTickStreams.clear();
-    setPriceChartStatus('Connect an account to see live prices.');
-    renderPriceChart();
-    if (state.quoteTimer) window.clearTimeout(state.quoteTimer);
-    state.quoteTimer = null;
-    state.quoteRequestSequence += 1;
     state.marketRequestSequence += 1;
     state.symbols = [];
     state.marketContracts = [];
@@ -4358,10 +5376,17 @@
     els.lowerBarrier.required = false;
     els.lowerBarrierTwo.required = false;
     renderOpenContracts();
+    renderDTraderPositions();
+    syncDTraderChartOverlays();
+    updateDTraderTopbar();
+    scheduleDTraderQuote();
     setConnectionState('idle', 'Not connected');
     renderBots();
     updateSummary();
     updateActiveNavigation();
+    if (state.dt.initialized && els.manualTradesSection && !els.manualTradesSection.hidden) {
+      subscribeDTraderFeed();
+    }
     if (reason) {
       const openNote = openAtDisconnect ? ` Check ${openAtDisconnect} open position${openAtDisconnect === 1 ? '' : 's'} in Deriv; existing contracts are not closed by disconnecting.` : '';
       logActivity('Disconnected', `${reason}${openNote}`, 'error');
@@ -4407,7 +5432,7 @@
     } else {
       renderRiskLockBanner();
     }
-    updateManualButtons();
+    updateDTraderActionButtons();
     if (triggerToast) {
       const isProfitLock = guard.reason === 'take_profit' || guard.reason === 'trailing_stop';
       showToast(guard.message, isProfitLock ? 'success' : 'error');
@@ -4660,7 +5685,6 @@
       }
       if (targetMarket && els.market.value !== targetMarket.symbol) {
         els.market.value = targetMarket.symbol;
-        updatePriceChartSubscription();
         await loadMarketContracts(false);
       }
     }
@@ -4700,9 +5724,6 @@
     if (cfg.barrierTwo) els.barrierTwo.value = cfg.barrierTwo;
 
     updateBatchRiskHint();
-    updateManualButtons();
-    renderPriceChart();
-    scheduleQuoteUpdate();
     showToast(`Loaded preset "${preset.name}".`, 'success');
   }
 
@@ -4787,16 +5808,29 @@
     }
   }
 
-  function updateActiveNavigation(explicitHash) {
+  function closeAllDTraderPopovers(except = null) {
+    const groups = [
+      { popover: els.dtMarketPopover, trigger: els.dtMarketTrigger },
+      { popover: els.dtChartTypeMenu, trigger: els.dtChartTypeBtn },
+      { popover: els.dtIntervalMenu, trigger: els.dtIntervalBtn },
+      { popover: els.dtIndicatorsMenu, trigger: els.dtIndicatorsBtn }
+    ];
+    for (const { popover, trigger } of groups) {
+      if (!popover || popover === except) continue;
+      popover.hidden = true;
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function showPage(page) {
     const links = [...document.querySelectorAll('.side-nav .nav-link')];
-    const hash = typeof explicitHash === 'string' ? explicitHash : window.location.hash.slice(1);
-    const page = hash === 'bots' || hash === 'bot-builder'
+    const normalized = page === 'bots' || page === 'bot-builder'
       ? 'bots'
-      : (hash === 'manual-trades' ? 'manual-trades' : 'overview');
-    const navigationPage = hash === 'activity' ? 'activity' : page;
+      : (page === 'manual-trades' || page === 'manual-trades-section' ? 'manual-trades' : 'overview');
+    const navigationPage = page === 'activity' ? 'activity' : normalized;
     const activeLink = links.find((link) => link.dataset.page === navigationPage) || links[0];
     for (const section of document.querySelectorAll('section[data-page]')) {
-      section.hidden = section.dataset.page !== page;
+      section.hidden = section.dataset.page !== normalized;
     }
     for (const link of links) {
       const active = link === activeLink;
@@ -4804,14 +5838,25 @@
       if (active) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    els.pageTitle.textContent = PAGE_TITLES[page];
-    document.title = `${PAGE_TITLES[page]} — Orbit`;
-    if (hash === 'connection' || hash === 'bot-builder' || hash === 'activity') {
+    els.pageTitle.textContent = PAGE_TITLES[normalized];
+    document.title = `${PAGE_TITLES[normalized]} — Orbit`;
+    if (normalized === 'manual-trades') {
+      bootstrapDTrader();
       window.requestAnimationFrame(() => {
-        const target = document.getElementById(hash);
+        if (dtraderChart) dtraderChart.resize();
+      });
+    }
+    if (page === 'connection' || page === 'bot-builder' || page === 'activity') {
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById(page);
         if (target) target.scrollIntoView({ block: 'start' });
       });
     }
+  }
+
+  function updateActiveNavigation(explicitHash) {
+    const hash = typeof explicitHash === 'string' ? explicitHash : window.location.hash.slice(1);
+    showPage(hash || 'overview');
   }
 
   for (const link of document.querySelectorAll('.side-nav .nav-link')) {
@@ -4858,7 +5903,6 @@
   els.botForm.addEventListener('submit', addBot);
   els.market.addEventListener('change', () => {
     loadMarketContracts(true);
-    updatePriceChartSubscription();
   });
   els.tradeMode.addEventListener('change', () => updateTradeTypeFields(true));
   els.contractType.addEventListener('change', () => updateTradeTypeFields(true));
@@ -4877,20 +5921,11 @@
   if (els.stakeLegA) {
     els.stakeLegA.addEventListener('input', () => {
       updateBatchRiskHint();
-      scheduleQuoteUpdate();
     });
   }
   if (els.stakeLegB) {
     els.stakeLegB.addEventListener('input', () => {
       updateBatchRiskHint();
-      scheduleQuoteUpdate();
-    });
-  }
-  if (els.minProfitPct) {
-    els.minProfitPct.addEventListener('input', () => {
-      if (state.quotePreview && state.quotePreview.sequence === state.quoteRequestSequence) {
-        renderQuotePreview(state.quotePreview.quotes, state.quotePreview.sequence);
-      }
     });
   }
   if (els.scanPayoutsButton) {
@@ -4899,7 +5934,6 @@
   if (els.batchCount) {
     els.batchCount.addEventListener('input', () => {
       updateBatchRiskHint();
-      updateManualButtons();
     });
   }
   if (els.entryTrigger) {
@@ -4929,26 +5963,332 @@
     els.importPresetsFile.addEventListener('change', importPresetsFromFile);
   }
   els.hedgeExpiry.addEventListener('change', () => updateTradeTypeFields(true));
-  els.duration.addEventListener('input', scheduleQuoteUpdate);
   els.durationUnit.addEventListener('change', () => {
     updateDurationConstraints(selectedContractMetadata());
-    scheduleQuoteUpdate();
   });
   els.stake.addEventListener('input', () => {
     els.stake.dataset.userEdited = 'true';
     updateBatchRiskHint();
-    scheduleQuoteUpdate();
   });
-  for (const input of [els.barrier, els.barrierTwo, els.higherBarrier, els.higherBarrierTwo, els.lowerBarrier, els.lowerBarrierTwo]) {
-    input.addEventListener('input', () => {
-      scheduleQuoteUpdate();
-      renderPriceChart();
+
+  // DTrader Workspace Event Wiring
+  const INTERVAL_GRANULARITIES = {
+    '1t': 0,
+    '1m': 60,
+    '2m': 120,
+    '3m': 180,
+    '5m': 300,
+    '15m': 900,
+    '30m': 1800,
+    '1h': 3600
+  };
+
+  function toggleDTraderPopover(popover, trigger) {
+    if (!popover) return;
+    const willOpen = popover.hidden;
+    closeAllDTraderPopovers(willOpen ? popover : null);
+    popover.hidden = !willOpen;
+    if (trigger) trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen && popover === els.dtMarketPopover) {
+      renderDTraderMarketList();
+      if (els.dtMarketSearch) {
+        window.requestAnimationFrame(() => els.dtMarketSearch.focus());
+      }
+    }
+  }
+
+  if (els.dtMarketTrigger) {
+    els.dtMarketTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDTraderPopover(els.dtMarketPopover, els.dtMarketTrigger);
     });
   }
-  els.manualSingle.addEventListener('click', () => executeManualTrade('single'));
-  els.manualHigher.addEventListener('click', () => executeManualTrade('higher'));
-  els.manualLower.addEventListener('click', () => executeManualTrade('lower'));
-  els.manualBoth.addEventListener('click', () => executeManualTrade('both'));
+  if (els.dtMarketPopover) {
+    els.dtMarketPopover.addEventListener('click', (e) => e.stopPropagation());
+  }
+  if (els.dtMarketSearch) {
+    els.dtMarketSearch.addEventListener('input', () => {
+      renderDTraderMarketList(els.dtMarketSearch.value);
+    });
+  }
+
+  if (els.dtChartTypeBtn) {
+    els.dtChartTypeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDTraderPopover(els.dtChartTypeMenu, els.dtChartTypeBtn);
+    });
+  }
+  if (els.dtChartTypeMenu) {
+    els.dtChartTypeMenu.addEventListener('click', (e) => e.stopPropagation());
+    for (const btn of els.dtChartTypeMenu.querySelectorAll('[data-chart-type]')) {
+      btn.addEventListener('click', () => {
+        const nextType = btn.dataset.chartType || 'area';
+        state.dt.chartType = nextType;
+        for (const item of els.dtChartTypeMenu.querySelectorAll('[data-chart-type]')) {
+          item.classList.toggle('is-active', item === btn);
+        }
+        if (dtraderChart) dtraderChart.setChartType(nextType);
+        closeAllDTraderPopovers();
+        if ((nextType === 'candles' || nextType === 'hollow') && state.dt.granularity === 0) {
+          state.dt.interval = '1m';
+          state.dt.granularity = 60;
+          if (els.dtIntervalBtn) els.dtIntervalBtn.textContent = '1m';
+          if (els.dtIntervalMenu) {
+            for (const chip of els.dtIntervalMenu.querySelectorAll('[data-interval]')) {
+              chip.classList.toggle('is-active', chip.dataset.interval === '1m');
+            }
+          }
+          subscribeDTraderFeed();
+        }
+      });
+    }
+  }
+
+  if (els.dtIntervalBtn) {
+    els.dtIntervalBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDTraderPopover(els.dtIntervalMenu, els.dtIntervalBtn);
+    });
+  }
+  if (els.dtIntervalMenu) {
+    els.dtIntervalMenu.addEventListener('click', (e) => e.stopPropagation());
+    for (const chip of els.dtIntervalMenu.querySelectorAll('[data-interval]')) {
+      chip.addEventListener('click', () => {
+        const interval = chip.dataset.interval || '1t';
+        const granularity = INTERVAL_GRANULARITIES[interval] ?? 0;
+        state.dt.interval = interval;
+        state.dt.granularity = granularity;
+        if (els.dtIntervalBtn) els.dtIntervalBtn.textContent = interval;
+        for (const item of els.dtIntervalMenu.querySelectorAll('[data-interval]')) {
+          item.classList.toggle('is-active', item === chip);
+        }
+        if (granularity > 0 && state.dt.chartType === 'area') {
+          state.dt.chartType = 'candles';
+          if (dtraderChart) dtraderChart.setChartType('candles');
+        } else if (granularity === 0 && (state.dt.chartType === 'candles' || state.dt.chartType === 'hollow')) {
+          state.dt.chartType = 'area';
+          if (dtraderChart) dtraderChart.setChartType('area');
+        }
+        if (els.dtChartTypeMenu) {
+          for (const item of els.dtChartTypeMenu.querySelectorAll('[data-chart-type]')) {
+            item.classList.toggle('is-active', item.dataset.chartType === state.dt.chartType);
+          }
+        }
+        closeAllDTraderPopovers();
+        subscribeDTraderFeed();
+      });
+    }
+  }
+
+  if (els.dtIndicatorsBtn) {
+    els.dtIndicatorsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDTraderPopover(els.dtIndicatorsMenu, els.dtIndicatorsBtn);
+    });
+  }
+  if (els.dtIndicatorsMenu) {
+    els.dtIndicatorsMenu.addEventListener('click', (e) => e.stopPropagation());
+    const syncIndicators = () => {
+      state.dt.indicators = {
+        sma: Boolean(els.dtIndSma && els.dtIndSma.checked),
+        ema: Boolean(els.dtIndEma && els.dtIndEma.checked),
+        bb: Boolean(els.dtIndBb && els.dtIndBb.checked),
+        rsi: Boolean(els.dtIndRsi && els.dtIndRsi.checked)
+      };
+      if (dtraderChart) dtraderChart.setIndicators(state.dt.indicators);
+      const anyActive = Object.values(state.dt.indicators).some(Boolean);
+      if (els.dtIndicatorsBtn) els.dtIndicatorsBtn.classList.toggle('is-active', anyActive);
+    };
+    for (const cb of [els.dtIndSma, els.dtIndEma, els.dtIndBb, els.dtIndRsi]) {
+      if (cb) cb.addEventListener('change', syncIndicators);
+    }
+  }
+
+  if (els.dtZoomIn) els.dtZoomIn.addEventListener('click', () => { if (dtraderChart) dtraderChart.zoomIn(); });
+  if (els.dtZoomOut) els.dtZoomOut.addEventListener('click', () => { if (dtraderChart) dtraderChart.zoomOut(); });
+  if (els.dtZoomReset) els.dtZoomReset.addEventListener('click', () => { if (dtraderChart) dtraderChart.resetView(); });
+  if (els.dtJumpLive) els.dtJumpLive.addEventListener('click', () => { if (dtraderChart) dtraderChart.jumpToLive(); });
+
+  if (els.dtThemeToggle) {
+    els.dtThemeToggle.addEventListener('click', () => {
+      state.dt.theme = state.dt.theme === 'dark' ? 'light' : 'dark';
+      if (els.dtraderWorkspace) els.dtraderWorkspace.dataset.theme = state.dt.theme;
+      const labelEl = els.dtThemeToggle.querySelector('.dt-theme-label');
+      if (labelEl) labelEl.textContent = state.dt.theme === 'dark' ? 'Light' : 'Dark';
+      if (dtraderChart) dtraderChart.setTheme(state.dt.theme);
+    });
+  }
+
+  document.addEventListener('click', () => closeAllDTraderPopovers());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllDTraderPopovers();
+  });
+
+  if (els.dtTradeTypeSelect) {
+    els.dtTradeTypeSelect.addEventListener('change', () => {
+      state.dt.tradeType = els.dtTradeTypeSelect.value;
+      syncDTraderOrderTicket(true);
+      scheduleDTraderQuote();
+    });
+  }
+
+  for (const basisBtn of [els.dtBasisStake, els.dtBasisPayout]) {
+    if (!basisBtn) continue;
+    basisBtn.addEventListener('click', () => {
+      state.dt.basis = basisBtn.dataset.basis === 'payout' ? 'payout' : 'stake';
+      syncDTraderOrderTicket(false);
+      scheduleDTraderQuote();
+    });
+  }
+
+  for (const unitBtn of [els.dtDurUnitT, els.dtDurUnitS, els.dtDurUnitM]) {
+    if (!unitBtn) continue;
+    unitBtn.addEventListener('click', () => {
+      if (unitBtn.disabled) return;
+      state.dt.durationUnit = unitBtn.dataset.unit || 't';
+      syncDTraderOrderTicket(false);
+      scheduleDTraderQuote();
+    });
+  }
+
+  const applyDtDuration = (nextVal) => {
+    const min = Number(els.dtDurationInput && els.dtDurationInput.min) || 1;
+    const max = Number(els.dtDurationInput && els.dtDurationInput.max) || 10;
+    const clamped = Math.max(min, Math.min(max, Math.floor(Number(nextVal) || min)));
+    state.dt.duration = clamped;
+    syncDTraderOrderTicket(false);
+    scheduleDTraderQuote();
+  };
+
+  if (els.dtDurMinus) {
+    els.dtDurMinus.addEventListener('click', () => applyDtDuration((Number(state.dt.duration) || 1) - 1));
+  }
+  if (els.dtDurPlus) {
+    els.dtDurPlus.addEventListener('click', () => applyDtDuration((Number(state.dt.duration) || 1) + 1));
+  }
+  if (els.dtDurationInput) {
+    els.dtDurationInput.addEventListener('input', () => {
+      const val = Number(els.dtDurationInput.value);
+      if (Number.isFinite(val) && val >= 1) {
+        state.dt.duration = Math.floor(val);
+        scheduleDTraderQuote();
+      }
+    });
+    els.dtDurationInput.addEventListener('change', () => applyDtDuration(els.dtDurationInput.value));
+  }
+  if (els.dtDurChips) {
+    for (const chip of els.dtDurChips.querySelectorAll('.dt-chip')) {
+      chip.addEventListener('click', () => {
+        if (chip.disabled) return;
+        applyDtDuration(chip.dataset.dtDur);
+      });
+    }
+  }
+
+  const applyDtStake = (nextStake) => {
+    const decimals = getCurrencyDecimals(state.currency || 'USD');
+    const minStake = decimals === 0 ? 1 : (decimals > 2 ? 10 ** -decimals : 0.35);
+    const parsed = Number(nextStake);
+    const clamped = Number.isFinite(parsed) && parsed > 0
+      ? Math.max(minStake, Strategy.roundCurrency(parsed, state.currency || 'USD'))
+      : 1;
+    state.dt.stake = clamped;
+    syncDTraderOrderTicket(false);
+    scheduleDTraderQuote();
+  };
+
+  if (els.dtStakeMinus) {
+    els.dtStakeMinus.addEventListener('click', () => {
+      const curr = Number(state.dt.stake) || 1;
+      const step = curr <= 2 ? 0.5 : (curr <= 10 ? 1 : 5);
+      applyDtStake(curr - step);
+    });
+  }
+  if (els.dtStakePlus) {
+    els.dtStakePlus.addEventListener('click', () => {
+      const curr = Number(state.dt.stake) || 1;
+      const step = curr < 2 ? 0.5 : (curr < 10 ? 1 : 5);
+      applyDtStake(curr + step);
+    });
+  }
+  if (els.dtStakeInput) {
+    els.dtStakeInput.addEventListener('input', () => {
+      const val = Number(els.dtStakeInput.value);
+      if (Number.isFinite(val) && val > 0) {
+        state.dt.stake = val;
+        if (els.dtStakeChips) {
+          for (const chip of els.dtStakeChips.querySelectorAll('[data-dt-stake]')) {
+            chip.classList.toggle('is-active', Number(chip.dataset.dtStake) === val);
+          }
+        }
+        scheduleDTraderQuote();
+      }
+    });
+    els.dtStakeInput.addEventListener('change', () => applyDtStake(els.dtStakeInput.value));
+  }
+  if (els.dtStakeChips) {
+    for (const chip of els.dtStakeChips.querySelectorAll('[data-dt-stake]')) {
+      chip.addEventListener('click', () => applyDtStake(chip.dataset.dtStake));
+    }
+  }
+
+  if (els.dtBarrierAInput) {
+    els.dtBarrierAInput.addEventListener('input', () => {
+      state.dt.barrierA = els.dtBarrierAInput.value.trim();
+      syncDTraderChartOverlays();
+      scheduleDTraderQuote();
+    });
+  }
+  if (els.dtBarrierBInput) {
+    els.dtBarrierBInput.addEventListener('input', () => {
+      state.dt.barrierB = els.dtBarrierBInput.value.trim();
+      syncDTraderChartOverlays();
+      scheduleDTraderQuote();
+    });
+  }
+
+  if (els.dtDigitGrid) {
+    for (const btn of els.dtDigitGrid.querySelectorAll('[data-dt-digit]')) {
+      btn.addEventListener('click', () => {
+        state.dt.digitA = Number(btn.dataset.dtDigit) || 0;
+        syncDTraderOrderTicket(false);
+        scheduleDTraderQuote();
+      });
+    }
+  }
+  if (els.dtDigitBSelect) {
+    els.dtDigitBSelect.addEventListener('change', () => {
+      state.dt.digitB = Number(els.dtDigitBSelect.value) || 0;
+      scheduleDTraderQuote();
+    });
+  }
+
+  if (els.dtAllowEquals) {
+    els.dtAllowEquals.addEventListener('change', () => {
+      state.dt.allowEquals = Boolean(els.dtAllowEquals.checked);
+      syncDTraderOrderTicket(false);
+      scheduleDTraderQuote();
+    });
+  }
+
+  if (els.dtBatchInput) {
+    els.dtBatchInput.addEventListener('input', () => {
+      const val = Math.max(1, Math.min(10, Math.floor(Number(els.dtBatchInput.value) || 1)));
+      state.dt.batchCount = val;
+      updateDTraderActionButtons();
+    });
+    els.dtBatchInput.addEventListener('change', () => {
+      const val = Math.max(1, Math.min(10, Math.floor(Number(els.dtBatchInput.value) || 1)));
+      state.dt.batchCount = val;
+      els.dtBatchInput.value = String(val);
+      updateDTraderActionButtons();
+    });
+  }
+
+  if (els.dtBuyAButton) els.dtBuyAButton.addEventListener('click', () => executeDTraderTrade('A'));
+  if (els.dtBuyBButton) els.dtBuyBButton.addEventListener('click', () => executeDTraderTrade('B'));
+  if (els.dtBuyBothButton) els.dtBuyBothButton.addEventListener('click', () => executeDTraderTrade('BOTH'));
+  if (els.dtSendToBotButton) els.dtSendToBotButton.addEventListener('click', copyDTraderToBotBuilder);
   els.disconnect.addEventListener('click', disconnect);
   els.lossLimit.addEventListener('change', updateLossLimit);
   for (const riskEl of [els.takeProfitInput, els.trailingStopInput, els.maxConsecLossesInput]) {
@@ -4990,8 +6330,10 @@
 
   loadPresets();
   updateAdvancedOptionsUI(false);
+  syncDTraderOrderTicket(false);
   updateSummary();
   renderOpenContracts();
+  renderDTraderPositions();
   (async () => {
     try {
       await initializeOAuth();

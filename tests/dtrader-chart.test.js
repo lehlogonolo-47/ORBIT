@@ -1,0 +1,393 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const OrbitDTraderChart = require('../dtrader-chart.js');
+
+const {
+  DTraderChart,
+  computeSMA,
+  computeEMA,
+  computeBollingerBands,
+  computeRSI,
+  aggregateTickToCandles,
+  computeVisibleRange
+} = OrbitDTraderChart;
+
+function assertClose(actual, expected, tol = 1e-9, msg = '') {
+  assert.ok(
+    Math.abs(actual - expected) <= tol,
+    `${msg ? msg + ': ' : ''}expected ${expected} ± ${tol}, got ${actual}`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 0. UMD Browser Sandbox Compatibility & CSP Safety
+// ---------------------------------------------------------------------------
+test('UMD module exposes identical API on browser window.OrbitDTraderChart', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'dtrader-chart.js'), 'utf8');
+  const fakeWindow = { devicePixelRatio: 2 };
+  const sandbox = {
+    window: fakeWindow,
+    Math,
+    Number,
+    String,
+    Object,
+    Array,
+    Boolean,
+    Date,
+    Error
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(source, sandbox);
+
+  assert.equal(typeof fakeWindow.OrbitDTraderChart, 'function', 'window.OrbitDTraderChart should be constructor');
+  assert.equal(fakeWindow.OrbitDTraderChart.DTraderChart, fakeWindow.OrbitDTraderChart);
+
+  const expectedKeys = [
+    'DTraderChart',
+    'computeSMA',
+    'computeEMA',
+    'computeBollingerBands',
+    'computeRSI',
+    'aggregateTickToCandles',
+    'computeVisibleRange'
+  ];
+  for (const key of expectedKeys) {
+    assert.equal(
+      typeof fakeWindow.OrbitDTraderChart[key],
+      typeof OrbitDTraderChart[key],
+      `Exported member ${key} should match between Node and Browser`
+    );
+  }
+
+  // CSP safety: zero inline styles or DOM HTML injection
+  assert.equal(/\binnerHTML\b/.test(source), false, 'Should not use innerHTML');
+  assert.equal(/\.style\./.test(source), false, 'Should not mutate element.style');
+  assert.equal(/setAttribute\(\s*['"]style['"]/.test(source), false, 'Should not set style attribute');
+});
+
+// ---------------------------------------------------------------------------
+// 1. computeSMA
+// ---------------------------------------------------------------------------
+test('computeSMA returns null until period - 1 and exact simple averages thereafter', () => {
+  const values = [10, 20, 30, 40, 50, 60];
+  const sma = computeSMA(values, 3);
+  assert.equal(sma.length, 6);
+  assert.deepEqual(sma, [null, null, 20, 30, 40, 50]);
+});
+
+test('computeSMA handles empty, short, and non-finite inputs cleanly', () => {
+  assert.deepEqual(computeSMA([], 14), []);
+  assert.deepEqual(computeSMA(null, 14), []);
+  assert.deepEqual(computeSMA([1, 2, 3]), [null, null, null]); // default period 14
+  assert.deepEqual(computeSMA([10, NaN, 30, 40, 50], 2), [null, null, null, 35, 45]);
+});
+
+// ---------------------------------------------------------------------------
+// 2. computeEMA
+// ---------------------------------------------------------------------------
+test('computeEMA seeds with SMA at period - 1 and applies k = 2 / (period + 1)', () => {
+  const values = [10, 20, 30, 40, 50];
+  const period = 3;
+  const k = 2 / (period + 1); // 0.5
+  const ema = computeEMA(values, period);
+
+  assert.equal(ema.length, 5);
+  assert.equal(ema[0], null);
+  assert.equal(ema[1], null);
+  assertClose(ema[2], 20); // SMA(10, 20, 30)
+  const expected3 = 40 * k + 20 * (1 - k); // 30
+  assertClose(ema[3], expected3);
+  const expected4 = 50 * k + expected3 * (1 - k); // 40
+  assertClose(ema[4], expected4);
+});
+
+test('computeEMA handles short and empty arrays', () => {
+  assert.deepEqual(computeEMA([], 20), []);
+  assert.deepEqual(computeEMA([1, 2, 3], 5), [null, null, null]);
+});
+
+// ---------------------------------------------------------------------------
+// 3. computeBollingerBands
+// ---------------------------------------------------------------------------
+test('computeBollingerBands computes exact mid, upper, and lower bands', () => {
+  const values = [2, 4, 4, 4, 5, 5, 7, 9];
+  // Window 4 at index 3: [2, 4, 4, 4] -> mean = 3.5, sqDiff = [2.25, 0.25, 0.25, 0.25], sum=3, var=0.75
+  const bb = computeBollingerBands(values, 4, 2);
+  assert.equal(bb.length, values.length);
+  assert.equal(bb[0], null);
+  assert.equal(bb[1], null);
+  assert.equal(bb[2], null);
+
+  const expectedStd3 = Math.sqrt(0.75);
+  assertClose(bb[3].mid, 3.5);
+  assertClose(bb[3].upper, 3.5 + 2 * expectedStd3);
+  assertClose(bb[3].lower, 3.5 - 2 * expectedStd3);
+
+  // Flat values have zero standard deviation
+  const flat = computeBollingerBands([100, 100, 100, 100], 3, 2);
+  assert.deepEqual(flat[2], { mid: 100, upper: 100, lower: 100 });
+  assert.deepEqual(flat[3], { mid: 100, upper: 100, lower: 100 });
+});
+
+test('computeBollingerBands handles empty and short arrays', () => {
+  assert.deepEqual(computeBollingerBands([], 20, 2), []);
+  assert.deepEqual(computeBollingerBands([1, 2], 20, 2), [null, null]);
+});
+
+// ---------------------------------------------------------------------------
+// 4. computeRSI
+// ---------------------------------------------------------------------------
+test('computeRSI computes Wilder smoothed RSI accurately', () => {
+  // Period 3 on [44, 46, 45, 48, 50, 47]
+  // Deltas: +2, -1, +3 (first 3 changes -> avgGain = 5/3, avgLoss = 1/3, RS = 5, RSI = 100 - 100/6 = 83.333333333)
+  // Next delta (+2): avgGain = (5/3 * 2 + 2)/3 = 16/9, avgLoss = (1/3 * 2 + 0)/3 = 2/9, RS = 8, RSI = 100 - 100/9 = 88.888888889
+  // Next delta (-3): avgGain = (16/9 * 2 + 0)/3 = 32/27, avgLoss = (2/9 * 2 + 3)/3 = 31/27, RS = 32/31, RSI = 100 - 100/(1+32/31) = 50.793650794
+  const values = [44, 46, 45, 48, 50, 47];
+  const rsi = computeRSI(values, 3);
+  assert.equal(rsi.length, 6);
+  assert.equal(rsi[0], null);
+  assert.equal(rsi[1], null);
+  assert.equal(rsi[2], null);
+  assertClose(rsi[3], 100 - 100 / 6);
+  assertClose(rsi[4], 100 - 100 / 9);
+  assertClose(rsi[5], 100 - 100 / (1 + 32 / 31));
+});
+
+test('computeRSI handles monotonic uptrend, downtrend, flat, and short arrays', () => {
+  assert.deepEqual(computeRSI([], 14), []);
+  assert.deepEqual(computeRSI([1, 2, 3], 3), [null, null, null]);
+
+  const up = computeRSI([10, 11, 12, 13, 14], 3);
+  assert.equal(up[3], 100);
+  assert.equal(up[4], 100);
+
+  const down = computeRSI([14, 13, 12, 11, 10], 3);
+  assert.equal(down[3], 0);
+  assert.equal(down[4], 0);
+
+  const flat = computeRSI([50, 50, 50, 50], 3);
+  assert.equal(flat[3], 50);
+});
+
+// ---------------------------------------------------------------------------
+// 5. aggregateTickToCandles
+// ---------------------------------------------------------------------------
+test('aggregateTickToCandles updates same-bucket OHLC and appends on new bucket', () => {
+  const candles = [];
+  aggregateTickToCandles(candles, { epoch: 1700000010, quote: 100.5 }, 60);
+  assert.equal(candles.length, 1);
+  assert.deepEqual(candles[0], {
+    epoch: 1700000000 - (1700000000 % 60) + (Math.floor(1700000010 / 60) * 60 - (1700000000 - (1700000000 % 60))),
+    open: 100.5,
+    high: 100.5,
+    low: 100.5,
+    close: 100.5
+  });
+  const bucket0 = Math.floor(1700000010 / 60) * 60;
+  assert.equal(candles[0].epoch, bucket0);
+
+  // Higher tick in same bucket
+  aggregateTickToCandles(candles, { epoch: bucket0 + 25, quote: 102.2 }, 60);
+  // Lower tick in same bucket
+  aggregateTickToCandles(candles, { epoch: bucket0 + 40, quote: 99.8 }, 60);
+  // Closing tick in same bucket
+  aggregateTickToCandles(candles, { epoch: bucket0 + 59, quote: 101.1 }, 60);
+
+  assert.equal(candles.length, 1);
+  assert.deepEqual(candles[0], {
+    epoch: bucket0,
+    open: 100.5,
+    high: 102.2,
+    low: 99.8,
+    close: 101.1
+  });
+
+  // New bucket appends new candle
+  const bucket1 = bucket0 + 60;
+  aggregateTickToCandles(candles, { epoch: bucket1 + 2, quote: 101.9 }, 60);
+  assert.equal(candles.length, 2);
+  assert.deepEqual(candles[1], {
+    epoch: bucket1,
+    open: 101.9,
+    high: 101.9,
+    low: 101.9,
+    close: 101.9
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. computeVisibleRange
+// ---------------------------------------------------------------------------
+test('computeVisibleRange clamps zoom and pan cleanly without overflowing or going empty', () => {
+  // Normal live edge
+  assert.deepEqual(computeVisibleRange(100, 30, 0), {
+    startIndex: 70,
+    endIndex: 99,
+    visibleCount: 30,
+    isAtLiveEdge: true
+  });
+
+  // Panned back 15 points
+  assert.deepEqual(computeVisibleRange(100, 30, 15), {
+    startIndex: 55,
+    endIndex: 84,
+    visibleCount: 30,
+    isAtLiveEdge: false
+  });
+
+  // Pan overflow clamped to startIndex 0
+  assert.deepEqual(computeVisibleRange(100, 30, 500), {
+    startIndex: 0,
+    endIndex: 29,
+    visibleCount: 30,
+    isAtLiveEdge: false
+  });
+
+  // Negative pan clamped to live edge
+  assert.deepEqual(computeVisibleRange(100, 30, -10), {
+    startIndex: 70,
+    endIndex: 99,
+    visibleCount: 30,
+    isAtLiveEdge: true
+  });
+
+  // Zoom larger than totalPoints
+  assert.deepEqual(computeVisibleRange(20, 100, 5), {
+    startIndex: 0,
+    endIndex: 19,
+    visibleCount: 20,
+    isAtLiveEdge: true
+  });
+
+  // Zoom <= 0 clamped to at least 1 point (never empty)
+  assert.deepEqual(computeVisibleRange(50, 0, 0), {
+    startIndex: 49,
+    endIndex: 49,
+    visibleCount: 1,
+    isAtLiveEdge: true
+  });
+
+  // Empty data
+  assert.deepEqual(computeVisibleRange(0, 30, 0), {
+    startIndex: 0,
+    endIndex: -1,
+    visibleCount: 0,
+    isAtLiveEdge: true
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. DTraderChart Instance API & Canvas Render Pipeline
+// ---------------------------------------------------------------------------
+function createMockCanvas() {
+  const calls = [];
+  const noop = () => {};
+  const ctx = {
+    save: noop,
+    restore: noop,
+    scale: noop,
+    fillRect: (...args) => calls.push(['fillRect', ...args]),
+    strokeRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    quadraticCurveTo: noop,
+    rect: noop,
+    clip: noop,
+    stroke: noop,
+    fill: noop,
+    setLineDash: noop,
+    fillText: (...args) => calls.push(['fillText', ...args]),
+    measureText: (t) => ({ width: String(t).length * 6.5 }),
+    createLinearGradient: () => ({ addColorStop: noop })
+  };
+
+  return {
+    width: 800,
+    height: 400,
+    clientWidth: 800,
+    clientHeight: 400,
+    calls,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 400 }),
+    getContext: () => ctx,
+    addEventListener: noop,
+    removeEventListener: noop
+  };
+}
+
+test('DTraderChart lifecycle, indicators, overlays, zooming, and live ticks work cleanly', () => {
+  const canvas = createMockCanvas();
+  const panEvents = [];
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    indicators: { sma: true, ema: true, bb: true, rsi: true },
+    onPanStateChange: (atLive) => panEvents.push(atLive)
+  });
+
+  assert.ok(chart instanceof DTraderChart);
+
+  // Feed tick history (Step Index precision .1)
+  const ticks = [];
+  for (let i = 0; i < 40; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: Number((7290 + Math.sin(i * 0.3) * 2.5).toFixed(1)) });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+  assert.equal(chart.pipSize, 1);
+  assert.equal(chart.data.length, 40);
+
+  // Push live tick
+  chart.pushTick({ epoch: 1700000082, quote: 7293.4 });
+  assert.equal(chart.data.length, 41);
+
+  // Switch to candles & push OHLC
+  chart.setSeries({
+    mode: 'candles',
+    granularity: 60,
+    data: [
+      { epoch: 1700000040, open: 100.12, high: 101.45, low: 99.98, close: 101.10 },
+      { epoch: 1700000100, open: 101.10, high: 102.00, low: 100.80, close: 101.75 }
+    ]
+  });
+  chart.setChartType('hollow');
+  chart.setTheme('light');
+  chart.setOverlays({
+    barriers: [{ value: 101.50, label: 'Barrier', kind: 'configured' }],
+    contracts: [{ entryEpoch: 1700000040, entryPrice: 100.50, barrier: 101.50, profit: 1.85, direction: 'CALL' }]
+  });
+  chart.pushOhlc({ epoch: 1700000100, open: 101.10, high: 102.30, low: 100.80, close: 102.05 });
+  assert.equal(chart.data.length, 2);
+  assert.equal(chart.data[1].high, 102.30);
+
+  // Push tick in candle mode aggregates into current candle
+  chart.pushTick({ epoch: 1700000130, quote: 102.55 });
+  assert.equal(chart.data.length, 2);
+  assert.equal(chart.data[1].high, 102.55);
+
+  // Panning state & jumpToLive
+  chart.panOffset = 1;
+  chart._emitPanStateIfChanged();
+  chart.jumpToLive();
+  assert.equal(chart.panOffset, 0);
+
+  chart.zoomIn();
+  chart.zoomOut();
+  chart.resetView();
+  chart.setPipSize(3);
+  assert.equal(chart.pipSize, 3);
+  chart.setIndicators({ rsi: false });
+  assert.equal(chart.indicators.rsi, false);
+  assert.equal(chart.indicators.sma, true);
+
+  assert.ok(canvas.calls.length > 0, 'Canvas render should have produced draw calls');
+  chart.destroy();
+});
