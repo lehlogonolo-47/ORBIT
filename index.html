@@ -35,6 +35,9 @@
         <a class="nav-link" href="#manual-trades" data-page="manual-trades" title="Manual Trades" aria-label="Manual Trades">
           <span class="nav-icon" aria-hidden="true">⇄</span> Manual Trades
         </a>
+        <a class="nav-link" href="#history" data-page="history" title="Trades History" aria-label="Trades History">
+          <span class="nav-icon" aria-hidden="true">▤</span> Trades History
+        </a>
         <a class="nav-link" href="#activity" data-page="activity" title="Activity" aria-label="Activity">
           <span class="nav-icon" aria-hidden="true">↗</span> Activity
         </a>
@@ -678,6 +681,105 @@
           </div>
         </section>
 
+        <section class="history-section" id="history-section" data-page="history" hidden>
+          <div class="hist-header">
+            <div class="hist-header-copy">
+              <p class="eyebrow">TRADING LEDGER</p>
+              <h2>Trades History</h2>
+              <p class="hist-subtitle">Live positions and closed trade performance across manual trades and bots (MT4/MT5 style).</p>
+            </div>
+            <div class="hist-header-actions">
+              <button class="button button-outline" id="hist-refresh-button" type="button">Sync Deriv history</button>
+              <button class="button button-outline" id="hist-export-csv" type="button">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="hist-kpi-grid" aria-label="Account trading summary">
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Balance</span>
+              <strong class="hist-kpi-value" id="hist-balance">—</strong>
+              <span class="hist-kpi-sub">Account equity</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Floating P&amp;L</span>
+              <strong class="hist-kpi-value" id="hist-floating-pnl">—</strong>
+              <span class="hist-kpi-sub">Open positions</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Realized Profit</span>
+              <strong class="hist-kpi-value" id="hist-realized-pnl">—</strong>
+              <span class="hist-kpi-sub">Closed net P&amp;L</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Win Rate</span>
+              <strong class="hist-kpi-value" id="hist-win-rate">—</strong>
+              <span class="hist-kpi-sub" id="hist-wl-sub">0W · 0L</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Profit Factor</span>
+              <strong class="hist-kpi-value" id="hist-profit-factor">—</strong>
+              <span class="hist-kpi-sub" id="hist-volume-sub">$0.00 staked</span>
+            </article>
+          </div>
+
+          <div class="hist-toolbar">
+            <div class="hist-subtabs" id="hist-subtabs" role="tablist" aria-label="Trade view">
+              <button type="button" class="hist-tab-btn is-active" id="hist-tab-all" data-hist-tab="all" role="tab" aria-selected="true">All <span class="hist-tab-pill" id="hist-all-count">0</span></button>
+              <button type="button" class="hist-tab-btn" id="hist-tab-live" data-hist-tab="live" role="tab" aria-selected="false">Live Trades <span class="hist-tab-pill" id="hist-live-count">0</span></button>
+              <button type="button" class="hist-tab-btn" id="hist-tab-closed" data-hist-tab="closed" role="tab" aria-selected="false">Closed History <span class="hist-tab-pill" id="hist-closed-count">0</span></button>
+            </div>
+            <div class="hist-filters">
+              <select id="hist-source-filter" aria-label="Filter by source">
+                <option value="all">All sources</option>
+                <option value="manual">Manual only</option>
+                <option value="bots">All bots</option>
+              </select>
+              <select id="hist-result-filter" aria-label="Filter by outcome">
+                <option value="all">All outcomes</option>
+                <option value="open">Live / Open</option>
+                <option value="won">Won</option>
+                <option value="lost">Lost</option>
+                <option value="sold">Sold early</option>
+              </select>
+              <select id="hist-period-filter" aria-label="Filter by period">
+                <option value="all">All loaded</option>
+                <option value="session">This session</option>
+                <option value="today">Today</option>
+                <option value="7d">Last 7 days</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="hist-table-wrap">
+            <table class="hist-table" id="hist-table">
+              <thead>
+                <tr>
+                  <th>Time / ID</th>
+                  <th>Source</th>
+                  <th>Symbol</th>
+                  <th>Type</th>
+                  <th>Entry → Spot / Exit</th>
+                  <th>Stake</th>
+                  <th>Payout</th>
+                  <th>Status</th>
+                  <th>Profit</th>
+                </tr>
+              </thead>
+              <tbody id="hist-table-body"></tbody>
+              <tfoot id="hist-table-foot">
+                <tr>
+                  <td colspan="5" id="hist-foot-summary">Showing 0 trades</td>
+                  <td id="hist-foot-stake">—</td>
+                  <td id="hist-foot-payout">—</td>
+                  <td id="hist-foot-gross">—</td>
+                  <td id="hist-foot-net">—</td>
+                </tr>
+              </tfoot>
+            </table>
+            <p class="hist-empty" id="hist-empty">No trades recorded yet. Connect your Deriv account to load history or start trading.</p>
+          </div>
+        </section>
+
         <section class="risk-section panel" id="risk-controls" data-page="overview">
           <div class="section-heading">
             <div><p class="eyebrow">SESSION GUARDRAILS</p><h2>Risk controls</h2></div>
@@ -746,6 +848,71 @@
       <div class="modal-actions">
         <button class="button button-outline" id="confirm-modal-cancel" type="button">Cancel</button>
         <button class="button button-dark" id="confirm-modal-ok" type="button">Continue</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop bot-live-backdrop" id="bot-live-modal" hidden role="dialog" aria-modal="true" aria-labelledby="blm-title">
+    <div class="bot-live-card">
+      <div class="blm-head">
+        <div class="blm-head-title">
+          <span class="blm-status-pill" id="blm-status-pill">Stopped</span>
+          <div>
+            <h3 id="blm-title">Bot Monitor</h3>
+            <p class="blm-subtitle" id="blm-subtitle">—</p>
+          </div>
+        </div>
+        <div class="blm-head-actions">
+          <button class="button button-dark" id="blm-toggle-btn" type="button">Start bot</button>
+          <button class="button button-outline" id="blm-close-btn" type="button" aria-label="Close live monitor">Close</button>
+        </div>
+      </div>
+
+      <div class="blm-live-banner" id="blm-live-banner">
+        <span class="blm-live-dot" id="blm-live-dot" aria-hidden="true"></span>
+        <span id="blm-live-status">Idle</span>
+      </div>
+
+      <div class="blm-kpi-grid">
+        <div class="blm-kpi"><span>Net P&amp;L</span><strong id="blm-net-pnl">$0.00</strong></div>
+        <div class="blm-kpi"><span>Floating P&amp;L</span><strong id="blm-floating-pnl">$0.00</strong></div>
+        <div class="blm-kpi">
+          <span>Trades</span>
+          <strong id="blm-trades-text">0 / 0</strong>
+          <progress class="blm-progress" id="blm-trades-progress" max="100" value="0"></progress>
+        </div>
+        <div class="blm-kpi"><span>Win Rate</span><strong id="blm-win-rate">—</strong></div>
+        <div class="blm-kpi"><span>Active Stake</span><strong id="blm-stake-info">—</strong></div>
+      </div>
+
+      <div class="blm-chart-box">
+        <div class="blm-section-head">
+          <strong>Live Session Equity Curve</strong>
+          <span id="blm-peak-info">Peak: $0.00</span>
+        </div>
+        <canvas class="blm-equity-canvas" id="blm-equity-canvas"></canvas>
+      </div>
+
+      <div class="blm-split">
+        <div class="blm-pane">
+          <div class="blm-section-head">
+            <strong>Open Positions</strong>
+            <span id="blm-open-count">0 active</span>
+          </div>
+          <div class="blm-open-list" id="blm-open-list"></div>
+        </div>
+        <div class="blm-pane">
+          <div class="blm-section-head">
+            <strong>Bot Trade History</strong>
+            <span id="blm-closed-count">0 closed</span>
+          </div>
+          <div class="blm-closed-wrap">
+            <table class="blm-mini-table">
+              <thead><tr><th>Time</th><th>Leg</th><th>Entry → Exit</th><th>Status</th><th>Profit</th></tr></thead>
+              <tbody id="blm-closed-body"></tbody>
+            </table>
+            <p class="blm-empty" id="blm-closed-empty">No settled trades for this bot yet.</p>
+          </div>
+        </div>
       </div>
     </div>
   </div>

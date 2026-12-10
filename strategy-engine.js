@@ -1503,6 +1503,416 @@
     };
   }
 
+  /**
+   * Normalize a Deriv symbol token from a shortcode or underlying_symbol field.
+   * @param {string} rawSymbol
+   * @returns {string}
+   */
+  function normalizeDerivSymbol(rawSymbol) {
+    const sym = String(rawSymbol || '').trim();
+    if (!sym) return '';
+    const stpMatch = /^STPRNG(\d*)$/i.exec(sym);
+    if (stpMatch) {
+      return `stpRNG${stpMatch[1]}`;
+    }
+    return sym;
+  }
+
+  /**
+   * Parse contract type and symbol from a Deriv contract shortcode.
+   * @param {string} shortcode
+   * @returns {{ contractType: string, symbol: string }}
+   */
+  function parseDerivShortcode(shortcode) {
+    const code = String(shortcode || '').trim();
+    if (!code) return { contractType: '', symbol: '' };
+    const tokens = code.split('_');
+    const contractType = String(tokens[0] || '').trim().toUpperCase();
+    let rawSymbol = String(tokens[1] || '').trim();
+    if (rawSymbol === 'R' && /^\d+$/.test(tokens[2] || '')) {
+      rawSymbol = `R_${tokens[2]}`;
+    }
+    return {
+      contractType,
+      symbol: normalizeDerivSymbol(rawSymbol)
+    };
+  }
+
+  /**
+   * Normalize a Deriv `{ profit_table: 1, description: 1 }` transaction row
+   * into a standard ORBIT history record.
+   * @param {Object} tx
+   * @returns {Object}
+   */
+  function normalizeDerivProfitTableRow(tx) {
+    const row = tx && typeof tx === 'object' ? tx : {};
+    const parsed = parseDerivShortcode(row.shortcode);
+
+    const contractId = String(
+      row.contract_id != null && row.contract_id !== ''
+        ? row.contract_id
+        : (row.transaction_id != null ? row.transaction_id : '')
+    );
+
+    const rawContractType = row.contract_type != null && String(row.contract_type).trim() !== ''
+      ? String(row.contract_type).trim().toUpperCase()
+      : parsed.contractType;
+
+    const rawSymbol = row.underlying_symbol || row.symbol || '';
+    const symbol = rawSymbol ? normalizeDerivSymbol(rawSymbol) : parsed.symbol;
+
+    const buyPrice = Number.isFinite(Number(row.buy_price)) ? Number(row.buy_price) : 0;
+    const sellPrice = Number.isFinite(Number(row.sell_price)) ? Number(row.sell_price) : 0;
+    const payout = Number.isFinite(Number(row.payout)) ? Number(row.payout) : 0;
+
+    const hasExplicitProfit = row.profit !== undefined &&
+      row.profit !== null &&
+      row.profit !== '' &&
+      Number.isFinite(Number(row.profit));
+    const profit = roundCurrency(hasExplicitProfit ? Number(row.profit) : (sellPrice - buyPrice), 'USD');
+
+    const purchaseTime = Number.isFinite(Number(row.purchase_time)) ? Number(row.purchase_time) : 0;
+    const sellTime = Number.isFinite(Number(row.sell_time)) ? Number(row.sell_time) : 0;
+    const status = profit > 0 ? 'won' : (profit < 0 ? 'lost' : 'sold');
+
+    return {
+      contractId,
+      source: 'deriv',
+      sourceLabel: 'Deriv Account',
+      botId: null,
+      botName: '',
+      contractType: rawContractType,
+      symbol,
+      buyPrice,
+      sellPrice,
+      payout,
+      profit,
+      purchaseTime,
+      sellTime,
+      status,
+      settled: true,
+      longcode: String(row.longcode || '')
+    };
+  }
+
+  /**
+   * Convert an epoch timestamp (seconds or milliseconds) to epoch milliseconds.
+   * @param {number|string} ts
+   * @returns {number}
+   */
+  function toEpochMs(ts) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return num > 1e12 ? num : num * 1000;
+  }
+
+  /**
+   * Filter and sort ORBIT trade history records according to MT4/MT5 tab, source, result, and period filters.
+   * @param {Array<Object>} trades
+   * @param {Object} [filters]
+   * @returns {Array<Object>}
+   */
+  function filterTradeHistory(trades, filters = {}) {
+    if (!Array.isArray(trades)) return [];
+    const f = filters && typeof filters === 'object' ? filters : {};
+    const tab = f.tab || 'all';
+    const source = f.source || 'all';
+    const result = f.result || 'all';
+    const period = f.period || 'all';
+    const nowMs = Number.isFinite(Number(f.nowMs)) ? Number(f.nowMs) : Date.now();
+
+    let dayStartMs = 0;
+    if (period === 'today') {
+      const dayStart = new Date(nowMs);
+      dayStart.setHours(0, 0, 0, 0);
+      dayStartMs = dayStart.getTime();
+    }
+    const sevenDaysAgoMs = nowMs - 7 * 86400000;
+
+    const filtered = trades.filter((t) => {
+      if (!t || typeof t !== 'object') return false;
+      const isSettled = Boolean(t.settled);
+
+      if (tab === 'live' && isSettled) return false;
+      if (tab === 'closed' && !isSettled) return false;
+
+      if (source === 'manual' && t.source !== 'manual') return false;
+      if (source === 'bots' && t.source !== 'bot') return false;
+      if (typeof source === 'string' && source.indexOf('bot:') === 0) {
+        const targetBotId = source.slice(4);
+        if (!targetBotId || t.botId !== targetBotId) return false;
+      }
+
+      if (result === 'open' && isSettled) return false;
+      if (result === 'won' && (!isSettled || t.status !== 'won')) return false;
+      if (result === 'lost' && (!isSettled || t.status !== 'lost')) return false;
+      if (result === 'sold' && (!isSettled || t.status !== 'sold')) return false;
+
+      if (period === 'session') {
+        if (!t.fromSession) return false;
+      } else if (period === 'today') {
+        const tsMs = toEpochMs(t.sellTime || t.purchaseTime);
+        if (tsMs <= 0 || tsMs < dayStartMs) return false;
+      } else if (period === '7d') {
+        const tsMs = toEpochMs(t.sellTime || t.purchaseTime);
+        if (tsMs <= 0 || tsMs < sevenDaysAgoMs) return false;
+      }
+
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      const aSettled = Boolean(a.settled);
+      const bSettled = Boolean(b.settled);
+      if (aSettled !== bSettled) {
+        return aSettled ? 1 : -1;
+      }
+      if (!aSettled) {
+        return (Number(b.purchaseTime) || 0) - (Number(a.purchaseTime) || 0);
+      }
+      const aTime = Number(a.sellTime || a.purchaseTime || 0);
+      const bTime = Number(b.sellTime || b.purchaseTime || 0);
+      return bTime - aTime;
+    });
+
+    return filtered;
+  }
+
+  /**
+   * Compute MT4/MT5-grade summary statistics over a list of trade records.
+   * @param {Array<Object>} trades
+   * @param {string} [currency='USD']
+   * @returns {Object}
+   */
+  function computeTradeHistoryStats(trades, currency = 'USD') {
+    const list = Array.isArray(trades) ? trades : [];
+    const curr = String(currency || 'USD').trim().toUpperCase() || 'USD';
+
+    let openCount = 0;
+    let closedCount = 0;
+    let wins = 0;
+    let losses = 0;
+    let breakeven = 0;
+    let floatingSum = 0;
+    let realizedSum = 0;
+    let grossProfitSum = 0;
+    let grossLossSum = 0;
+    let totalStakeSum = 0;
+    let totalPayoutSum = 0;
+    let bestTrade = 0;
+    let worstTrade = 0;
+    let hasClosed = false;
+
+    for (let i = 0; i < list.length; i += 1) {
+      const t = list[i];
+      if (!t || typeof t !== 'object') continue;
+
+      const stakeVal = t.buyPrice != null ? Number(t.buyPrice) : Number(t.stake);
+      if (Number.isFinite(stakeVal)) {
+        totalStakeSum += stakeVal;
+      }
+
+      const hasProfit = t.profit !== undefined && t.profit !== null && t.profit !== '' && Number.isFinite(Number(t.profit));
+      const profitVal = hasProfit ? Number(t.profit) : 0;
+
+      if (!t.settled) {
+        openCount += 1;
+        if (hasProfit) {
+          floatingSum += profitVal;
+        }
+        const openPayout = Number(t.payout);
+        if (Number.isFinite(openPayout)) {
+          totalPayoutSum += openPayout;
+        }
+      } else {
+        closedCount += 1;
+        if (hasProfit) {
+          realizedSum += profitVal;
+        }
+
+        const isWin = hasProfit ? profitVal > 0 : t.status === 'won';
+        const isLoss = hasProfit ? profitVal < 0 : t.status === 'lost';
+
+        if (isWin) {
+          wins += 1;
+          if (profitVal > 0) {
+            grossProfitSum += profitVal;
+          }
+          const sellVal = Number(t.sellPrice);
+          const payoutVal = Number(t.payout);
+          if (t.sellPrice != null && Number.isFinite(sellVal) && sellVal > 0) {
+            totalPayoutSum += sellVal;
+          } else if (Number.isFinite(payoutVal)) {
+            totalPayoutSum += payoutVal;
+          }
+        } else if (isLoss) {
+          losses += 1;
+          if (profitVal < 0) {
+            grossLossSum += Math.abs(profitVal);
+          }
+        } else {
+          breakeven += 1;
+        }
+
+        if (!hasClosed) {
+          bestTrade = profitVal;
+          worstTrade = profitVal;
+          hasClosed = true;
+        } else {
+          if (profitVal > bestTrade) bestTrade = profitVal;
+          if (profitVal < worstTrade) worstTrade = profitVal;
+        }
+      }
+    }
+
+    const totalCount = openCount + closedCount;
+    const winRatePct = closedCount > 0 ? cleanFloat((wins / closedCount) * 100) : 0;
+    const floatingPnl = roundCurrency(floatingSum, curr);
+    const realizedPnl = roundCurrency(realizedSum, curr);
+    const netPnl = roundCurrency(realizedPnl + floatingPnl, curr);
+    const grossProfit = roundCurrency(grossProfitSum, curr);
+    const grossLoss = roundCurrency(grossLossSum, curr);
+    const profitFactor = grossLoss > 0
+      ? cleanFloat(grossProfit / grossLoss)
+      : (grossProfit > 0 ? Infinity : 0);
+
+    return {
+      totalCount,
+      openCount,
+      closedCount,
+      wins,
+      losses,
+      breakeven,
+      winRatePct,
+      floatingPnl,
+      realizedPnl,
+      netPnl,
+      grossProfit,
+      grossLoss,
+      profitFactor,
+      totalStake: roundCurrency(totalStakeSum, curr),
+      totalPayout: roundCurrency(totalPayoutSum, curr),
+      bestTrade: hasClosed ? roundCurrency(bestTrade, curr) : 0,
+      worstTrade: hasClosed ? roundCurrency(worstTrade, curr) : 0
+    };
+  }
+
+  /**
+   * Neutralize CSV formula injection while preserving valid signed numbers,
+   * and escape quotes / wrap fields containing commas, quotes, or newlines.
+   * @param {*} value
+   * @returns {string}
+   */
+  function escapeCsvField(value) {
+    let str = value == null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(str) && !/^[+-]?\d+(?:\.\d+)?$/.test(str)) {
+      str = `'${str}`;
+    }
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  /**
+   * Format an epoch timestamp or string for CSV export.
+   * @param {number|string} value
+   * @returns {string}
+   */
+  function formatCsvTimestamp(value) {
+    if (value == null || value === '' || value === 0) return '';
+    if (typeof value === 'string' && Number.isNaN(Number(value))) {
+      return value;
+    }
+    const ms = toEpochMs(value);
+    if (ms <= 0) return '';
+    return new Date(ms).toISOString();
+  }
+
+  /**
+   * Format a numeric amount for CSV output without currency symbols.
+   * @param {*} value
+   * @param {string} currency
+   * @param {boolean} showPlus
+   * @returns {string}
+   */
+  function formatCsvAmount(value, currency, showPlus) {
+    if (value == null || value === '') return '';
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '';
+    const decimals = getCurrencyDecimals(currency);
+    const rounded = roundCurrency(num, currency);
+    const prefix = showPlus && rounded > 0 ? '+' : '';
+    return `${prefix}${rounded.toFixed(decimals)}`;
+  }
+
+  /**
+   * Generate an MT4/MT5-style CSV string with safe quoting and formula-injection neutralization.
+   * @param {Array<Object>} trades
+   * @returns {string}
+   */
+  function formatTradesCsv(trades) {
+    const headers = [
+      'Contract ID',
+      'Open Time',
+      'Close Time',
+      'Source',
+      'Symbol',
+      'Type',
+      'Entry Spot',
+      'Exit/Current Spot',
+      'Barrier',
+      'Stake',
+      'Payout',
+      'Status',
+      'Profit'
+    ];
+    const lines = [headers.join(',')];
+    if (!Array.isArray(trades)) {
+      return lines[0];
+    }
+
+    for (let i = 0; i < trades.length; i += 1) {
+      const t = trades[i];
+      if (!t || typeof t !== 'object') continue;
+      const curr = t.currency || 'USD';
+      const isSettled = Boolean(t.settled);
+      const sourceText = t.sourceLabel || (
+        t.source === 'bot'
+          ? (t.botName || 'Bot')
+          : (t.source === 'manual' ? 'Manual' : (t.source || ''))
+      );
+      const closeTimeRaw = isSettled ? (t.sellTime || t.closeTime || '') : '';
+      const payoutRaw = t.payout != null && t.payout !== ''
+        ? t.payout
+        : (isSettled ? t.sellPrice : '');
+
+      const row = [
+        t.contractId != null ? t.contractId : (t.contract_id != null ? t.contract_id : ''),
+        formatCsvTimestamp(t.purchaseTime || t.openTime),
+        formatCsvTimestamp(closeTimeRaw),
+        sourceText,
+        t.symbol || '',
+        t.contractType || t.contract_type || '',
+        t.entrySpot != null ? t.entrySpot : (t.entry_spot != null ? t.entry_spot : ''),
+        t.exitSpot != null
+          ? t.exitSpot
+          : (t.currentSpot != null
+            ? t.currentSpot
+            : (t.exit_spot != null ? t.exit_spot : (t.spot != null ? t.spot : ''))),
+        t.barrier != null ? t.barrier : '',
+        formatCsvAmount(t.buyPrice != null ? t.buyPrice : t.stake, curr, false),
+        formatCsvAmount(payoutRaw, curr, false),
+        t.status || (isSettled ? 'closed' : 'open'),
+        formatCsvAmount(t.profit, curr, true)
+      ];
+
+      lines.push(row.map(escapeCsvField).join(','));
+    }
+
+    return lines.join('\n');
+  }
+
   return {
     CURRENCY_DECIMALS,
     getCurrencyDecimals,
@@ -1518,6 +1928,10 @@
     evaluateSessionGuard,
     evaluateEntryTrigger,
     evaluateGapLockTrigger,
-    runTickBacktest
+    runTickBacktest,
+    normalizeDerivProfitTableRow,
+    filterTradeHistory,
+    computeTradeHistoryStats,
+    formatTradesCsv
   };
 }));
