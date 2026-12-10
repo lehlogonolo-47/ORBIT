@@ -425,6 +425,16 @@
                       <label for="stake-steps-input" id="stake-steps-label">Max compounding steps</label>
                       <input id="stake-steps-input" type="number" min="1" max="5" step="1" value="2">
                     </div>
+                    <div class="field">
+                      <label for="bot-min-stake-input">Min stake per trade (optional)</label>
+                      <input id="bot-min-stake-input" type="number" min="0" step="0.01" value="" placeholder="Global / default">
+                      <small class="field-hint">Floor for this bot's trade stake (0 or blank = use global/default).</small>
+                    </div>
+                    <div class="field">
+                      <label for="bot-max-stake-input">Max stake per trade (optional)</label>
+                      <input id="bot-max-stake-input" type="number" min="0" step="0.01" value="" placeholder="No cap / global">
+                      <small class="field-hint">Cap for this bot's trade stake (clamps recovery/Paroli growth).</small>
+                    </div>
                   </div>
                 </details>
 
@@ -812,6 +822,13 @@
               <div><strong>Max streak losses</strong><small>Pause trading after consecutive losing cycles.</small></div>
               <div class="input-with-suffix risk-input"><input id="max-consec-losses-input" type="number" min="0" max="50" step="1" value="0" placeholder="Off" aria-label="Max streak losses"><span>streak</span></div>
             </div>
+            <div class="risk-setting risk-setting-range">
+              <div><strong>Trade stake range</strong><small>Min and max stake allowed per trade (0 = off).</small></div>
+              <div class="risk-range-inputs">
+                <div class="input-with-suffix risk-range-input"><span>Min</span><input id="min-stake-limit-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Minimum stake per trade"></div>
+                <div class="input-with-suffix risk-range-input"><span>Max</span><input id="max-stake-limit-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Maximum stake per trade"></div>
+              </div>
+            </div>
           </div>
           <div class="risk-actions-row">
             <div class="risk-save-meta">
@@ -869,6 +886,8 @@
           </div>
         </div>
         <div class="blm-head-actions">
+          <button class="button button-quiet button-small" id="blm-collapse-btn" type="button" title="Collapse live monitor to bottom bar" aria-label="Collapse live monitor">▾ Collapse</button>
+          <button class="button button-quiet button-small" id="blm-fullscreen-btn" type="button" aria-pressed="false" title="Toggle fullscreen live view" aria-label="Toggle fullscreen live view">⤢ Fullscreen</button>
           <button class="button button-dark" id="blm-toggle-btn" type="button">Start bot</button>
           <button class="button button-outline" id="blm-close-btn" type="button" aria-label="Close live monitor">Close</button>
         </div>
@@ -893,6 +912,23 @@
         </div>
         <div class="blm-kpi"><span>Win Rate</span><strong id="blm-win-rate">—</strong></div>
         <div class="blm-kpi"><span>Active Stake</span><strong id="blm-stake-info">—</strong></div>
+      </div>
+
+      <div class="blm-log-bar" id="blm-log-bar">
+        <div class="blm-log-meta">
+          <span class="blm-log-label">Run logs</span>
+          <span class="blm-folder-pill" id="blm-folder-label">Default folder: Not selected</span>
+        </div>
+        <div class="blm-log-actions">
+          <label class="sr-only" for="blm-log-format">Log format</label>
+          <select class="blm-log-format" id="blm-log-format" aria-label="Log file format">
+            <option value="txt">Report (.txt)</option>
+            <option value="csv">Trades (.csv)</option>
+            <option value="json">Full data (.json)</option>
+          </select>
+          <button class="button button-quiet button-small" id="blm-folder-btn" type="button">Change folder</button>
+          <button class="button button-outline button-small" id="blm-save-log-btn" type="button">Save run log</button>
+        </div>
       </div>
 
       <div class="blm-chart-box">
@@ -944,6 +980,19 @@
       </div>
     </div>
   </div>
+  <div class="blm-collapsed-bar" id="blm-collapsed-bar" role="region" aria-label="Minimized bot live monitor" hidden>
+    <div class="blm-mini-info">
+      <span class="blm-status-pill" id="blm-mini-status-pill">Running</span>
+      <strong class="blm-mini-title" id="blm-mini-title">Bot</strong>
+      <span class="blm-mini-metric" id="blm-mini-pnl">$0.00</span>
+      <span class="blm-mini-metric muted" id="blm-mini-trades">0 trades</span>
+    </div>
+    <div class="blm-mini-actions">
+      <button class="button button-primary button-small" id="blm-expand-btn" type="button">▴ Expand</button>
+      <button class="button button-outline button-small" id="blm-mini-toggle-btn" type="button">Stop</button>
+      <button class="button button-quiet button-small" id="blm-mini-close-btn" type="button" aria-label="Close monitor">✕</button>
+    </div>
+  </div>
   <div class="modal-backdrop trade-detail-backdrop" id="trade-detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="tdm-title">
     <div class="trade-detail-card">
       <div class="tdm-head">
@@ -993,6 +1042,7 @@
   </div>
   <script src="strategy-engine.js"></script>
   <script src="dtrader-chart.js"></script>
+  <script src="bot-log-saver.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

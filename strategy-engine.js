@@ -758,6 +758,39 @@
   }
 
   /**
+   * Clamp a stake value cleanly to an optional [minStake, maxStake] range in currency minor units.
+   * If minStake > maxStake due to caller mismatch, prefers maxStake.
+   *
+   * @param {number} value
+   * @param {Object} [options]
+   * @param {number} [options.minStake=0]
+   * @param {number} [options.maxStake=Infinity]
+   * @param {string} [options.currency='USD']
+   * @returns {number}
+   */
+  function clampStakeToRange(value, { minStake = 0, maxStake = Infinity, currency = 'USD' } = {}) {
+    const curr = String(currency || 'USD').trim().toUpperCase() || 'USD';
+    const raw = Number(value);
+    let clamped = roundCurrency(Number.isFinite(raw) ? Math.max(0, raw) : 0, curr);
+    const minNum = Number(minStake);
+    const maxNum = Number(maxStake);
+    const floor = (minStake != null && minStake !== '' && Number.isFinite(minNum) && minNum > 0)
+      ? roundCurrency(minNum, curr)
+      : 0;
+    const cap = (maxStake != null && maxStake !== '' && Number.isFinite(maxNum) && maxNum > 0)
+      ? roundCurrency(maxNum, curr)
+      : Infinity;
+
+    if (floor > 0 && clamped < floor) {
+      clamped = floor;
+    }
+    if (Number.isFinite(cap) && clamped > cap) {
+      clamped = cap;
+    }
+    return clamped;
+  }
+
+  /**
    * Compute the next cycle's stake based on progression strategy ('fixed', 'paroli', 'smart_recovery').
    *
    * @param {Object} params
@@ -775,6 +808,7 @@
     maxRecoverySteps = 2,
     recoveryStep = 0,
     paroliSteps = 3,
+    minStake = 0,
     maxStake = Infinity,
     currency = 'USD'
   } = {}) {
@@ -786,10 +820,7 @@
       Math.max(0, Number(currentStake != null ? currentStake : base) || 0),
       curr
     );
-    const cap = (maxStake != null && Number.isFinite(Number(maxStake)) && Number(maxStake) > 0)
-      ? Number(maxStake)
-      : Infinity;
-    const cappedBase = roundCurrency(Math.min(base, cap), curr);
+    const clampedBase = clampStakeToRange(base, { minStake, maxStake, currency: curr });
     const ratio = (Number.isFinite(Number(lastPayoutRatio)) && Number(lastPayoutRatio) > 0)
       ? Number(lastPayoutRatio)
       : 1.9;
@@ -799,7 +830,7 @@
       const wins = Math.max(0, Math.floor(Number(consecutiveWins) || 0));
       if (lastOutcome === 'win' && wins < maxSteps) {
         const compounded = currStake * Math.min(2, ratio);
-        const stake = roundCurrency(Math.min(compounded, cap), curr);
+        const stake = clampStakeToRange(compounded, { minStake, maxStake, currency: curr });
         return {
           stake,
           recoveryStep: 0,
@@ -808,7 +839,7 @@
         };
       }
       return {
-        stake: cappedBase,
+        stake: clampedBase,
         recoveryStep: 0,
         paroliStep: 0,
         strategy: 'paroli'
@@ -822,7 +853,7 @@
         const netRate = Math.max(0.25, ratio - 1);
         const loss = Math.max(0, Number(cumulativeLoss) || 0);
         const needed = (loss + base * 0.25) / netRate;
-        const stake = roundCurrency(Math.min(Math.max(base, needed), cap), curr);
+        const stake = clampStakeToRange(Math.max(base, needed), { minStake, maxStake, currency: curr });
         return {
           stake,
           recoveryStep: recStep + 1,
@@ -831,7 +862,7 @@
         };
       }
       return {
-        stake: cappedBase,
+        stake: clampedBase,
         recoveryStep: 0,
         paroliStep: 0,
         strategy: 'smart_recovery'
@@ -839,7 +870,7 @@
     }
 
     return {
-      stake: cappedBase,
+      stake: clampedBase,
       recoveryStep: 0,
       paroliStep: 0,
       strategy: 'fixed'
@@ -1924,6 +1955,7 @@
     runMonteCarloSessions,
     rankScannedPairs,
     getCandidateTickDurations,
+    clampStakeToRange,
     computeNextStake,
     evaluateSessionGuard,
     evaluateEntryTrigger,

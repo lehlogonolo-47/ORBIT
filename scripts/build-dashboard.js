@@ -12,6 +12,7 @@ const files = [
   'app.js',
   'heartbeat-worker.js',
   'strategy-engine.js',
+  'bot-log-saver.js',
   'dtrader-chart.js',
   'execution-drawer.html',
   'execution-drawer.css',

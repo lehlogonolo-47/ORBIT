@@ -80,6 +80,7 @@
   const RISK_CONTROLS_STORAGE_KEY = 'orbit_risk_controls_v1';
   const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 25000];
   const Strategy = window.OrbitStrategy;
+  const LogSaver = window.OrbitLogSaver || null;
   let riskSaveBtnTimer = null;
   let riskControlsSavedAt = 0;
   let sessionRestorePromise = null;
@@ -132,6 +133,8 @@
     takeProfit: 0,
     trailingStop: 0,
     maxConsecutiveLosses: 0,
+    minStakeLimit: 0,
+    maxStakeLimit: 0,
     connected: false,
     connecting: false,
     reconnecting: false,
@@ -150,6 +153,9 @@
     historyFilters: { tab: 'all', source: 'all', result: 'all', period: 'all' },
     liveMonitorBotId: null,
     detailTradeId: null,
+    blmFullscreen: false,
+    blmCollapsed: false,
+    blmSavingLog: false,
     blmChartTab: 'price',
     blmFeedSymbol: '',
     blmFeedSubId: '',
@@ -303,6 +309,8 @@
     stakeStepsWrap: $('#stake-steps-wrap'),
     stakeStepsLabel: $('#stake-steps-label'),
     stakeStepsInput: $('#stake-steps-input'),
+    botMinStakeInput: $('#bot-min-stake-input'),
+    botMaxStakeInput: $('#bot-max-stake-input'),
     manualTradesSection: $('#manual-trades-section'),
     dtraderWorkspace: $('#dtrader-workspace'),
     dtMarketTrigger: $('#dt-market-trigger'),
@@ -383,6 +391,8 @@
     takeProfitInput: $('#take-profit-input'),
     trailingStopInput: $('#trailing-stop-input'),
     maxConsecLossesInput: $('#max-consec-losses-input'),
+    minStakeLimitInput: $('#min-stake-limit-input'),
+    maxStakeLimitInput: $('#max-stake-limit-input'),
     riskCurrencyPrefix: $('#risk-currency-prefix'),
     positionMinus: $('#position-minus'),
     positionPlus: $('#position-plus'),
@@ -425,6 +435,8 @@
     blmStatusPill: $('#blm-status-pill'),
     blmTitle: $('#blm-title'),
     blmSubtitle: $('#blm-subtitle'),
+    blmCollapseBtn: $('#blm-collapse-btn'),
+    blmFullscreenBtn: $('#blm-fullscreen-btn'),
     blmToggleBtn: $('#blm-toggle-btn'),
     blmCloseBtn: $('#blm-close-btn'),
     blmLiveBanner: $('#blm-live-banner'),
@@ -438,6 +450,11 @@
     blmTradesProgress: $('#blm-trades-progress'),
     blmWinRate: $('#blm-win-rate'),
     blmStakeInfo: $('#blm-stake-info'),
+    blmLogBar: $('#blm-log-bar'),
+    blmFolderLabel: $('#blm-folder-label'),
+    blmLogFormat: $('#blm-log-format'),
+    blmFolderBtn: $('#blm-folder-btn'),
+    blmSaveLogBtn: $('#blm-save-log-btn'),
     blmPeakInfo: $('#blm-peak-info'),
     blmChartTabs: $('#blm-chart-tabs'),
     blmTabPrice: $('#blm-tab-price'),
@@ -456,6 +473,14 @@
     blmClosedCount: $('#blm-closed-count'),
     blmClosedBody: $('#blm-closed-body'),
     blmClosedEmpty: $('#blm-closed-empty'),
+    blmCollapsedBar: $('#blm-collapsed-bar'),
+    blmMiniStatusPill: $('#blm-mini-status-pill'),
+    blmMiniTitle: $('#blm-mini-title'),
+    blmMiniPnl: $('#blm-mini-pnl'),
+    blmMiniTrades: $('#blm-mini-trades'),
+    blmExpandBtn: $('#blm-expand-btn'),
+    blmMiniToggleBtn: $('#blm-mini-toggle-btn'),
+    blmMiniCloseBtn: $('#blm-mini-close-btn'),
     tradeDetailModal: $('#trade-detail-modal'),
     tdmStatusPill: $('#tdm-status-pill'),
     tdmTitle: $('#tdm-title'),
@@ -2631,7 +2656,8 @@
           contractType: rec.contractType || '',
           symbol: rec.symbol || '',
           trackPnl: Boolean(rec.trackPnl),
-          cycleId: rec.cycleId || null
+          cycleId: rec.cycleId || null,
+          runNumber: rec.runNumber ?? null
         });
       }
     }
@@ -2671,6 +2697,7 @@
         const bot = state.bots.find((b) => b.id === id);
         if (!bot || bot.status !== 'reconnecting') continue;
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
         bot.stopReason = state.riskLocked ? 'Paused by safety lock' : 'Connection closed';
         bot.stopDetail = state.riskLocked
           ? 'Bot was not auto-resumed because an order was unconfirmed during disconnect. Verify positions and unlock first.'
@@ -2695,6 +2722,7 @@
 
       if (riskBlocked || state.riskLocked || marketClosed || maxTradesReached) {
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
         if (riskBlocked || state.riskLocked) {
           bot.stopReason = bot.stopReason || 'Risk limit reached';
           bot.stopDetail = bot.stopDetail || 'Bot was not auto-resumed because a session risk guard was triggered.';
@@ -3052,6 +3080,7 @@
             legLabel: meta.legLabel,
             trackPnl: meta.trackPnl,
             cycleId: meta.cycleId,
+            runNumber: meta.runNumber ?? (existing && existing.runNumber) ?? null,
             settled: false,
             contractType: contract.contract_type || (existing && existing.contractType) || meta.contractType || 'Contract',
             symbol: contract.underlying || contract.underlying_symbol || (existing && existing.symbol) || meta.symbol || '',
@@ -4220,6 +4249,17 @@
     const { plan, error } = buildDTraderProposalPlan();
     if (error || !plan) return showToast(error || 'Check trade parameters.', 'error');
 
+    const stakeRange = getEffectiveStakeRange(null);
+    if (stakeRange.conflict) {
+      return showToast('Stake range conflict in Risk Controls: minimum stake exceeds maximum stake.', 'error');
+    }
+    if (stakeRange.hasCustomMin && plan.stake < stakeRange.minStake - 1e-9) {
+      return showToast(`Stake is below your Risk Controls minimum (${formatMoney(stakeRange.minStake, stakeRange.currency)}).`, 'error');
+    }
+    if (stakeRange.hasMax && plan.stake > stakeRange.maxStake + 1e-9) {
+      return showToast(`Stake exceeds your Risk Controls maximum (${formatMoney(stakeRange.maxStake, stakeRange.currency)}).`, 'error');
+    }
+
     if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
       return showToast(`Position limit reached (${state.maxPositions}).`, 'error');
     }
@@ -5215,6 +5255,10 @@
     els.lossLimit.min = step;
     if (els.takeProfitInput) els.takeProfitInput.step = step;
     if (els.trailingStopInput) els.trailingStopInput.step = step;
+    if (els.minStakeLimitInput) els.minStakeLimitInput.step = step;
+    if (els.maxStakeLimitInput) els.maxStakeLimitInput.step = step;
+    if (els.botMinStakeInput) els.botMinStakeInput.step = step;
+    if (els.botMaxStakeInput) els.botMaxStakeInput.step = step;
     els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
     updateDTraderTopbar();
@@ -5246,6 +5290,43 @@
     } catch {
       return `${plusPrefix}${amount.toFixed(decimals)} ${code}`;
     }
+  }
+
+  function getEffectiveStakeRange(bot = null) {
+    const curr = state.currency || 'USD';
+    const decimals = getCurrencyDecimals(curr);
+    const brokerMin = decimals <= 2 ? 0.35 : Number(Math.pow(10, -decimals).toFixed(decimals));
+    const globalMin = Number(state.minStakeLimit) > 0 ? Number(state.minStakeLimit) : 0;
+    const globalMax = Number(state.maxStakeLimit) > 0 ? Number(state.maxStakeLimit) : Infinity;
+    const botMin = bot && Number(bot.minStakeLimit) > 0 ? Number(bot.minStakeLimit) : 0;
+    const botMax = bot && Number(bot.maxStakeLimit) > 0 ? Number(bot.maxStakeLimit) : Infinity;
+    const minStake = Math.max(brokerMin, globalMin, botMin);
+    const maxStake = Math.min(globalMax, botMax);
+    const conflict = Number.isFinite(maxStake) && minStake > maxStake;
+    return {
+      brokerMin,
+      minStake,
+      maxStake,
+      hasCustomMin: globalMin > 0 || botMin > 0,
+      hasMax: Number.isFinite(maxStake),
+      conflict,
+      currency: curr
+    };
+  }
+
+  function formatStakeRangeLabel(minVal, maxVal, currency = state.currency || 'USD') {
+    const minNum = Number(minVal) > 0 ? Number(minVal) : 0;
+    const maxNum = Number(maxVal) > 0 && Number.isFinite(Number(maxVal)) ? Number(maxVal) : 0;
+    if (minNum > 0 && maxNum > 0) {
+      return `${formatMoney(minNum, currency)} – ${formatMoney(maxNum, currency)}`;
+    }
+    if (minNum > 0) {
+      return `Min ${formatMoney(minNum, currency)}`;
+    }
+    if (maxNum > 0) {
+      return `Max ${formatMoney(maxNum, currency)}`;
+    }
+    return '';
   }
 
   function updateSummary() {
@@ -5437,8 +5518,40 @@
       const pairNote = bot.tradeMode === 'hedge' && runTrades > 0 ? ` (${Math.floor(runTrades / 2)} pairs)` : '';
       const lifetimeNote = (bot.trades || 0) > runTrades ? ` · ${bot.trades} total` : '';
       count.textContent = `Run: ${runTrades} / ${bot.maxTrades}${pairNote}${lifetimeNote}`;
-      actions.append(toggle, viewLive, edit, remove, count);
-      card.append(top, details, actions);
+      if (bot.trades > 0 || bot.runCount > 0) {
+        const saveLogBtn = document.createElement('button');
+        saveLogBtn.type = 'button';
+        saveLogBtn.className = 'button button-quiet button-small bot-save-log-btn';
+        saveLogBtn.textContent = state.blmSavingLog ? 'Saving…' : 'Save log';
+        saveLogBtn.disabled = !LogSaver || state.blmSavingLog;
+        saveLogBtn.addEventListener('click', () => handleSaveBotRunLog(bot));
+        actions.append(toggle, viewLive, saveLogBtn, edit, remove, count);
+      } else {
+        actions.append(toggle, viewLive, edit, remove, count);
+      }
+      const hasBotRange = Number(bot.minStakeLimit) > 0 || Number(bot.maxStakeLimit) > 0;
+      const hasGlobalRange = Number(state.minStakeLimit) > 0 || Number(state.maxStakeLimit) > 0;
+      let stakeRangeBadge = null;
+      if (hasBotRange || hasGlobalRange) {
+        const range = getEffectiveStakeRange(bot);
+        const labelText = range.conflict
+          ? 'Stake range: Conflict'
+          : formatStakeRangeLabel(
+              range.hasCustomMin ? range.minStake : 0,
+              range.hasMax ? range.maxStake : 0,
+              range.currency
+            );
+        if (labelText) {
+          stakeRangeBadge = document.createElement('div');
+          stakeRangeBadge.className = 'bot-card-stake-range';
+          stakeRangeBadge.textContent = range.conflict ? labelText : `Stake range: ${labelText}`;
+        }
+      }
+      if (stakeRangeBadge) {
+        card.append(top, stakeRangeBadge, details, actions);
+      } else {
+        card.append(top, details, actions);
+      }
       if (!isActiveOrReconnecting && bot.stopDetail) {
         const stopNote = document.createElement('p');
         const sev = ['error', 'warning', 'success', 'neutral'].includes(bot.stopSeverity) ? bot.stopSeverity : 'neutral';
@@ -5480,6 +5593,11 @@
     const triggerParam = Number(els.triggerParamInput && els.triggerParamInput.value) || 3;
     const stakeStrategy = els.stakeStrategy ? els.stakeStrategy.value : 'fixed';
     const stakeSteps = Math.max(1, Math.floor(Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2));
+    const botMinStake = Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0);
+    const botMaxStake = Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0);
+    if (botMinStake > 0 && botMaxStake > 0 && botMinStake > botMaxStake) {
+      return showToast('Bot minimum stake cannot be greater than its maximum stake.', 'error');
+    }
 
     const maxTrades = Number(els.tradeLimit.value);
     const lossLimit = Number(els.lossLimit.value);
@@ -5620,6 +5738,8 @@
       triggerParam,
       stakeStrategy,
       stakeSteps,
+      minStakeLimit: botMinStake,
+      maxStakeLimit: botMaxStake,
       consecutiveWins: 0,
       consecutiveLosses: 0,
       cumulativeLoss: 0,
@@ -5648,6 +5768,11 @@
       ...nextConfig,
       trades: 0,
       runTrades: 0,
+      runCount: 0,
+      activeRunNumber: 0,
+      runStartedAt: 0,
+      runEndedAt: 0,
+      runStartingStake: effectiveStake,
       openPositions: 0,
       status: 'stopped',
       runId: 0,
@@ -5783,17 +5908,28 @@
   }
 
   function getBotLegStakes(bot) {
-    if (bot.tradeMode !== 'hedge') return { legA: bot.stake, legB: 0, total: bot.stake };
-    if (bot.asymmetricStake) {
-      const split = Strategy.splitPairStake(bot.stake, state.currency || 'USD', bot.legAStake, bot.legBStake);
-      if (split.valid) return split;
+    const range = getEffectiveStakeRange(bot);
+    if (bot.tradeMode !== 'hedge') {
+      const singleStake = (!range.conflict && (range.hasCustomMin || range.hasMax))
+        ? Strategy.clampStakeToRange(bot.stake, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency })
+        : bot.stake;
+      return { legA: singleStake, legB: 0, total: singleStake };
     }
-    const split = Strategy.splitPairStake(bot.stake, state.currency || 'USD');
-    return split.valid ? split : { legA: roundCurrency(bot.stake / 2), legB: roundCurrency(bot.stake / 2), total: bot.stake };
+    const split = bot.asymmetricStake
+      ? Strategy.splitPairStake(bot.stake, range.currency, bot.legAStake, bot.legBStake)
+      : Strategy.splitPairStake(bot.stake, range.currency);
+    let legA = split.valid ? split.legA : roundCurrency(bot.stake / 2, range.currency);
+    let legB = split.valid ? split.legB : roundCurrency(bot.stake / 2, range.currency);
+    if (!range.conflict && (range.hasCustomMin || range.hasMax)) {
+      legA = Strategy.clampStakeToRange(legA, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency });
+      legB = Strategy.clampStakeToRange(legB, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency });
+    }
+    return { legA, legB, total: Strategy.roundCurrency(legA + legB, range.currency) };
   }
 
   function applyBotCycleStakeUpdate(bot, cycleNetPnl, cycleStakeTotal, cyclePayoutTotal) {
     const curr = state.currency || 'USD';
+    const range = getEffectiveStakeRange(bot);
     const outcome = cycleNetPnl > 0 ? 'win' : 'loss';
     if (outcome === 'win') {
       bot.consecutiveWins += 1;
@@ -5810,6 +5946,7 @@
       bot.lastPayoutRatio = Number((cyclePayoutTotal / cycleStakeTotal).toFixed(4));
     }
 
+    const isHedge = bot.tradeMode === 'hedge';
     const next = Strategy.computeNextStake({
       strategy: bot.stakeStrategy || 'fixed',
       baseStake: bot.baseStake,
@@ -5822,16 +5959,27 @@
       maxRecoverySteps: bot.stakeSteps || 2,
       recoveryStep: bot.recoveryStep || 0,
       paroliSteps: bot.stakeSteps || 3,
+      minStake: isHedge ? range.minStake * 2 : range.minStake,
+      maxStake: isHedge ? (Number.isFinite(range.maxStake) ? range.maxStake * 2 : Infinity) : range.maxStake,
       currency: curr
     });
     const prevBase = bot.baseStake || 1;
     bot.stake = next.stake;
     bot.recoveryStep = next.recoveryStep;
     bot.paroliStep = next.paroliStep;
-    if (bot.asymmetricStake && bot.tradeMode === 'hedge' && prevBase > 0) {
+    if (bot.asymmetricStake && isHedge && prevBase > 0) {
       const ratio = bot.stake / prevBase;
-      bot.legAStake = Strategy.roundCurrency(bot.baseLegAStake * ratio, curr);
-      bot.legBStake = Strategy.roundCurrency(bot.baseLegBStake * ratio, curr);
+      bot.legAStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegAStake * ratio, curr), {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: curr
+      });
+      bot.legBStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegBStake * ratio, curr), {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: curr
+      });
+      bot.stake = Strategy.roundCurrency(bot.legAStake + bot.legBStake, curr);
     }
   }
 
@@ -5845,6 +5993,22 @@
     const limit = Number(els.lossLimit.value);
     if (!Number.isFinite(limit) || limit <= 0) return showToast('Set a session loss limit greater than zero before starting a bot.', 'error');
     readRiskControlsFromInputs();
+    const stakeRange = getEffectiveStakeRange(bot);
+    if (stakeRange.conflict) {
+      return showToast('Stake range conflict: minimum stake exceeds maximum stake. Check Risk Controls or Edit Bot.', 'error');
+    }
+    if (bot.tradeMode !== 'hedge') {
+      bot.stake = Strategy.clampStakeToRange(bot.stake, {
+        minStake: stakeRange.minStake,
+        maxStake: stakeRange.maxStake,
+        currency: stakeRange.currency
+      });
+    } else {
+      const clampedLegs = getBotLegStakes(bot);
+      bot.legAStake = clampedLegs.legA;
+      bot.legBStake = clampedLegs.legB;
+      bot.stake = clampedLegs.total;
+    }
     if (checkSessionRiskGuard(true)) {
       renderBots();
       return;
@@ -5927,6 +6091,11 @@
     bot.cyclePayoutTotal = 0;
     bot.runId = (bot.runId || 0) + 1;
     const runId = bot.runId;
+    bot.runCount = (bot.runCount || 0) + 1;
+    bot.activeRunNumber = bot.runCount;
+    bot.runStartedAt = Date.now();
+    bot.runEndedAt = 0;
+    bot.runStartingStake = bot.stake;
     bot.status = 'running';
     bot.stopReason = '';
     bot.stopDetail = '';
@@ -6050,6 +6219,19 @@
       throw new Error(`Global open-position limit requires ${count} free slot${count === 1 ? '' : 's'}.`);
     }
 
+    const range = getEffectiveStakeRange(bot);
+    if (range.conflict) {
+      throw new Error('Stake range conflict: minimum stake exceeds maximum stake.');
+    }
+    const clampedPlans = plans.map((plan) => ({
+      ...plan,
+      stake: Strategy.clampStakeToRange(plan.stake, {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: range.currency
+      })
+    }));
+
     let reservedGlobal = count;
     let reservedBot = count;
     state.pendingPurchases += reservedGlobal;
@@ -6065,7 +6247,7 @@
       const prefetchedQuotes = options && options.prefetchedQuotes;
       const canReuse = Boolean(prefetchedQuotes && (Date.now() - (prefetchedQuotes.fetchedAt || 0)) < 4000);
       const usedPrefetch = { A: false, B: false };
-      const quotes = await Promise.all(plans.map((plan) => {
+      const quotes = await Promise.all(clampedPlans.map((plan) => {
         const legKey = plan.legKey || plan.leg;
         const cached = (canReuse && (legKey === 'A' || legKey === 'B') && !usedPrefetch[legKey])
           ? prefetchedQuotes[legKey]
@@ -6179,6 +6361,7 @@
           state.contracts.set(contractId, {
             contractId,
             botId: bot.id,
+            runNumber: bot.activeRunNumber || bot.runCount || 1,
             settled: false,
             trackPnl: true,
             manual: false,
@@ -6403,9 +6586,18 @@
     if (state.openPositions + state.pendingPurchases + batchCount > state.maxPositions) {
       throw new Error(`Global position limit requires ${batchCount} free slot${batchCount === 1 ? '' : 's'}.`);
     }
+    const range = getEffectiveStakeRange(bot);
+    if (range.conflict) {
+      throw new Error('Stake range conflict: minimum stake exceeds maximum stake.');
+    }
+    const clampedStake = Strategy.clampStakeToRange(bot.stake, {
+      minStake: range.minStake,
+      maxStake: range.maxStake,
+      currency: range.currency
+    });
     const plans = [];
     for (let i = 0; i < batchCount; i += 1) {
-      plans.push(buildBotLegPlan(bot, null, bot.stake));
+      plans.push(buildBotLegPlan(bot, null, clampedStake));
     }
     await fireParallelBotOrders(bot, runId, plans);
   }
@@ -6571,6 +6763,7 @@
     const sev = ['error', 'warning', 'success', 'neutral'].includes(severity) ? severity : 'neutral';
     bot.runId = (bot.runId || 0) + 1;
     bot.status = 'stopped';
+    if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
     bot.stopReason = reasonText;
     bot.stopDetail = detailText;
     bot.stopSeverity = sev;
@@ -6591,6 +6784,7 @@
       if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
         bot.stopReason = reasonText;
         bot.stopDetail = detailText;
         bot.stopSeverity = sev;
@@ -6840,6 +7034,8 @@
       sourceLabel: record.botId ? (bot ? bot.name : 'Bot') : 'Manual',
       botId: record.botId || null,
       botName: bot ? bot.name : '',
+      runNumber: record.runNumber ?? null,
+      leg: record.leg ?? null,
       symbol: record.symbol || '',
       symbolName: record.symbolName || getSymbolLabel(record.symbol),
       contractType: record.contractType || 'Contract',
@@ -7120,6 +7316,7 @@
       if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
         if (state.manualDisconnect) {
           bot.stopReason = 'Disconnected manually';
           bot.stopDetail = 'Stopped manually when disconnecting from Deriv.';
@@ -7181,6 +7378,7 @@
     updateSummary();
     updateActiveNavigation();
     renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     if (state.dt.initialized && els.manualTradesSection && !els.manualTradesSection.hidden) {
       subscribeDTraderFeed();
     }
@@ -7209,6 +7407,8 @@
     if (els.takeProfitInput) els.takeProfitInput.value = String(state.takeProfit);
     if (els.trailingStopInput) els.trailingStopInput.value = String(state.trailingStop);
     if (els.maxConsecLossesInput) els.maxConsecLossesInput.value = String(state.maxConsecutiveLosses);
+    if (els.minStakeLimitInput) els.minStakeLimitInput.value = String(state.minStakeLimit || 0);
+    if (els.maxStakeLimitInput) els.maxStakeLimitInput.value = String(state.maxStakeLimit || 0);
     if (els.maxPositionsInput) els.maxPositionsInput.value = String(state.maxPositions);
     if (els.positionLimit) els.positionLimit.textContent = String(state.maxPositions);
   }
@@ -7261,6 +7461,17 @@
           if (Number.isFinite(maxConsecutiveLosses) && maxConsecutiveLosses >= 0) {
             state.maxConsecutiveLosses = Math.max(0, Math.min(50, Math.floor(maxConsecutiveLosses)));
           }
+          const minStakeLimit = Number(parsed.minStakeLimit);
+          if (Number.isFinite(minStakeLimit) && minStakeLimit >= 0) {
+            state.minStakeLimit = minStakeLimit;
+          }
+          const maxStakeLimit = Number(parsed.maxStakeLimit);
+          if (Number.isFinite(maxStakeLimit) && maxStakeLimit >= 0) {
+            state.maxStakeLimit = maxStakeLimit;
+          }
+          if (state.minStakeLimit > 0 && state.maxStakeLimit > 0 && state.minStakeLimit > state.maxStakeLimit) {
+            state.maxStakeLimit = 0;
+          }
           const savedAt = Number(parsed.savedAt);
           if (Number.isFinite(savedAt) && savedAt > 0) {
             riskControlsSavedAt = savedAt;
@@ -7288,12 +7499,21 @@
       ? Math.max(1, Math.min(20, Math.floor(rawPositions)))
       : state.maxPositions;
 
+    const minStakeVal = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+    const maxStakeVal = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
+    if (minStakeVal > 0 && maxStakeVal > 0 && minStakeVal > maxStakeVal) {
+      showToast('Minimum stake limit cannot be greater than maximum stake limit.', 'error');
+      if (els.minStakeLimitInput) els.minStakeLimitInput.focus();
+      return false;
+    }
+
     readRiskControlsFromInputs();
     state.lossLimit = lossVal;
     state.maxPositions = clampedPositions;
     syncRiskControlInputsFromState();
     updateSummary();
     renderOpenContracts();
+    renderBots();
 
     const savedAt = Date.now();
     const payload = {
@@ -7302,6 +7522,8 @@
       takeProfit: state.takeProfit,
       trailingStop: state.trailingStop,
       maxConsecutiveLosses: state.maxConsecutiveLosses,
+      minStakeLimit: state.minStakeLimit,
+      maxStakeLimit: state.maxStakeLimit,
       savedAt
     };
 
@@ -7326,10 +7548,11 @@
           }
         }, 1800);
       }
+      const stakeRangeNote = formatStakeRangeLabel(state.minStakeLimit, state.maxStakeLimit);
       showToast('Risk controls saved.', 'success');
       logActivity(
         'Risk controls saved',
-        `Loss limit ${state.lossLimit}, max positions ${state.maxPositions}${state.takeProfit ? ', take profit ' + state.takeProfit : ''}${state.trailingStop ? ', trailing lock ' + state.trailingStop : ''}${state.maxConsecutiveLosses ? ', max streak ' + state.maxConsecutiveLosses : ''}.`
+        `Loss limit ${state.lossLimit}, max positions ${state.maxPositions}${state.takeProfit ? ', take profit ' + state.takeProfit : ''}${state.trailingStop ? ', trailing lock ' + state.trailingStop : ''}${state.maxConsecutiveLosses ? ', max streak ' + state.maxConsecutiveLosses : ''}${stakeRangeNote ? ', stake range ' + stakeRangeNote : ''}.`
       );
     }
 
@@ -7343,6 +7566,8 @@
     state.takeProfit = Math.max(0, Number(els.takeProfitInput && els.takeProfitInput.value) || 0);
     state.trailingStop = Math.max(0, Number(els.trailingStopInput && els.trailingStopInput.value) || 0);
     state.maxConsecutiveLosses = Math.max(0, Math.floor(Number(els.maxConsecLossesInput && els.maxConsecLossesInput.value) || 0));
+    state.minStakeLimit = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+    state.maxStakeLimit = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
   }
 
   function checkSessionRiskGuard(triggerToast = true) {
@@ -7956,6 +8181,8 @@
       triggerParam: tpl.triggerParam ?? 3,
       stakeStrategy: tpl.stakeStrategy || 'fixed',
       stakeSteps: tpl.stakeSteps ?? 2,
+      minStakeLimit: Number(tpl.minStakeLimit) > 0 ? Number(tpl.minStakeLimit) : 0,
+      maxStakeLimit: Number(tpl.maxStakeLimit) > 0 ? Number(tpl.maxStakeLimit) : 0,
       consecutiveWins: 0,
       consecutiveLosses: 0,
       cumulativeLoss: 0,
@@ -7968,6 +8195,11 @@
       maxTrades: tpl.maxTrades || 30,
       trades: 0,
       runTrades: 0,
+      runCount: 0,
+      activeRunNumber: 0,
+      runStartedAt: 0,
+      runEndedAt: 0,
+      runStartingStake: totalStake,
       openPositions: 0,
       status: 'stopped',
       runId: 0,
@@ -8049,8 +8281,10 @@
     updateAdvancedOptionsUI(false);
     if (els.triggerParamInput && config.triggerParam != null) els.triggerParamInput.value = String(config.triggerParam);
     if (els.stakeStepsInput && config.stakeSteps != null) els.stakeStepsInput.value = String(config.stakeSteps);
+    if (els.botMinStakeInput) els.botMinStakeInput.value = Number(config.minStakeLimit) > 0 ? String(config.minStakeLimit) : '';
+    if (els.botMaxStakeInput) els.botMaxStakeInput.value = Number(config.maxStakeLimit) > 0 ? String(config.maxStakeLimit) : '';
     if (openAdvancedIfNonDefault && els.advancedBotOptions) {
-      if (entryTrigger !== 'immediate' || stakeStrategy !== 'fixed') {
+      if (entryTrigger !== 'immediate' || stakeStrategy !== 'fixed' || Number(config.minStakeLimit) > 0 || Number(config.maxStakeLimit) > 0) {
         els.advancedBotOptions.open = true;
       }
     }
@@ -8246,6 +8480,8 @@
         triggerParam: Number.isFinite(Number(cfg.triggerParam)) ? Number(cfg.triggerParam) : 3,
         stakeStrategy: ['fixed', 'paroli', 'smart_recovery'].includes(cfg.stakeStrategy) ? cfg.stakeStrategy : 'fixed',
         stakeSteps: Math.max(1, Math.min(10, Math.floor(Number(cfg.stakeSteps) || 2))),
+        minStakeLimit: Math.max(0, Number(cfg.minStakeLimit) || 0),
+        maxStakeLimit: Math.max(0, Number(cfg.maxStakeLimit) || 0),
         maxTrades: Math.max(1, Math.min(500, Math.floor(Number(cfg.maxTrades) || 20)))
       }
     };
@@ -8322,6 +8558,8 @@
       triggerParam: Number(els.triggerParamInput && els.triggerParamInput.value) || 3,
       stakeStrategy: els.stakeStrategy ? els.stakeStrategy.value : 'fixed',
       stakeSteps: Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2,
+      minStakeLimit: Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0),
+      maxStakeLimit: Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0),
       maxTrades: Number(els.tradeLimit.value) || 10
     };
   }
@@ -8518,6 +8756,7 @@
         els.histRefreshButton.textContent = 'Sync Deriv history';
       }
       renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     }
   }
 
@@ -8937,14 +9176,249 @@
     });
   }
 
+  function buildBotRunLogPayload(bot) {
+    const curr = state.currency || 'USD';
+    const allBotTrades = [...state.closedTradeHistory.values()]
+      .filter((t) => t && t.botId === bot.id)
+      .sort((a, b) => (Number(a.purchaseTime || a.sellTime || 0) - Number(b.purchaseTime || b.sellTime || 0)));
+
+    const runNumber = bot.activeRunNumber || bot.runCount || 1;
+    let runTrades = bot.activeRunNumber > 0
+      ? allBotTrades.filter((t) => t.runNumber === bot.activeRunNumber)
+      : allBotTrades;
+    if (runTrades.length === 0 && allBotTrades.length > 0) {
+      runTrades = allBotTrades;
+    }
+
+    let wins = 0;
+    let losses = 0;
+    let netPnl = 0;
+    let peakPnl = 0;
+    for (const t of runTrades) {
+      const profit = toFiniteNum(t.profit) ?? 0;
+      netPnl = Strategy.roundCurrency(netPnl + profit, curr);
+      peakPnl = Math.max(peakPnl, netPnl);
+      if (t.status === 'won' || (t.status !== 'lost' && profit > 0)) {
+        wins += 1;
+      } else if (t.status === 'lost' || profit < 0) {
+        losses += 1;
+      }
+    }
+    const tradesCount = runTrades.length;
+    const totalDecided = wins + losses;
+    const winRatePct = totalDecided > 0 ? (wins / totalDecided) * 100 : 0;
+
+    return {
+      exportedAt: new Date().toISOString(),
+      account: {
+        id: state.connectedAccountId || (state.account && getAccountId(state.account)) || '',
+        type: state.account ? getAccountType(state.account) : '',
+        currency: curr
+      },
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        symbol: bot.symbol,
+        symbolName: bot.symbolName,
+        tradeMode: bot.tradeMode,
+        pairType: bot.pairType,
+        contractType: bot.contractType,
+        hedgeContractType: bot.hedgeContractType || (bot.tradeMode === 'hedge' && !String(bot.contractType || '').includes('+') ? (bot.contractTypeB || (bot.pairContracts && bot.pairContracts.B) || '') : ''),
+        duration: bot.duration,
+        durationUnit: bot.durationUnit,
+        barrier: bot.barrier || '',
+        higherBarrier: bot.higherBarrier || '',
+        lowerBarrier: bot.lowerBarrier || '',
+        higherBarrierTwo: bot.higherBarrierTwo || '',
+        lowerBarrierTwo: bot.lowerBarrierTwo || '',
+        batchCount: bot.batchCount || 1,
+        autoOptimizeTicks: Boolean(bot.autoOptimizeTicks),
+        entryTrigger: bot.entryTrigger || 'immediate',
+        triggerParam: bot.triggerParam,
+        hedgeCycle: bot.hedgeCycle || 'synchronized',
+        stakeStrategy: bot.stakeStrategy || 'fixed',
+        stakeSteps: bot.stakeSteps,
+        baseStake: bot.baseStake,
+        activeStake: bot.stake,
+        minStakeLimit: bot.minStakeLimit || 0,
+        maxStakeLimit: bot.maxStakeLimit || 0,
+        maxTrades: bot.maxTrades || 0,
+        status: bot.status,
+        stopReason: bot.stopReason || '',
+        stopDetail: bot.stopDetail || ''
+      },
+      run: {
+        runNumber,
+        totalRuns: bot.runCount || 1,
+        startedAt: bot.runStartedAt || null,
+        endedAt: bot.runEndedAt || (bot.status === 'stopped' ? Date.now() : null),
+        tradesCount,
+        wins,
+        losses,
+        winRatePct,
+        netPnl,
+        peakPnl,
+        startingStake: bot.runStartingStake || bot.baseStake || bot.stake,
+        finalStake: bot.stake,
+        lifetimeTrades: bot.trades || allBotTrades.length,
+        lifetimeWins: bot.wins || 0,
+        lifetimeLosses: bot.losses || 0,
+        lifetimePnl: bot.realizedPnl || 0
+      },
+      riskControls: {
+        lossLimit: state.lossLimit,
+        maxPositions: state.maxPositions,
+        minStakeLimit: state.minStakeLimit || 0,
+        maxStakeLimit: state.maxStakeLimit || 0,
+        takeProfit: state.takeProfit || 0,
+        trailingStop: state.trailingStop || 0,
+        maxConsecutiveLosses: state.maxConsecutiveLosses || 0
+      },
+      trades: runTrades.map((t, idx) => ({
+        index: idx + 1,
+        contractId: t.contractId || '',
+        leg: t.leg ?? null,
+        contractType: t.contractType || '',
+        symbol: t.symbol || bot.symbol || '',
+        duration: t.duration ?? null,
+        durationUnit: t.durationUnit || '',
+        stake: t.stake ?? t.buyPrice ?? 0,
+        payout: t.payout ?? 0,
+        profit: t.profit ?? 0,
+        status: t.status || '',
+        entrySpot: t.entrySpot ?? t.entryPrice ?? null,
+        exitSpot: t.exitSpot ?? t.exitPrice ?? t.currentSpot ?? null,
+        purchaseTime: t.purchaseTime ?? t.dateStart ?? null,
+        sellTime: t.sellTime ?? t.exitEpoch ?? null,
+        longcode: t.longcode || ''
+      }))
+    };
+  }
+
+  async function refreshLogFolderLabel() {
+    if (!els.blmFolderLabel) return;
+    if (!LogSaver || !LogSaver.supportsDirectoryPicker()) {
+      els.blmFolderLabel.textContent = 'Saves to device Downloads';
+      if (els.blmFolderBtn) els.blmFolderBtn.hidden = true;
+      return;
+    }
+    if (els.blmFolderBtn) els.blmFolderBtn.hidden = false;
+    try {
+      const folderName = await LogSaver.getSavedFolderName();
+      els.blmFolderLabel.textContent = folderName
+        ? `Default folder: ${folderName}`
+        : 'Default folder: Pick on first save';
+    } catch {
+      els.blmFolderLabel.textContent = 'Default folder: Pick on first save';
+    }
+  }
+
+  async function handleChangeLogFolder() {
+    if (!LogSaver || !LogSaver.supportsDirectoryPicker()) return;
+    try {
+      const picked = await LogSaver.pickDefaultFolder();
+      await refreshLogFolderLabel();
+      showToast(`Default log folder set to "${picked.folderName}".`, 'success');
+      logActivity('Log folder updated', `Bot run logs will save to "${picked.folderName}".`);
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      showToast((error && error.message) || 'Could not select folder.', 'error');
+    }
+  }
+
+  async function handleSaveBotRunLog(bot, { formatOverride } = {}) {
+    if (!bot || !LogSaver || state.blmSavingLog) return;
+    state.blmSavingLog = true;
+    const syncSaveLogButtons = (saving) => {
+      if (els.blmSaveLogBtn) {
+        els.blmSaveLogBtn.disabled = saving || !LogSaver;
+        els.blmSaveLogBtn.textContent = saving ? 'Saving…' : 'Save run log';
+      }
+      if (els.botList) {
+        for (const btn of els.botList.querySelectorAll('.bot-save-log-btn')) {
+          btn.disabled = saving || !LogSaver;
+          btn.textContent = saving ? 'Saving…' : 'Save log';
+        }
+      }
+    };
+    syncSaveLogButtons(true);
+    try {
+      const format = formatOverride || (els.blmLogFormat && els.blmLogFormat.value) || 'txt';
+      const payload = buildBotRunLogPayload(bot);
+      const result = await LogSaver.saveBotRunLog(payload, { format });
+      if (result && result.cancelled) return;
+      if (result && result.saved) {
+        await refreshLogFolderLabel();
+        const msg = result.mode === 'folder'
+          ? `Saved ${result.filename} to "${result.folderName}".`
+          : `Downloaded ${result.filename} to Downloads.`;
+        showToast(msg, 'success');
+        logActivity('Run log saved', msg);
+      }
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      showToast((error && error.message) || 'Could not save bot run log.', 'error');
+    } finally {
+      state.blmSavingLog = false;
+      syncSaveLogButtons(false);
+    }
+  }
+
+  function setBotLiveFullscreen(nextFullscreen) {
+    state.blmFullscreen = Boolean(nextFullscreen);
+    if (els.botLiveModal) {
+      els.botLiveModal.classList.toggle('is-fullscreen', state.blmFullscreen);
+    }
+    if (els.blmFullscreenBtn) {
+      els.blmFullscreenBtn.setAttribute('aria-pressed', String(state.blmFullscreen));
+      els.blmFullscreenBtn.textContent = state.blmFullscreen ? '⤡ Exit fullscreen' : '⤢ Fullscreen';
+    }
+    window.requestAnimationFrame(() => {
+      if (botLiveChart && state.blmChartTab === 'price' && !state.blmCollapsed && els.botLiveModal && !els.botLiveModal.hidden) {
+        botLiveChart.resize();
+      }
+      renderBotLiveMonitor();
+    });
+  }
+
+  function setBotLiveCollapsed(nextCollapsed) {
+    state.blmCollapsed = Boolean(nextCollapsed);
+    if (state.blmCollapsed) {
+      if (state.blmFullscreen) {
+        state.blmFullscreen = false;
+        if (els.botLiveModal) els.botLiveModal.classList.remove('is-fullscreen');
+        if (els.blmFullscreenBtn) {
+          els.blmFullscreenBtn.setAttribute('aria-pressed', 'false');
+          els.blmFullscreenBtn.textContent = '⤢ Fullscreen';
+        }
+      }
+      if (els.botLiveModal) els.botLiveModal.hidden = true;
+      if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = !state.liveMonitorBotId;
+      renderBotLiveMonitor();
+    } else {
+      if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
+      if (state.liveMonitorBotId && els.botLiveModal) {
+        els.botLiveModal.hidden = false;
+        renderBotLiveMonitor();
+        window.requestAnimationFrame(() => {
+          if (botLiveChart && state.blmChartTab === 'price') botLiveChart.resize();
+          renderBotLiveMonitor();
+        });
+      }
+    }
+  }
+
   function openBotLiveMonitor(botId) {
     const bot = state.bots.find((item) => item.id === botId);
     if (!bot || !els.botLiveModal) return;
     state.liveMonitorBotId = bot.id;
+    state.blmCollapsed = false;
+    if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
     els.botLiveModal.hidden = false;
     setBotLiveChartTab(state.blmChartTab || 'price');
     renderBotLiveMonitor();
     subscribeBotLiveChartFeed(bot.symbol);
+    refreshLogFolderLabel().catch(() => {});
     window.requestAnimationFrame(() => {
       if (botLiveChart && state.blmChartTab === 'price') botLiveChart.resize();
       if (els.blmCloseBtn) els.blmCloseBtn.focus();
@@ -8957,11 +9431,22 @@
     state.blmFeedSymbol = '';
     state.blmLastPrice = null;
     state.liveMonitorBotId = null;
-    if (els.botLiveModal) els.botLiveModal.hidden = true;
+    state.blmFullscreen = false;
+    state.blmCollapsed = false;
+    if (els.botLiveModal) {
+      els.botLiveModal.classList.remove('is-fullscreen');
+      els.botLiveModal.hidden = true;
+    }
+    if (els.blmFullscreenBtn) {
+      els.blmFullscreenBtn.setAttribute('aria-pressed', 'false');
+      els.blmFullscreenBtn.textContent = '⤢ Fullscreen';
+    }
+    if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
   }
 
   function renderBotLiveMonitor() {
-    if (!els.botLiveModal || els.botLiveModal.hidden || !state.liveMonitorBotId) return;
+    if (!state.liveMonitorBotId) return;
+    if ((!els.botLiveModal || els.botLiveModal.hidden) && !state.blmCollapsed) return;
     const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
     if (!bot) {
       closeBotLiveMonitor();
@@ -8988,13 +9473,48 @@
     const winRatePct = totalClosed > 0 ? ((bot.wins || 0) / totalClosed) * 100 : 0;
 
     const isActiveOrReconnecting = bot.status === 'running' || bot.status === 'reconnecting';
+    const statusLabel = bot.status === 'running'
+      ? 'Running'
+      : bot.status === 'reconnecting'
+        ? 'Reconnecting…'
+        : (bot.status === 'paused' ? 'Paused' : 'Stopped');
+    const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
+    const runTrades = bot.runTrades || 0;
+
+    if (els.blmMiniStatusPill) {
+      els.blmMiniStatusPill.className = `blm-status-pill ${isActiveOrReconnecting ? 'is-running' : 'is-stopped'}`;
+      els.blmMiniStatusPill.textContent = statusLabel;
+    }
+    if (els.blmMiniTitle) els.blmMiniTitle.textContent = bot.name;
+    if (els.blmMiniPnl) {
+      els.blmMiniPnl.textContent = formatMoney(netPnl, curr, true);
+      els.blmMiniPnl.classList.toggle('is-pos', netPnl > 0);
+      els.blmMiniPnl.classList.toggle('is-neg', netPnl < 0);
+    }
+    if (els.blmMiniTrades) {
+      els.blmMiniTrades.textContent = `${runTrades} / ${bot.maxTrades || 0} trades`;
+    }
+    if (els.blmMiniToggleBtn) {
+      if (settling) {
+        els.blmMiniToggleBtn.textContent = 'Settling…';
+        els.blmMiniToggleBtn.disabled = true;
+      } else if (!isActiveOrReconnecting && bot.starting) {
+        els.blmMiniToggleBtn.textContent = 'Starting…';
+        els.blmMiniToggleBtn.disabled = true;
+      } else if (isActiveOrReconnecting) {
+        els.blmMiniToggleBtn.textContent = 'Stop';
+        els.blmMiniToggleBtn.disabled = false;
+      } else {
+        els.blmMiniToggleBtn.textContent = 'Start';
+        els.blmMiniToggleBtn.disabled = !state.connected || !state.sessionReady || state.riskLocked || !state.currency;
+      }
+    }
+
+    if (state.blmCollapsed || !els.botLiveModal || els.botLiveModal.hidden) return;
+
     if (els.blmStatusPill) {
       els.blmStatusPill.className = `blm-status-pill ${isActiveOrReconnecting ? 'is-running' : 'is-stopped'}`;
-      els.blmStatusPill.textContent = bot.status === 'running'
-        ? 'Running'
-        : bot.status === 'reconnecting'
-          ? 'Reconnecting…'
-          : (bot.status === 'paused' ? 'Paused' : 'Stopped');
+      els.blmStatusPill.textContent = statusLabel;
     }
     if (els.blmTitle) els.blmTitle.textContent = bot.name;
     if (els.blmSubtitle) {
@@ -9005,7 +9525,6 @@
     }
 
     if (els.blmToggleBtn) {
-      const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
       if (settling) {
         els.blmToggleBtn.textContent = 'Settling…';
         els.blmToggleBtn.disabled = true;
@@ -9021,6 +9540,14 @@
       }
       els.blmToggleBtn.classList.toggle('button-danger', isActiveOrReconnecting);
       els.blmToggleBtn.classList.toggle('button-dark', !isActiveOrReconnecting);
+    }
+
+    if (els.blmSaveLogBtn) {
+      const highlightSave = bot.status === 'stopped' && (bot.trades > 0 || bot.runCount > 0);
+      els.blmSaveLogBtn.classList.toggle('blm-save-log-highlight', highlightSave);
+      if (!state.blmSavingLog) {
+        els.blmSaveLogBtn.disabled = !LogSaver;
+      }
     }
 
     if (isActiveOrReconnecting) {
@@ -9070,7 +9597,6 @@
       els.blmFloatingPnl.classList.toggle('positive', floatingPnl > 0);
       els.blmFloatingPnl.classList.toggle('negative', floatingPnl < 0);
     }
-    const runTrades = bot.runTrades || 0;
     const pairNote = bot.tradeMode === 'hedge' && runTrades > 0 ? ` (${Math.floor(runTrades / 2)} pairs)` : '';
     if (els.blmTradesText) els.blmTradesText.textContent = `Run: ${runTrades} / ${bot.maxTrades || 0}${pairNote}`;
     if (els.blmTradesProgress) {
@@ -9676,6 +10202,7 @@
       });
     } else if (normalized === 'history') {
       renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
       if (state.connected && !state.historySynced && !state.historyLoading) {
         syncDerivProfitTable(true).catch(() => {});
       }
@@ -9951,6 +10478,10 @@
         return;
       }
       if (state.liveMonitorBotId && els.botLiveModal && !els.botLiveModal.hidden) {
+        if (state.blmFullscreen) {
+          setBotLiveFullscreen(false);
+          return;
+        }
         closeBotLiveMonitor();
       }
     }
@@ -9967,6 +10498,7 @@
       btn.addEventListener('click', () => {
         state.historyFilters.tab = btn.dataset.histTab || 'all';
         renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
       });
     }
   }
@@ -9974,20 +10506,35 @@
     els.histSourceFilter.addEventListener('change', () => {
       state.historyFilters.source = els.histSourceFilter.value || 'all';
       renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     });
   }
   if (els.histResultFilter) {
     els.histResultFilter.addEventListener('change', () => {
       state.historyFilters.result = els.histResultFilter.value || 'all';
       renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     });
   }
   if (els.histPeriodFilter) {
     els.histPeriodFilter.addEventListener('change', () => {
       state.historyFilters.period = els.histPeriodFilter.value || 'all';
       renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     });
   }
+  function toggleLiveMonitorBot() {
+    if (!state.liveMonitorBotId) return;
+    const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+    if (!bot) return;
+    if (bot.status === 'running' || bot.status === 'reconnecting') {
+      stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral');
+    } else {
+      startBot(bot);
+    }
+    renderBotLiveMonitor();
+  }
+
   if (els.blmCloseBtn) {
     els.blmCloseBtn.addEventListener('click', closeBotLiveMonitor);
   }
@@ -9997,14 +10544,31 @@
     });
   }
   if (els.blmToggleBtn) {
-    els.blmToggleBtn.addEventListener('click', () => {
-      if (!state.liveMonitorBotId) return;
+    els.blmToggleBtn.addEventListener('click', toggleLiveMonitorBot);
+  }
+  if (els.blmFullscreenBtn) {
+    els.blmFullscreenBtn.addEventListener('click', () => setBotLiveFullscreen(!state.blmFullscreen));
+  }
+  if (els.blmCollapseBtn) {
+    els.blmCollapseBtn.addEventListener('click', () => setBotLiveCollapsed(true));
+  }
+  if (els.blmExpandBtn) {
+    els.blmExpandBtn.addEventListener('click', () => setBotLiveCollapsed(false));
+  }
+  if (els.blmMiniCloseBtn) {
+    els.blmMiniCloseBtn.addEventListener('click', closeBotLiveMonitor);
+  }
+  if (els.blmMiniToggleBtn) {
+    els.blmMiniToggleBtn.addEventListener('click', toggleLiveMonitorBot);
+  }
+  if (els.blmSaveLogBtn) {
+    els.blmSaveLogBtn.addEventListener('click', () => {
       const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
-      if (!bot) return;
-      if (bot.status === 'running' || bot.status === 'reconnecting') stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral');
-      else startBot(bot);
-      renderBotLiveMonitor();
+      if (bot) handleSaveBotRunLog(bot);
     });
+  }
+  if (els.blmFolderBtn) {
+    els.blmFolderBtn.addEventListener('click', handleChangeLogFolder);
   }
   if (els.blmUnlockBtn) {
     els.blmUnlockBtn.addEventListener('click', () => {
@@ -10220,6 +10784,21 @@
       });
     }
   }
+  for (const stakeLimitEl of [els.minStakeLimitInput, els.maxStakeLimitInput]) {
+    if (stakeLimitEl) {
+      stakeLimitEl.addEventListener('input', markRiskControlsDirty);
+      stakeLimitEl.addEventListener('change', () => {
+        const minVal = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+        const maxVal = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
+        if (minVal > 0 && maxVal > 0 && minVal > maxVal) {
+          showToast('Minimum stake limit cannot be greater than maximum stake limit.', 'error');
+          return;
+        }
+        readRiskControlsFromInputs();
+        renderBots();
+      });
+    }
+  }
   $('#position-minus').addEventListener('click', () => {
     setPositionLimit(state.maxPositions - 1);
     markRiskControlsDirty();
@@ -10292,6 +10871,7 @@
   renderDTraderPositions();
   renderDTraderContractCard();
   renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
   (async () => {
     try {
       await initializeOAuth();
