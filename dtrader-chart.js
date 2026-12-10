@@ -330,6 +330,165 @@
     };
   }
 
+  /**
+   * Convert numeric or numeric-string values to a finite number, else NaN.
+   * @param {*} val
+   * @returns {number}
+   */
+  function toFiniteNum(val) {
+    if (typeof val === 'number') {
+      return Number.isFinite(val) ? val : NaN;
+    }
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+      return NaN;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  /**
+   * Evaluate exact Deriv contract in-the-money (ITM) status.
+   * Returns `true` (winning), `false` (losing), or `null` (indeterminate).
+   * @param {object} contract
+   * @param {number} [currentSpot]
+   * @returns {boolean|null}
+   */
+  function computeContractITM(contract, currentSpot) {
+    if (!contract || typeof contract !== 'object') return null;
+    if (contract.status === 'won') return true;
+    if (contract.status === 'lost') return false;
+
+    const profit = toFiniteNum(contract.profit);
+    if (contract.settled && Number.isFinite(profit)) {
+      return profit >= 0;
+    }
+
+    const explicitSpot = toFiniteNum(currentSpot);
+    const fallbackSpot = toFiniteNum(contract.currentSpot);
+    const spot = Number.isFinite(explicitSpot) ? explicitSpot : fallbackSpot;
+
+    const shade = typeof contract.shade === 'string' ? contract.shade.toUpperCase() : '';
+    const ctType = typeof contract.contractType === 'string' ? contract.contractType.toUpperCase() : '';
+    const allowEquals = Boolean(contract.allowEquals || ctType === 'CALLE' || ctType === 'PUTE');
+
+    const rawBarrier = toFiniteNum(contract.barrier);
+    const rawEntry = toFiniteNum(contract.entryPrice);
+    const barrier = Number.isFinite(rawBarrier) ? rawBarrier : rawEntry;
+    const highBarrier = toFiniteNum(contract.highBarrier);
+    const lowBarrier = toFiniteNum(contract.lowBarrier);
+
+    if (Number.isFinite(spot)) {
+      if (shade === 'ABOVE' && Number.isFinite(barrier)) {
+        return allowEquals ? spot >= barrier : spot > barrier;
+      }
+      if (shade === 'BELOW' && Number.isFinite(barrier)) {
+        return allowEquals ? spot <= barrier : spot < barrier;
+      }
+      if (shade === 'BETWEEN' && Number.isFinite(lowBarrier) && Number.isFinite(highBarrier)) {
+        return spot > lowBarrier && spot < highBarrier;
+      }
+      if (shade === 'OUTSIDE' && Number.isFinite(lowBarrier) && Number.isFinite(highBarrier)) {
+        return spot > highBarrier || spot < lowBarrier;
+      }
+    }
+
+    return Number.isFinite(profit) ? profit >= 0 : null;
+  }
+
+  /**
+   * Project any epoch timestamp (past, visible in-range, or future) cleanly to an X coordinate.
+   * @param {number} epoch
+   * @param {Array<{ epoch: number }>} data
+   * @param {{ startIndex: number, endIndex: number }} range
+   * @param {(idx: number) => number} indexToX
+   * @param {number} [stepPx]
+   * @param {number} [defaultIntervalSec=1]
+   * @returns {number|null}
+   */
+  function projectEpochToX(epoch, data, range, indexToX, stepPx, defaultIntervalSec) {
+    const targetEpoch = toFiniteNum(epoch);
+    if (
+      !Number.isFinite(targetEpoch) ||
+      !Array.isArray(data) ||
+      data.length === 0 ||
+      !range ||
+      typeof indexToX !== 'function'
+    ) {
+      return null;
+    }
+
+    const startIdx = Math.max(0, Math.floor(Number.isFinite(range.startIndex) ? range.startIndex : 0));
+    const endIdx = Math.min(
+      data.length - 1,
+      Math.floor(Number.isFinite(range.endIndex) ? range.endIndex : data.length - 1)
+    );
+    if (endIdx < startIdx || !data[startIdx] || !data[endIdx]) return null;
+
+    const startE = data[startIdx].epoch;
+    const endE = data[endIdx].epoch;
+
+    const deltas = [];
+    const winStart = Math.max(1, data.length - 20);
+    for (let i = winStart; i < data.length; i++) {
+      const prev = data[i - 1];
+      const curr = data[i];
+      if (prev && curr && Number.isFinite(curr.epoch) && Number.isFinite(prev.epoch)) {
+        const dt = curr.epoch - prev.epoch;
+        if (dt > 0) deltas.push(dt);
+      }
+    }
+
+    let intervalSec;
+    if (deltas.length > 0) {
+      deltas.sort(function (a, b) {
+        return a - b;
+      });
+      const mid = deltas.length >> 1;
+      intervalSec =
+        deltas.length % 2 === 1 ? deltas[mid] : (deltas[mid - 1] + deltas[mid]) / 2;
+    } else {
+      intervalSec =
+        Number.isFinite(defaultIntervalSec) && defaultIntervalSec > 0 ? defaultIntervalSec : 1;
+    }
+    if (!Number.isFinite(intervalSec) || intervalSec <= 0) intervalSec = 1;
+
+    let step = toFiniteNum(stepPx);
+    if (!Number.isFinite(step) || step <= 0) {
+      step =
+        endIdx > startIdx
+          ? Math.max(1, (indexToX(endIdx) - indexToX(startIdx)) / (endIdx - startIdx))
+          : 10;
+    }
+
+    if (targetEpoch < startE) {
+      return indexToX(startIdx) - ((startE - targetEpoch) / intervalSec) * step;
+    }
+    if (targetEpoch > endE) {
+      return indexToX(endIdx) + ((targetEpoch - endE) / intervalSec) * step;
+    }
+
+    let lo = startIdx;
+    let hi = endIdx;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const midE = data[mid].epoch;
+      if (midE === targetEpoch) return indexToX(mid);
+      if (midE < targetEpoch) lo = mid + 1;
+      else hi = mid - 1;
+    }
+
+    if (hi >= startIdx && lo <= endIdx) {
+      const prevE = data[hi].epoch;
+      const nextE = data[lo].epoch;
+      const t = nextE > prevE ? (targetEpoch - prevE) / (nextE - prevE) : 0;
+      const x0 = indexToX(hi);
+      const x1 = indexToX(lo);
+      return x0 + t * (x1 - x0);
+    }
+
+    return indexToX(startIdx);
+  }
+
   // =========================================================================
   // Internal Formatting & Theme Utilities
   // =========================================================================
@@ -422,6 +581,17 @@
       return hh + ':' + mm + ':' + pad2(d.getSeconds());
     }
     return hh + ':' + mm;
+  }
+
+  function formatCountdownSec(totalSec) {
+    const s = Math.max(0, Math.round(Number.isFinite(totalSec) ? totalSec : 0));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    if (hrs > 0) {
+      return pad2(hrs) + ':' + pad2(mins) + ':' + pad2(secs);
+    }
+    return pad2(mins) + ':' + pad2(secs);
   }
 
   function detectPipSize(data, mode) {
@@ -766,6 +936,12 @@
 
       if (this.mode === 'candles' && this.granularity > 0) {
         aggregateTickToCandles(this.data, { epoch: epoch, quote: quote }, this.granularity);
+      } else if (
+        this.mode === 'ticks' &&
+        this.data.length > 0 &&
+        this.data[this.data.length - 1].epoch === epoch
+      ) {
+        this.data[this.data.length - 1].quote = quote;
       } else {
         this.data.push({ epoch: epoch, quote: quote });
       }
@@ -1445,6 +1621,10 @@
         if (range.visibleCount <= 1) return plotX + dataAreaW * 0.5;
         return plotX + (rel / (range.visibleCount - 1)) * (dataAreaW - 8) + 4;
       };
+      const stepPx = range.visibleCount > 1
+        ? Math.max(2, (dataAreaW - 8) / (range.visibleCount - 1))
+        : baseStepPx;
+      const defaultIntervalSec = this.mode === 'candles' && this.granularity > 0 ? this.granularity : 1;
 
       // Memoized closes & active indicators keyed by monotonic _dataVersion
       const closes = this._getCloses();
@@ -1455,74 +1635,10 @@
       const rsiSeries = ind.rsi;
 
       // Determine Y-axis domain from visible candles/ticks, BB, and barriers/contracts
-      let minP = Infinity;
-      let maxP = -Infinity;
-      let span;
-      if (
-        this._barrierDragState &&
-        Number.isFinite(this._barrierDragState.minP) &&
-        Number.isFinite(this._barrierDragState.maxP) &&
-        this._barrierDragState.maxP > this._barrierDragState.minP
-      ) {
-        minP = this._barrierDragState.minP;
-        maxP = this._barrierDragState.maxP;
-        span = maxP - minP;
-      } else {
-        for (let i = range.startIndex; i <= range.endIndex; i++) {
-          const d = this.data[i];
-          if (this.mode === 'candles') {
-            if (d.low < minP) minP = d.low;
-            if (d.high > maxP) maxP = d.high;
-          } else {
-            if (d.quote < minP) minP = d.quote;
-            if (d.quote > maxP) maxP = d.quote;
-          }
-          if (smaSeries && smaSeries[i] !== null) {
-            if (smaSeries[i] < minP) minP = smaSeries[i];
-            if (smaSeries[i] > maxP) maxP = smaSeries[i];
-          }
-          if (emaSeries && emaSeries[i] !== null) {
-            if (emaSeries[i] < minP) minP = emaSeries[i];
-            if (emaSeries[i] > maxP) maxP = emaSeries[i];
-          }
-          if (bbSeries && bbSeries[i] !== null) {
-            if (bbSeries[i].lower < minP) minP = bbSeries[i].lower;
-            if (bbSeries[i].upper > maxP) maxP = bbSeries[i].upper;
-          }
-        }
-
-        const rawSpan = Math.max(1e-6, maxP - minP);
-        // Include reasonably close overlays in domain so barrier/entry lines remain visible
-        const includeOverlayPrice = (val) => {
-          if (typeof val !== 'number' || !Number.isFinite(val)) return;
-          if (Math.abs(val - (minP + maxP) / 2) <= rawSpan * 4 + Math.abs(maxP) * 0.05) {
-            if (val < minP) minP = val;
-            if (val > maxP) maxP = val;
-          }
-        };
-
-        for (let i = 0; i < this.overlays.barriers.length; i++) {
-          includeOverlayPrice(Number(this.overlays.barriers[i].value));
-        }
-        for (let i = 0; i < this.overlays.contracts.length; i++) {
-          const ct = this.overlays.contracts[i];
-          includeOverlayPrice(Number(ct.entryPrice));
-          includeOverlayPrice(Number(ct.barrier));
-        }
-
-        span = maxP - minP;
-        if (span <= 0 || !Number.isFinite(span)) {
-          const fallbackDelta = Math.max(Math.pow(10, -this.pipSize) * 5, Math.abs(maxP) * 0.001 || 1);
-          minP -= fallbackDelta;
-          maxP += fallbackDelta;
-          span = maxP - minP;
-        } else {
-          const pad = span * 0.1;
-          minP -= pad;
-          maxP += pad;
-          span = maxP - minP;
-        }
-      }
+      const domain = this._computePriceDomain(range, smaSeries, emaSeries, bbSeries);
+      const minP = domain.minP;
+      const maxP = domain.maxP;
+      const span = domain.span;
 
       const priceToY = (price) => {
         return mainY + ((maxP - price) / span) * mainH;
@@ -1619,7 +1735,20 @@
 
       // 6. Configured & Active Barriers + Active Contracts (in-plot elements)
       this._renderBarriersInPlot(ctx, palette, plotX, plotW, mainY, mainH, priceToY);
-      this._renderContractsInPlot(ctx, palette, plotX, plotW, mainY, mainH, range, indexToX, priceToY);
+      this._renderContractsInPlot(
+        ctx,
+        palette,
+        plotX,
+        plotW,
+        mainY,
+        mainH,
+        range,
+        indexToX,
+        priceToY,
+        stepPx,
+        defaultIntervalSec,
+        lastPrice
+      );
 
       // 7. Live spot horizontal ray & concentric spot dot
       if (Number.isFinite(displayLastPrice)) {
@@ -1664,7 +1793,8 @@
         mainY,
         mainH,
         priceToY,
-        displayLastPrice
+        displayLastPrice,
+        lastPrice
       );
 
       // 9. Optional RSI(14) Sub-pane
@@ -1701,6 +1831,85 @@
       if (animActive) {
         this._scheduleRender();
       }
+    }
+
+    _computePriceDomain(range, smaSeries, emaSeries, bbSeries) {
+      let minP = Infinity;
+      let maxP = -Infinity;
+      let span;
+      if (
+        this._barrierDragState &&
+        Number.isFinite(this._barrierDragState.minP) &&
+        Number.isFinite(this._barrierDragState.maxP) &&
+        this._barrierDragState.maxP > this._barrierDragState.minP
+      ) {
+        minP = this._barrierDragState.minP;
+        maxP = this._barrierDragState.maxP;
+        span = maxP - minP;
+        return { minP: minP, maxP: maxP, span: span };
+      }
+
+      for (let i = range.startIndex; i <= range.endIndex; i++) {
+        const d = this.data[i];
+        if (this.mode === 'candles') {
+          if (d.low < minP) minP = d.low;
+          if (d.high > maxP) maxP = d.high;
+        } else {
+          if (d.quote < minP) minP = d.quote;
+          if (d.quote > maxP) maxP = d.quote;
+        }
+        if (smaSeries && smaSeries[i] !== null) {
+          if (smaSeries[i] < minP) minP = smaSeries[i];
+          if (smaSeries[i] > maxP) maxP = smaSeries[i];
+        }
+        if (emaSeries && emaSeries[i] !== null) {
+          if (emaSeries[i] < minP) minP = emaSeries[i];
+          if (emaSeries[i] > maxP) maxP = emaSeries[i];
+        }
+        if (bbSeries && bbSeries[i] !== null) {
+          if (bbSeries[i].lower < minP) minP = bbSeries[i].lower;
+          if (bbSeries[i].upper > maxP) maxP = bbSeries[i].upper;
+        }
+      }
+
+      const rawSpan = Math.max(1e-6, maxP - minP);
+      // Include reasonably close overlays in domain so barrier/entry/exit lines remain visible
+      const includeOverlayPrice = (val) => {
+        if (typeof val !== 'number' || !Number.isFinite(val)) return;
+        if (Math.abs(val - (minP + maxP) / 2) <= rawSpan * 4 + Math.abs(maxP) * 0.05) {
+          if (val < minP) minP = val;
+          if (val > maxP) maxP = val;
+        }
+      };
+
+      for (let i = 0; i < this.overlays.barriers.length; i++) {
+        const b = this.overlays.barriers[i];
+        if (b) includeOverlayPrice(toFiniteNum(b.value));
+      }
+      for (let i = 0; i < this.overlays.contracts.length; i++) {
+        const ct = this.overlays.contracts[i];
+        if (!ct) continue;
+        includeOverlayPrice(toFiniteNum(ct.entryPrice));
+        includeOverlayPrice(toFiniteNum(ct.barrier));
+        includeOverlayPrice(toFiniteNum(ct.highBarrier));
+        includeOverlayPrice(toFiniteNum(ct.lowBarrier));
+        includeOverlayPrice(toFiniteNum(ct.exitPrice));
+      }
+
+      span = maxP - minP;
+      if (span <= 0 || !Number.isFinite(span)) {
+        const fallbackDelta = Math.max(Math.pow(10, -this.pipSize) * 5, Math.abs(maxP) * 0.001 || 1);
+        minP -= fallbackDelta;
+        maxP += fallbackDelta;
+        span = maxP - minP;
+      } else {
+        const pad = span * 0.1;
+        minP -= pad;
+        maxP += pad;
+        span = maxP - minP;
+      }
+
+      return { minP: minP, maxP: maxP, span: span };
     }
 
     _renderGridAndAxes(ctx, palette, cfg) {
@@ -1947,7 +2156,7 @@
       const barriers = this.overlays.barriers;
       for (let i = 0; i < barriers.length; i++) {
         const b = barriers[i];
-        const val = Number(b && b.value);
+        const val = toFiniteNum(b && b.value);
         if (!Number.isFinite(val)) continue;
         const y = priceToY(val);
         if (y < mainY - 2 || y > mainY + mainH + 2) continue;
@@ -1958,6 +2167,33 @@
         const ry = Math.round(y) + 0.5;
 
         ctx.save();
+
+        // Pre-trade subtle translucent blue directional win-zone shade
+        if (isConfigured) {
+          const shade = typeof b.shade === 'string' ? b.shade.toUpperCase() : '';
+          if (shade === 'ABOVE') {
+            const shadeTop = mainY;
+            const shadeBot = Math.min(mainY + mainH, Math.max(mainY, y));
+            if (shadeBot > shadeTop) {
+              const grad = ctx.createLinearGradient(0, shadeBot, 0, shadeTop);
+              grad.addColorStop(0, 'rgba(59, 158, 255, 0.10)');
+              grad.addColorStop(1, 'rgba(59, 158, 255, 0.01)');
+              ctx.fillStyle = grad;
+              ctx.fillRect(plotX, shadeTop, plotW, shadeBot - shadeTop);
+            }
+          } else if (shade === 'BELOW') {
+            const shadeTop = Math.max(mainY, Math.min(mainY + mainH, y));
+            const shadeBot = mainY + mainH;
+            if (shadeBot > shadeTop) {
+              const grad = ctx.createLinearGradient(0, shadeTop, 0, shadeBot);
+              grad.addColorStop(0, 'rgba(59, 158, 255, 0.10)');
+              grad.addColorStop(1, 'rgba(59, 158, 255, 0.01)');
+              ctx.fillStyle = grad;
+              ctx.fillRect(plotX, shadeTop, plotW, shadeBot - shadeTop);
+            }
+          }
+        }
+
         ctx.strokeStyle = color;
         ctx.lineWidth = isActive ? 1.5 : 1.25;
         ctx.setLineDash(isActive ? [6, 3] : [4, 4]);
@@ -1986,130 +2222,495 @@
       }
     }
 
-    _findXForEpoch(epoch, range, indexToX) {
-      if (!Number.isFinite(epoch) || this.data.length === 0) return null;
-      const startE = this.data[range.startIndex].epoch;
-      const endE = this.data[range.endIndex].epoch;
-      if (epoch < startE || epoch > endE) return null;
-
-      for (let i = range.startIndex; i <= range.endIndex; i++) {
-        if (this.data[i].epoch === epoch) return indexToX(i);
-        if (this.data[i].epoch > epoch && i > range.startIndex) {
-          const prevE = this.data[i - 1].epoch;
-          const nextE = this.data[i].epoch;
-          const t = nextE > prevE ? (epoch - prevE) / (nextE - prevE) : 0;
-          const x0 = indexToX(i - 1);
-          const x1 = indexToX(i);
-          return x0 + t * (x1 - x0);
-        }
-      }
-      return null;
+    _findXForEpoch(epoch, range, indexToX, stepPx, defaultIntervalSec) {
+      return projectEpochToX(epoch, this.data, range, indexToX, stepPx, defaultIntervalSec);
     }
 
-    _renderContractsInPlot(ctx, palette, plotX, plotW, mainY, mainH, range, indexToX, priceToY) {
+    _drawCheckeredFlag(ctx, x, y, darkSquareColor, lightSquareColor) {
+      // Tiny pole + 4x2 checkerboard (2px squares)
+      ctx.save();
+      ctx.strokeStyle = darkSquareColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x, y + 6);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < 4; col++) {
+          ctx.fillStyle = (row + col) % 2 === 0 ? lightSquareColor : darkSquareColor;
+          ctx.fillRect(x + 1 + col * 2, y + row * 2, 2, 2);
+        }
+      }
+      ctx.restore();
+    }
+
+    _renderContractsInPlot(
+      ctx,
+      palette,
+      plotX,
+      plotW,
+      mainY,
+      mainH,
+      range,
+      indexToX,
+      priceToY,
+      stepPx,
+      defaultIntervalSec,
+      livePrice
+    ) {
       const contracts = this.overlays.contracts;
+      if (!Array.isArray(contracts) || contracts.length === 0) return;
+
+      const total = this.data.length;
+      const lastIndex = total - 1;
+      const liveX = indexToX(lastIndex);
+      const liveEpoch = this.data[lastIndex] ? this.data[lastIndex].epoch : NaN;
+      const usedPillRects = [];
+
+      const clampY = (yVal) => Math.min(mainY + mainH, Math.max(mainY, yVal));
+
       for (let i = 0; i < contracts.length; i++) {
         const ct = contracts[i];
         if (!ct) continue;
-        const entryPrice = Number(ct.entryPrice);
-        const barrier = Number(ct.barrier);
-        const entryEpoch = Number(ct.entryEpoch);
-        const profit = Number(ct.profit);
+
+        const isWinning =
+          ct.isWinning !== undefined ? ct.isWinning : computeContractITM(ct, livePrice);
+        const stateColor =
+          isWinning === null
+            ? '#8b949e'
+            : isWinning === false
+              ? palette.coral
+              : palette.emerald;
+        const zoneFill =
+          isWinning === null
+            ? 'rgba(139, 148, 158, 0.10)'
+            : isWinning === false
+              ? 'rgba(255, 68, 79, 0.13)'
+              : 'rgba(0, 196, 140, 0.13)';
+
+        const isSettled = Boolean(
+          ct.settled || ct.status === 'won' || ct.status === 'lost' || ct.status === 'sold'
+        );
+
+        const entryEpoch = toFiniteNum(ct.entryEpoch);
+        const dateStart = toFiniteNum(ct.dateStart);
+        const dateExpiry = toFiniteNum(ct.dateExpiry);
+        const exitEpoch = toFiniteNum(ct.exitEpoch);
+        const entryPrice = toFiniteNum(ct.entryPrice);
+        const exitPrice = toFiniteNum(ct.exitPrice);
+        const barrier = toFiniteNum(ct.barrier);
+        const highBarrier = toFiniteNum(ct.highBarrier);
+        const lowBarrier = toFiniteNum(ct.lowBarrier);
+        const profit = toFiniteNum(ct.profit);
         const hasProfit = Number.isFinite(profit);
-        const statusColor = !hasProfit || profit >= 0 ? palette.emerald : palette.coral;
+        const tickCount = toFiniteNum(ct.tickCount);
+        const hasTickStream = Array.isArray(ct.tickStream) && ct.tickStream.length > 0;
+        const elapsedTicks = hasTickStream ? Math.max(0, ct.tickStream.length - 1) : 0;
 
-        // Entry price horizontal line
-        if (Number.isFinite(entryPrice)) {
-          const ey = Math.round(priceToY(entryPrice)) + 0.5;
-          if (ey >= mainY && ey <= mainY + mainH) {
-            ctx.save();
-            ctx.strokeStyle = statusColor;
-            ctx.lineWidth = 1;
-            ctx.setLineDash([3, 3]);
-            ctx.beginPath();
-            ctx.moveTo(plotX, ey);
-            ctx.lineTo(plotX + plotW, ey);
-            ctx.stroke();
-            ctx.restore();
-          }
+        const startEpoch = Number.isFinite(entryEpoch) ? entryEpoch : dateStart;
+        const startX = Number.isFinite(startEpoch)
+          ? projectEpochToX(startEpoch, this.data, range, indexToX, stepPx, defaultIntervalSec)
+          : null;
+        const dateStartX =
+          Number.isFinite(dateStart) && Number.isFinite(entryEpoch) && dateStart !== entryEpoch
+            ? projectEpochToX(dateStart, this.data, range, indexToX, stepPx, defaultIntervalSec)
+            : null;
+
+        let expiryX;
+        if (ct.settled && Number.isFinite(exitEpoch)) {
+          expiryX = projectEpochToX(exitEpoch, this.data, range, indexToX, stepPx, defaultIntervalSec);
+        } else if (Number.isFinite(tickCount) && tickCount > 0) {
+          const remainingTicks = Math.max(0, tickCount - elapsedTicks);
+          expiryX = liveX + remainingTicks * stepPx;
+        } else if (Number.isFinite(dateExpiry) && dateExpiry > 0) {
+          expiryX = projectEpochToX(dateExpiry, this.data, range, indexToX, stepPx, defaultIntervalSec);
+        } else {
+          expiryX = liveX;
         }
 
-        // Contract barrier horizontal line if provided
-        if (Number.isFinite(barrier) && barrier !== entryPrice) {
-          const by = Math.round(priceToY(barrier)) + 0.5;
-          if (by >= mainY && by <= mainY + mainH) {
-            ctx.save();
-            ctx.strokeStyle = palette.barrierActive;
-            ctx.lineWidth = 1.25;
-            ctx.setLineDash([5, 3]);
-            ctx.beginPath();
-            ctx.moveTo(plotX, by);
-            ctx.lineTo(plotX + plotW, by);
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
+        const zoneLeft = Math.max(plotX, startX !== null ? startX : plotX);
+        const zoneRight = Math.min(
+          plotX + plotW,
+          Math.max(zoneLeft + 4, expiryX !== null ? expiryX : plotX + plotW)
+        );
+        const zoneW = zoneRight - zoneLeft;
+        const inHorizontalWindow =
+          zoneW > 0 &&
+          (startX === null || startX <= plotX + plotW) &&
+          (expiryX === null || expiryX >= plotX);
 
-        // Entry vertical line + entry dot
-        const ex = this._findXForEpoch(entryEpoch, range, indexToX);
-        if (ex !== null && Number.isFinite(entryPrice)) {
-          const ey = priceToY(entryPrice);
+        // A. Bounded Win-Zone Shading
+        const shade = typeof ct.shade === 'string' ? ct.shade.toUpperCase() : '';
+        const effBarrier = Number.isFinite(barrier) ? barrier : entryPrice;
+        const hasDualBarrier = Number.isFinite(highBarrier) && Number.isFinite(lowBarrier);
+
+        if (inHorizontalWindow && shade && shade !== 'NONE') {
           ctx.save();
-          ctx.strokeStyle = statusColor;
-          ctx.globalAlpha = 0.45;
-          ctx.lineWidth = 1;
-          ctx.setLineDash([2, 3]);
-          ctx.beginPath();
-          ctx.moveTo(Math.round(ex) + 0.5, mainY);
-          ctx.lineTo(Math.round(ex) + 0.5, mainY + mainH);
-          ctx.stroke();
+          ctx.fillStyle = zoneFill;
+          if (shade === 'ABOVE' && Number.isFinite(effBarrier)) {
+            const by = clampY(priceToY(effBarrier));
+            if (by > mainY) {
+              ctx.fillRect(zoneLeft, mainY, zoneW, by - mainY);
+            }
+          } else if (shade === 'BELOW' && Number.isFinite(effBarrier)) {
+            const by = clampY(priceToY(effBarrier));
+            if (by < mainY + mainH) {
+              ctx.fillRect(zoneLeft, by, zoneW, mainY + mainH - by);
+            }
+          } else if (shade === 'BETWEEN' && hasDualBarrier) {
+            const highY = clampY(priceToY(Math.max(highBarrier, lowBarrier)));
+            const lowY = clampY(priceToY(Math.min(highBarrier, lowBarrier)));
+            if (lowY > highY) {
+              ctx.fillRect(zoneLeft, highY, zoneW, lowY - highY);
+            }
+          } else if (shade === 'OUTSIDE' && hasDualBarrier) {
+            const highY = clampY(priceToY(Math.max(highBarrier, lowBarrier)));
+            const lowY = clampY(priceToY(Math.min(highBarrier, lowBarrier)));
+            if (highY > mainY) {
+              ctx.fillRect(zoneLeft, mainY, zoneW, highY - mainY);
+            }
+            if (lowY < mainY + mainH) {
+              ctx.fillRect(zoneLeft, lowY, zoneW, mainY + mainH - lowY);
+            }
+          }
+          ctx.restore();
+        }
 
-          ctx.globalAlpha = 0.25;
-          ctx.fillStyle = statusColor;
-          ctx.beginPath();
-          ctx.arc(ex, ey, 8, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.globalAlpha = 1;
-          ctx.beginPath();
-          ctx.arc(ex, ey, 4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = palette.bg;
+        // B. Contract Barrier Line(s) (anchored from zoneLeft to plotX + plotW)
+        const drawContractBarrierLine = (priceVal) => {
+          if (!Number.isFinite(priceVal) || zoneLeft >= plotX + plotW) return;
+          const by = Math.round(priceToY(priceVal)) + 0.5;
+          if (by < mainY || by > mainY + mainH) return;
+          ctx.save();
+          ctx.strokeStyle = stateColor;
           ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(zoneLeft, by);
+          ctx.lineTo(plotX + plotW, by);
+          ctx.stroke();
+          ctx.restore();
+        };
+
+        if (hasDualBarrier) {
+          drawContractBarrierLine(highBarrier);
+          drawContractBarrierLine(lowBarrier);
+        } else if (Number.isFinite(barrier)) {
+          drawContractBarrierLine(barrier);
+        } else if (Number.isFinite(entryPrice)) {
+          drawContractBarrierLine(entryPrice);
+        }
+
+        // C. Vertical Start Line (dateStart/entryEpoch) & Future Expiry Finish Line
+        if (dateStartX !== null && dateStartX >= plotX && dateStartX <= plotX + plotW) {
+          const dsx = Math.round(dateStartX) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(160, 170, 180, 0.35)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath();
+          ctx.moveTo(dsx, mainY);
+          ctx.lineTo(dsx, mainY + mainH);
           ctx.stroke();
           ctx.restore();
         }
 
-        // Live floating P&L pill
-        if (hasProfit || ct.label) {
-          const dirPrefix = ct.direction === 'CALL' || ct.direction === 'UP' ? '▲ ' : ct.direction === 'PUT' || ct.direction === 'DOWN' ? '▼ ' : '';
-          const pnlText = hasProfit ? (profit >= 0 ? '+' : '-') + Math.abs(profit).toFixed(2) : '';
-          const text = (dirPrefix + (ct.label ? ct.label + (pnlText ? ' ' : '') : '') + pnlText).trim();
-          if (text) {
-            ctx.save();
-            ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-            const tw = ctx.measureText(text).width;
-            const pillW = tw + 14;
-            const pillH = 20;
-            const anchorY = Number.isFinite(entryPrice) ? priceToY(entryPrice) : mainY + 28 + i * 24;
-            const px = ex !== null ? Math.min(plotX + plotW - pillW - 6, Math.max(plotX + 6, ex + 8)) : plotX + plotW - pillW - 8;
-            const py = Math.min(mainY + mainH - pillH - 4, Math.max(mainY + 4, anchorY - pillH - 6));
+        if (startX !== null && startX >= plotX && startX <= plotX + plotW) {
+          const sx = Math.round(startX) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(160, 170, 180, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(sx, mainY);
+          ctx.lineTo(sx, mainY + mainH);
+          ctx.stroke();
+          ctx.restore();
+        }
 
-            ctx.fillStyle = statusColor;
-            drawRoundedRect(ctx, px, py, pillW, pillH, 5);
+        if (!isSettled && expiryX !== null && expiryX > liveX && expiryX <= plotX + plotW) {
+          const exLine = Math.round(expiryX) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = stateColor;
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(exLine, mainY);
+          ctx.lineTo(exLine, mainY + mainH);
+          ctx.stroke();
+
+          ctx.globalAlpha = 1;
+          ctx.setLineDash([]);
+          let badgeText = '';
+          if (Number.isFinite(tickCount) && tickCount > 0) {
+            badgeText = elapsedTicks + ' / ' + Math.round(tickCount) + ' ticks';
+          } else if (Number.isFinite(dateExpiry) && Number.isFinite(liveEpoch)) {
+            badgeText = formatCountdownSec(dateExpiry - liveEpoch);
+          }
+
+          if (badgeText) {
+            ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+            const tw = ctx.measureText(badgeText).width;
+            const iconW = 12;
+            const badgeW = tw + iconW + 12;
+            const badgeH = 18;
+            const bx = Math.min(plotX + plotW - badgeW - 4, Math.max(plotX + 4, exLine - badgeW / 2));
+            const by = mainY + 6;
+
+            ctx.fillStyle = palette.legendBg;
+            drawRoundedRect(ctx, bx, by, badgeW, badgeH, 4);
             ctx.fill();
 
-            ctx.fillStyle = palette.pillText;
+            ctx.strokeStyle = stateColor;
+            ctx.lineWidth = 1;
+            drawRoundedRect(ctx, bx, by, badgeW, badgeH, 4);
+            ctx.stroke();
+
+            this._drawCheckeredFlag(ctx, bx + 5, by + 5, palette.areaLine, palette.bg);
+
+            ctx.fillStyle = palette.legendText;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillText(text, px + 7, py + pillH / 2 + 0.5);
+            ctx.fillText(badgeText, bx + 5 + iconW + 2, by + badgeH / 2 + 0.5);
+          }
+          ctx.restore();
+        }
+
+        // D. tick_stream Contract Path Highlight & Per-Tick Dots
+        if (hasTickStream && this.mode === 'ticks') {
+          const streamPts = [];
+          for (let k = 0; k < ct.tickStream.length; k++) {
+            const tp = ct.tickStream[k];
+            const tEpoch = toFiniteNum(tp && tp.epoch);
+            const tQuote = toFiniteNum(tp && tp.quote);
+            if (!Number.isFinite(tEpoch) || !Number.isFinite(tQuote)) continue;
+            const px = projectEpochToX(tEpoch, this.data, range, indexToX, stepPx, defaultIntervalSec);
+            if (px === null || !Number.isFinite(px)) continue;
+            const py = priceToY(tQuote);
+            if (!Number.isFinite(py)) continue;
+            streamPts.push({ x: px, y: py });
+          }
+
+          if (streamPts.length >= 2) {
+            ctx.save();
+            ctx.strokeStyle = stateColor;
+            ctx.lineWidth = 2.5;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(streamPts[0].x, streamPts[0].y);
+            for (let k = 1; k < streamPts.length; k++) {
+              ctx.lineTo(streamPts[k].x, streamPts[k].y);
+            }
+            ctx.stroke();
             ctx.restore();
           }
+
+          const dotEnd = isSettled ? streamPts.length - 1 : streamPts.length;
+          for (let k = 1; k < dotEnd; k++) {
+            const pt = streamPts[k];
+            if (pt.x < plotX - 6 || pt.x > plotX + plotW + 6) continue;
+            ctx.save();
+            ctx.fillStyle = stateColor;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = palette.bg;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // E. Entry Spot Hollow Ring (entryX, entryY)
+        const entryX = Number.isFinite(entryEpoch)
+          ? projectEpochToX(entryEpoch, this.data, range, indexToX, stepPx, defaultIntervalSec)
+          : startX;
+        const entryY = Number.isFinite(entryPrice) ? priceToY(entryPrice) : null;
+
+        if (
+          entryX !== null &&
+          entryY !== null &&
+          entryX >= plotX - 8 &&
+          entryX <= plotX + plotW + 8
+        ) {
+          ctx.save();
+          ctx.fillStyle = stateColor;
+          ctx.beginPath();
+          ctx.arc(entryX, entryY, 6, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = palette.bg;
+          ctx.beginPath();
+          ctx.arc(entryX, entryY, 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // F. Exit Spot Checkered Flag / Result Marker (when settled)
+        const exitX = Number.isFinite(exitEpoch)
+          ? projectEpochToX(exitEpoch, this.data, range, indexToX, stepPx, defaultIntervalSec)
+          : expiryX;
+        const exitY = Number.isFinite(exitPrice) ? priceToY(exitPrice) : null;
+
+        if (
+          isSettled &&
+          exitX !== null &&
+          exitY !== null &&
+          exitX >= plotX - 10 &&
+          exitX <= plotX + plotW + 10
+        ) {
+          ctx.save();
+          ctx.fillStyle = stateColor;
+          ctx.beginPath();
+          ctx.arc(exitX, exitY, 6, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          if (isWinning !== false) {
+            ctx.moveTo(exitX - 2.6, exitY + 0.2);
+            ctx.lineTo(exitX - 0.6, exitY + 2.3);
+            ctx.lineTo(exitX + 2.8, exitY - 2.0);
+          } else {
+            ctx.moveTo(exitX - 2.2, exitY - 2.2);
+            ctx.lineTo(exitX + 2.2, exitY + 2.2);
+            ctx.moveTo(exitX + 2.2, exitY - 2.2);
+            ctx.lineTo(exitX - 2.2, exitY + 2.2);
+          }
+          ctx.stroke();
+
+          this._drawCheckeredFlag(ctx, exitX - 4, exitY - 15, palette.areaLine, palette.bg);
+          ctx.restore();
+        }
+
+        // G. Collision-Free Floating Outcome / Status Pill
+        let pillText = '';
+        const dollarStr = hasProfit
+          ? (profit >= 0 ? '+$' : '-$') + Math.abs(profit).toFixed(2)
+          : '';
+
+        if (isSettled) {
+          let statusWord;
+          if (ct.status === 'sold') statusWord = 'Sold';
+          else if (ct.status === 'won' || isWinning === true) statusWord = 'Won';
+          else if (ct.status === 'lost' || isWinning === false) statusWord = 'Lost';
+          else statusWord = hasProfit && profit >= 0 ? 'Won' : 'Lost';
+          pillText = dollarStr
+            ? statusWord + ' ' + dollarStr
+            : ct.label
+              ? statusWord + ' ' + ct.label
+              : statusWord;
+        } else {
+          const dirArrow =
+            ct.direction === 'CALL' || ct.direction === 'UP' || shade === 'ABOVE'
+              ? '▲'
+              : ct.direction === 'PUT' || ct.direction === 'DOWN' || shade === 'BELOW'
+                ? '▼'
+                : '◆';
+          const progressStr =
+            Number.isFinite(tickCount) && tickCount > 0
+              ? elapsedTicks + '/' + Math.round(tickCount)
+              : '';
+          const statusTail = dollarStr
+            ? dollarStr
+            : isWinning !== null
+              ? isWinning
+                ? 'ITM'
+                : 'OTM'
+              : '';
+          const parts = [];
+          if (progressStr) parts.push(dirArrow + ' ' + progressStr);
+          else if (ct.label) parts.push(dirArrow + ' ' + ct.label);
+          else parts.push(dirArrow);
+          if (statusTail) parts.push(statusTail);
+          pillText = parts.join(' · ');
+        }
+
+        if (pillText) {
+          ctx.save();
+          ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+          const tw = ctx.measureText(pillText).width;
+          const pillW = tw + 14;
+          const pillH = 20;
+
+          let anchorX;
+          let anchorY;
+          if (isSettled && exitX !== null) {
+            anchorX = exitX + 10;
+            anchorY = exitY !== null ? exitY - pillH / 2 : mainY + 24;
+          } else {
+            anchorX =
+              entryX !== null && entryX >= plotX && entryX <= plotX + plotW - pillW - 10
+                ? entryX + 10
+                : Math.min(plotX + plotW - pillW - 8, Math.max(plotX + 8, liveX - pillW - 10));
+            anchorY = Number.isFinite(entryPrice)
+              ? priceToY(entryPrice) - pillH - 8
+              : mainY + 24;
+          }
+
+          const px = Math.min(plotX + plotW - pillW - 6, Math.max(plotX + 6, anchorX));
+          const minPy = mainY + 4;
+          const maxPy = mainY + mainH - pillH - 4;
+          const basePy = Math.min(maxPy, Math.max(minPy, anchorY));
+
+          const collides = (rx, ry, rw, rh) => {
+            for (let u = 0; u < usedPillRects.length; u++) {
+              const r = usedPillRects[u];
+              if (
+                rx < r.x + r.w + 4 &&
+                rx + rw + 4 > r.x &&
+                ry < r.y + r.h + 4 &&
+                ry + rh + 4 > r.y
+              ) {
+                return true;
+              }
+            }
+            return false;
+          };
+
+          let py = basePy;
+          if (collides(px, py, pillW, pillH)) {
+            let placed = false;
+            for (let step = 1; step <= 12; step++) {
+              const downY = basePy + step * (pillH + 4);
+              if (downY <= maxPy && !collides(px, downY, pillW, pillH)) {
+                py = downY;
+                placed = true;
+                break;
+              }
+              const upY = basePy - step * (pillH + 4);
+              if (upY >= minPy && !collides(px, upY, pillW, pillH)) {
+                py = upY;
+                placed = true;
+                break;
+              }
+            }
+            if (!placed) {
+              py = Math.min(maxPy, basePy);
+            }
+          }
+
+          usedPillRects.push({ x: px, y: py, w: pillW, h: pillH });
+
+          ctx.fillStyle = stateColor;
+          drawRoundedRect(ctx, px, py, pillW, pillH, 5);
+          ctx.fill();
+
+          ctx.fillStyle = palette.pillText;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pillText, px + 7, py + pillH / 2 + 0.5);
+          ctx.restore();
         }
       }
     }
 
-    _renderYAxisPills(ctx, palette, axisX, mainY, mainH, priceToY, lastPrice) {
+    _renderYAxisPills(ctx, palette, axisX, mainY, mainH, priceToY, displayLastPrice, livePrice) {
       const barrierTargets = [];
       const drawAxisPill = (price, text, bgColor, textColor, barrierIndex) => {
         if (!Number.isFinite(price)) return;
@@ -2146,7 +2747,7 @@
 
       const draggingIdx = this._barrierDragState ? this._barrierDragState.index : -1;
       const drawBarrier = (b, idx) => {
-        const val = Number(b && b.value);
+        const val = toFiniteNum(b && b.value);
         if (!Number.isFinite(val)) return;
         const isConfigured = b.kind === 'configured';
         const bgColor = b.kind === 'active' ? palette.barrierActive : palette.barrierConfigured;
@@ -2165,8 +2766,41 @@
         drawBarrier(this.overlays.barriers[i], i);
       }
 
-      if (Number.isFinite(lastPrice)) {
-        drawAxisPill(lastPrice, lastPrice.toFixed(this.pipSize), palette.spotPillBg, palette.spotPillText, null);
+      const spotForItm = Number.isFinite(livePrice) ? livePrice : displayLastPrice;
+      for (let i = 0; i < this.overlays.contracts.length; i++) {
+        const ct = this.overlays.contracts[i];
+        if (!ct) continue;
+        const isWinning =
+          ct.isWinning !== undefined ? ct.isWinning : computeContractITM(ct, spotForItm);
+        const stateColor =
+          isWinning === null
+            ? '#8b949e'
+            : isWinning === false
+              ? palette.coral
+              : palette.emerald;
+        const highB = toFiniteNum(ct.highBarrier);
+        const lowB = toFiniteNum(ct.lowBarrier);
+        const singleB = toFiniteNum(ct.barrier);
+        const entryP = toFiniteNum(ct.entryPrice);
+
+        if (Number.isFinite(highB) && Number.isFinite(lowB)) {
+          drawAxisPill(highB, highB.toFixed(this.pipSize), stateColor, palette.pillText, null);
+          drawAxisPill(lowB, lowB.toFixed(this.pipSize), stateColor, palette.pillText, null);
+        } else if (Number.isFinite(singleB)) {
+          drawAxisPill(singleB, singleB.toFixed(this.pipSize), stateColor, palette.pillText, null);
+        } else if (Number.isFinite(entryP)) {
+          drawAxisPill(entryP, entryP.toFixed(this.pipSize), stateColor, palette.pillText, null);
+        }
+      }
+
+      if (Number.isFinite(displayLastPrice)) {
+        drawAxisPill(
+          displayLastPrice,
+          displayLastPrice.toFixed(this.pipSize),
+          palette.spotPillBg,
+          palette.spotPillText,
+          null
+        );
       }
 
       if (draggingIdx >= 0 && draggingIdx < this.overlays.barriers.length) {
@@ -2421,6 +3055,8 @@
   DTraderChart.computeRSI = computeRSI;
   DTraderChart.aggregateTickToCandles = aggregateTickToCandles;
   DTraderChart.computeVisibleRange = computeVisibleRange;
+  DTraderChart.computeContractITM = computeContractITM;
+  DTraderChart.projectEpochToX = projectEpochToX;
 
   return DTraderChart;
 }));

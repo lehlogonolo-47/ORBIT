@@ -29,6 +29,8 @@
     PUT: 'Fall',
     CALLE: 'Rise · Equal',
     PUTE: 'Fall · Equal',
+    HIGHER: 'Higher',
+    LOWER: 'Lower',
     DIGITMATCH: 'Digit Match',
     DIGITDIFF: 'Digit Differs',
     DIGITOVER: 'Digit Over',
@@ -41,6 +43,7 @@
     EXPIRYRANGEE: 'Expiry Range · Equal',
     EXPIRYMISS: 'Expiry Outside Range',
     EXPIRYMISSE: 'Expiry Outside Range · Equal',
+    RANGE: 'Range',
     ASIANU: 'Asian Up',
     ASIAND: 'Asian Down',
     RESETCALL: 'Reset Rise',
@@ -124,6 +127,7 @@
     manualDisconnect: false,
     scanRequestSequence: 0,
     botTickStreams: new Map(),
+    recentSettledContracts: [],
     presets: [],
     dt: {
       symbol: '1HZ100V',
@@ -155,7 +159,8 @@
       pipSize: 2,
       ticks: [],
       busy: false,
-      initialized: false
+      initialized: false,
+      focusedContractId: null
     }
   };
 
@@ -294,6 +299,19 @@
     dtZoomReset: $('#dt-zoom-reset'),
     dtZoomIn: $('#dt-zoom-in'),
     dtChartOverlay: $('#dt-chart-overlay'),
+    dtContractCard: $('#dt-contract-card'),
+    dtCcStatus: $('#dt-cc-status'),
+    dtCcTitle: $('#dt-cc-title'),
+    dtCcProgressText: $('#dt-cc-progress-text'),
+    dtCcDismiss: $('#dt-cc-dismiss'),
+    dtCcProgress: $('#dt-cc-progress'),
+    dtCcStake: $('#dt-cc-stake'),
+    dtCcPayout: $('#dt-cc-payout'),
+    dtCcEntry: $('#dt-cc-entry'),
+    dtCcBarrier: $('#dt-cc-barrier'),
+    dtCcPnlLabel: $('#dt-cc-pnl-label'),
+    dtCcPnl: $('#dt-cc-pnl'),
+    dtCcSellBtn: $('#dt-cc-sell-btn'),
     dtOrderTicket: $('#dt-order-ticket'),
     dtSideToggle: $('#dt-side-toggle'),
     dtSideA: $('#dt-side-a'),
@@ -1108,11 +1126,120 @@
     return ticks.length ? ticks[ticks.length - 1] : null;
   }
 
+  function toFiniteNum(val) {
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function toBoolFlag(val) {
+    return val === 1 || val === true || val === '1';
+  }
+
+  function isAllowEqualsType(contractType) {
+    const ct = String(contractType || '').toUpperCase();
+    return ct === 'CALLE' || ct === 'PUTE';
+  }
+
+  function getContractShade(contractType, entryPrice, barrierVal, highBarrierVal, lowBarrierVal) {
+    const ct = String(contractType || '').toUpperCase();
+    if (ct === 'CALL' || ct === 'CALLE' || ct === 'HIGHER') return 'ABOVE';
+    if (ct === 'PUT' || ct === 'PUTE' || ct === 'LOWER') return 'BELOW';
+    if (ct === 'ONETOUCH') {
+      const b = toFiniteNum(barrierVal);
+      const e = toFiniteNum(entryPrice);
+      if (b !== null && e !== null) {
+        if (b > e) return 'ABOVE';
+        if (b < e) return 'BELOW';
+      }
+      return 'NONE';
+    }
+    if (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE') return 'BETWEEN';
+    if (ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN') return 'OUTSIDE';
+    if (/^DIGIT/.test(ct) || ct === 'NOTOUCH') return 'NONE';
+    return 'NONE';
+  }
+
+  function formatCountdownClock(seconds) {
+    const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+    return hrs > 0 ? `${String(hrs).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function normalizeContractStatus(record) {
+    const raw = String((record && record.status) || 'open').toLowerCase();
+    if (raw === 'won' || raw === 'lost' || raw === 'sold') return raw;
+    if (record && record.settled) {
+      const p = toFiniteNum(record.profit);
+      if (p !== null) return p >= 0 ? 'won' : 'lost';
+      return 'sold';
+    }
+    return 'open';
+  }
+
+  function getContractProgress(record, nowEpoch = Math.floor(Date.now() / 1000)) {
+    const tickCount = toFiniteNum(record && record.tickCount);
+    if (tickCount !== null && tickCount > 0) {
+      const totalTicks = Math.max(1, Math.round(tickCount));
+      const streamLen = Array.isArray(record.tickStream) ? record.tickStream.length : 0;
+      const elapsed = record.settled
+        ? totalTicks
+        : Math.min(totalTicks, streamLen > 0 ? Math.max(0, streamLen - 1) : 0);
+      return {
+        pct: Math.max(0, Math.min(100, (elapsed / totalTicks) * 100)),
+        text: `${elapsed} / ${totalTicks} ticks`
+      };
+    }
+    const dateExpiry = toFiniteNum(record && (record.dateExpiry ?? record.expiry));
+    if (dateExpiry !== null && dateExpiry > 0) {
+      if (record && record.settled) {
+        return { pct: 100, text: 'Settled' };
+      }
+      const dateStart = toFiniteNum(record && record.dateStart);
+      const entryEpoch = toFiniteNum(record && record.entryEpoch);
+      const startSec = (dateStart !== null && dateStart > 0)
+        ? dateStart
+        : ((entryEpoch !== null && entryEpoch > 0) ? entryEpoch : nowEpoch);
+      const totalSec = Math.max(1, dateExpiry - startSec);
+      const remainingSec = Math.max(0, Math.ceil(dateExpiry - nowEpoch));
+      const pct = Math.max(0, Math.min(100, ((nowEpoch - startSec) / totalSec) * 100));
+      return { pct, text: formatCountdownClock(remainingSec) };
+    }
+    return {
+      pct: record && record.settled ? 100 : 0,
+      text: record && record.settled ? 'Settled' : 'Open'
+    };
+  }
+
+  function pruneRecentSettledContracts(now = Date.now()) {
+    if (!state.recentSettledContracts.length) return false;
+    const prevLen = state.recentSettledContracts.length;
+    state.recentSettledContracts = state.recentSettledContracts.filter(
+      (item) => item && Number.isFinite(item.expiresAt) && item.expiresAt > now
+    );
+    return state.recentSettledContracts.length !== prevLen;
+  }
+
+  function hasActiveDtContract(symbol = state.dt.symbol) {
+    for (const [, record] of state.contracts) {
+      if (!record.settled && record.symbol === symbol) return true;
+    }
+    return false;
+  }
+
   function chartBarrierPrice(entryPrice, barrier) {
-    const valueText = String(barrier || '').trim();
+    const valueText = String(barrier ?? '').trim();
     const value = Number(valueText);
     if (!valueText || !Number.isFinite(value)) return null;
-    return /^[+-]/.test(valueText) ? entryPrice + value : value;
+    if (/^[+-]/.test(valueText)) {
+      return Number.isFinite(entryPrice) ? entryPrice + value : null;
+    }
+    return value;
   }
 
   function handlePriceTick(tick) {
@@ -1238,17 +1365,26 @@
     : null;
 
   function updateDTraderClock() {
-    if (!els.dtGmtClock && !els.dtGmtDate) return;
     const now = new Date();
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const dd = String(now.getUTCDate()).padStart(2, '0');
-    const mon = months[now.getUTCMonth()];
-    const yyyy = now.getUTCFullYear();
-    const hh = String(now.getUTCHours()).padStart(2, '0');
-    const mm = String(now.getUTCMinutes()).padStart(2, '0');
-    const ss = String(now.getUTCSeconds()).padStart(2, '0');
-    if (els.dtGmtDate) els.dtGmtDate.textContent = `${dd} ${mon} ${yyyy}`;
-    if (els.dtGmtClock) els.dtGmtClock.textContent = `${hh}:${mm}:${ss} GMT`;
+    if (els.dtGmtClock || els.dtGmtDate) {
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const dd = String(now.getUTCDate()).padStart(2, '0');
+      const mon = months[now.getUTCMonth()];
+      const yyyy = now.getUTCFullYear();
+      const hh = String(now.getUTCHours()).padStart(2, '0');
+      const mm = String(now.getUTCMinutes()).padStart(2, '0');
+      const ss = String(now.getUTCSeconds()).padStart(2, '0');
+      if (els.dtGmtDate) els.dtGmtDate.textContent = `${dd} ${mon} ${yyyy}`;
+      if (els.dtGmtClock) els.dtGmtClock.textContent = `${hh}:${mm}:${ss} GMT`;
+    }
+    const pruned = pruneRecentSettledContracts(now.getTime());
+    const hasActiveForSymbol = hasActiveDtContract(state.dt.symbol);
+    const hasAnyOpen = state.contracts.size > 0;
+    if (pruned || hasActiveForSymbol || hasAnyOpen) {
+      if (pruned || hasActiveForSymbol) syncDTraderChartOverlays();
+      renderDTraderContractCard();
+      renderDTraderPositions();
+    }
   }
   updateDTraderClock();
   window.setInterval(updateDTraderClock, 1000);
@@ -1494,54 +1630,102 @@
 
   function syncDTraderChartOverlays() {
     if (!dtraderChart) return;
+    pruneRecentSettledContracts();
     const symbol = state.dt.symbol;
     const spot = state.dt.lastPrice;
     const barriers = [];
 
+    const activeRecords = [];
     for (const [id, record] of state.contracts) {
-      if (record.settled || record.symbol !== symbol || /^DIGIT/.test(record.contractType || '') ||
-          !Number.isFinite(record.entryPrice)) continue;
-      for (const [index, rawBarrier] of [record.barrier, record.barrierTwo].entries()) {
-        const val = chartBarrierPrice(record.entryPrice, rawBarrier);
-        if (val !== null) {
-          barriers.push({
-            value: val,
-            label: `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Open'} #${id}${index ? ' · B2' : ''}`,
-            kind: 'active'
-          });
-        }
+      if (!record.settled && record.symbol === symbol) {
+        activeRecords.push({ id: String(id), record });
       }
     }
 
-    if (Number.isFinite(spot) && (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch')) {
+    const settledRecords = state.recentSettledContracts
+      .filter((item) => item && item.symbol === symbol)
+      .map((item) => ({ id: String(item.contractId), record: item }));
+
+    if (activeRecords.length === 0 && Number.isFinite(spot) &&
+        (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch')) {
       const barrierPrice = chartBarrierPrice(spot, state.dt.barrier);
       if (barrierPrice !== null) {
         const pip = Number.isInteger(state.dt.pipSize) ? state.dt.pipSize : 2;
+        const previewShade = state.dt.tradeType === 'higher_lower'
+          ? (state.dt.activeSide === 'A' ? 'ABOVE' : 'BELOW')
+          : (state.dt.activeSide === 'A'
+              ? (barrierPrice > spot ? 'ABOVE' : (barrierPrice < spot ? 'BELOW' : 'NONE'))
+              : 'NONE');
         barriers.push({
           value: barrierPrice,
           label: barrierPrice.toFixed(pip),
-          kind: 'configured'
+          kind: 'configured',
+          shade: previewShade
         });
       }
     }
 
-    const contracts = [];
-    for (const [id, record] of state.contracts) {
-      if (record.settled || record.symbol !== symbol) continue;
+    const computeItm = window.OrbitDTraderChart && typeof window.OrbitDTraderChart.computeContractITM === 'function'
+      ? window.OrbitDTraderChart.computeContractITM
+      : null;
+
+    const toOverlayContract = ({ id, record }) => {
       const ct = String(record.contractType || '').toUpperCase();
       const direction = /CALL|HIGHER|ONETOUCH|OVER|EVEN|MATCH|UP/i.test(ct) ? 'CALL' : 'PUT';
-      const barrierVal = (!/^DIGIT/.test(ct) && Number.isFinite(record.entryPrice))
-        ? chartBarrierPrice(record.entryPrice, record.barrier)
-        : null;
-      contracts.push({
-        entryPrice: record.entryPrice,
-        entryEpoch: record.entryEpoch,
-        barrier: barrierVal,
-        profit: record.profit,
+      const entryPrice = toFiniteNum(record.entryPrice);
+      const refPrice = entryPrice !== null ? entryPrice : (Number.isFinite(spot) ? spot : null);
+      const isDigit = /^DIGIT/.test(ct);
+      const barrierVal = !isDigit ? chartBarrierPrice(refPrice, record.barrier) : null;
+      let highBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.highBarrier) : null;
+      let lowBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.lowBarrier ?? record.barrierTwo) : null;
+      if (highBarrierVal === null && barrierVal !== null && lowBarrierVal !== null &&
+          (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE' ||
+           ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN')) {
+        highBarrierVal = Math.max(barrierVal, lowBarrierVal);
+        lowBarrierVal = Math.min(barrierVal, lowBarrierVal);
+      }
+      const shade = getContractShade(ct, refPrice, barrierVal, highBarrierVal, lowBarrierVal);
+      const status = normalizeContractStatus(record);
+      const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+      const currentSpot = toFiniteNum(record.currentSpot) ?? (!settled && Number.isFinite(spot) ? spot : null);
+      const liveSpot = settled
+        ? (toFiniteNum(record.exitPrice) ?? currentSpot)
+        : (Number.isFinite(spot) ? spot : currentSpot);
+
+      const overlayContract = {
+        contractId: id,
+        contractType: ct,
+        label: `${record.label || CONTRACT_NAMES[ct] || ct || 'Trade'} #${id}`,
         direction,
-        label: `${CONTRACT_NAMES[ct] || ct || 'Trade'} #${id}`
-      });
-    }
+        shade,
+        allowEquals: isAllowEqualsType(ct),
+        dateStart: toFiniteNum(record.dateStart),
+        dateExpiry: toFiniteNum(record.dateExpiry ?? record.expiry),
+        entryEpoch: toFiniteNum(record.entryEpoch),
+        entryPrice,
+        exitEpoch: toFiniteNum(record.exitEpoch),
+        exitPrice: toFiniteNum(record.exitPrice),
+        barrier: barrierVal,
+        highBarrier: highBarrierVal,
+        lowBarrier: lowBarrierVal,
+        tickCount: toFiniteNum(record.tickCount),
+        tickStream: Array.isArray(record.tickStream) ? record.tickStream : [],
+        currentSpot,
+        profit: toFiniteNum(record.profit),
+        payout: toFiniteNum(record.payout),
+        buyPrice: toFiniteNum(record.buyPrice ?? record.stake),
+        status,
+        settled,
+        isWinning: null
+      };
+      overlayContract.isWinning = computeItm ? computeItm(overlayContract, liveSpot) : null;
+      return overlayContract;
+    };
+
+    const contracts = [
+      ...settledRecords.map(toOverlayContract),
+      ...activeRecords.map(toOverlayContract)
+    ];
 
     dtraderChart.setOverlays({ barriers: barriers.slice(0, 10), contracts });
   }
@@ -1552,10 +1736,9 @@
       return true;
     }
     const symbol = state.dt.symbol;
-    for (const [, record] of state.contracts) {
-      if (!record.settled && record.symbol === symbol) return true;
-    }
-    return false;
+    if (hasActiveDtContract(symbol)) return true;
+    pruneRecentSettledContracts();
+    return state.recentSettledContracts.some((item) => item && item.symbol === symbol);
   }
 
   function handleDTraderFeedMessage(message) {
@@ -1576,7 +1759,13 @@
           dtraderChart.pushTick({ epoch, quote });
           updateDTraderPriceDisplay();
           if (!dtraderChart._hoverPos) renderDtCrosshairHud(null);
-          if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+          if (shouldSyncOverlaysOnTick()) {
+            syncDTraderChartOverlays();
+            if (hasActiveDtContract(state.dt.symbol)) {
+              renderDTraderContractCard();
+              renderDTraderPositions();
+            }
+          }
         }
         return;
       }
@@ -1596,7 +1785,13 @@
       if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
       updateDTraderPriceDisplay();
       if (!dtraderChart || !dtraderChart._hoverPos) renderDtCrosshairHud(null);
-      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+      if (shouldSyncOverlaysOnTick()) {
+        syncDTraderChartOverlays();
+        if (hasActiveDtContract(state.dt.symbol)) {
+          renderDTraderContractCard();
+          renderDTraderPositions();
+        }
+      }
     } else if (message.msg_type === 'ohlc' && message.ohlc) {
       const ohlc = message.ohlc;
       if (ohlc.symbol && ohlc.symbol !== state.dt.symbol) return;
@@ -1625,7 +1820,13 @@
       if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
       updateDTraderPriceDisplay();
       if (!dtraderChart || !dtraderChart._hoverPos) renderDtCrosshairHud(null);
-      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+      if (shouldSyncOverlaysOnTick()) {
+        syncDTraderChartOverlays();
+        if (hasActiveDtContract(state.dt.symbol)) {
+          renderDTraderContractCard();
+          renderDTraderPositions();
+        }
+      }
     }
   }
 
@@ -1800,8 +2001,12 @@
   async function selectDTraderMarket(symbol) {
     if (!symbol) return;
     state.dt.symbol = symbol;
+    state.dt.focusedContractId = null;
     renderDTraderMarketList();
     updateDTraderTopbar();
+    syncDTraderChartOverlays();
+    renderDTraderContractCard();
+    renderDTraderPositions();
     await Promise.all([
       loadDTraderContracts(symbol),
       subscribeDTraderFeed()
@@ -1854,6 +2059,7 @@
     }
     scheduleDTraderQuote();
     renderDTraderPositions();
+    renderDTraderContractCard();
   }
 
   function accountCurrency(account) {
@@ -3246,29 +3452,56 @@
       state.openPositions += 1;
 
       const contractId = String(bought.contract_id);
-      const entryTick = getLatestChartTick(activeQuote.symbol);
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const durSec = activeQuote.durationUnit === 's'
+        ? activeQuote.duration
+        : (activeQuote.durationUnit === 'm' ? activeQuote.duration * 60 : null);
+      const estimatedExpiry = durSec ? nowEpoch + durSec : null;
       const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : activeQuote.askPrice;
+      const payoutVal = toFiniteNum(bought.payout) ?? toFiniteNum(activeQuote.payout);
+
+      state.recentSettledContracts = state.recentSettledContracts.filter(
+        (item) => item && item.symbol !== activeQuote.symbol
+      );
+      state.dt.focusedContractId = contractId;
+
       state.contracts.set(contractId, {
+        contractId,
         botId: null,
         settled: false,
         trackPnl: true,
         manual: true,
+        isManual: true,
+        label: activeQuote.label,
         contractType: activeQuote.contractType,
         symbol: activeQuote.symbol,
         symbolName: activeQuote.symbolName,
         stake: buyCost,
+        buyPrice: buyCost,
+        payout: payoutVal,
         barrier: activeQuote.barrier,
         barrierTwo: activeQuote.barrierTwo,
-        entryPrice: Number.isFinite(Number(bought.spot)) ? Number(bought.spot) : (entryTick ? entryTick.quote : null),
-        entryEpoch: entryTick ? entryTick.epoch : Math.floor(Date.now() / 1000),
+        highBarrier: null,
+        lowBarrier: null,
+        dateStart: nowEpoch,
+        dateExpiry: estimatedExpiry,
+        expiry: estimatedExpiry,
+        entryPrice: null,
+        entryEpoch: null,
+        exitPrice: null,
+        exitEpoch: null,
+        tickCount: activeQuote.durationUnit === 't' ? activeQuote.duration : null,
+        tickStream: [],
         profit: 0,
-        status: 'Open',
+        status: 'open',
+        isSold: false,
+        isExpired: false,
         leg: null,
         existing: false,
         isValidToSell: false,
         bidPrice: null,
         currentSpot: null,
-        tickCount: null,
+        currentSpotTime: null,
         pipSize: state.dt.pipSize,
         subscriptionId: ''
       });
@@ -3281,6 +3514,7 @@
       renderOpenContracts();
       renderDTraderPositions();
       syncDTraderChartOverlays();
+      renderDTraderContractCard();
       updateSummary();
       showToast(`${activeQuote.label} contract #${contractId} opened.`, 'success');
     } catch (err) {
@@ -3295,6 +3529,7 @@
         updateSummary();
         renderOpenContracts();
         renderDTraderPositions();
+        renderDTraderContractCard();
         updateDTraderActionButtons();
         if (!driftAborted) scheduleDTraderQuote();
       }
@@ -3308,6 +3543,7 @@
     const id = String(contractId);
     const record = state.contracts.get(id);
     if (!record || record.settled) return;
+    record.selling = true;
     if (buttonEl) {
       buttonEl.disabled = true;
       buttonEl.textContent = 'Selling…';
@@ -3321,27 +3557,185 @@
       logActivity('Contract sold early', `#${id} · Sold at ${soldFor}`, 'trade');
       showToast(`Sold contract #${id} at ${soldFor}.`, 'success');
     } catch (error) {
+      record.selling = false;
       showToast(`Early sell failed: ${error.message}`, 'error');
       logActivity('Early sell failed', `#${id}: ${error.message}`, 'error');
       if (buttonEl && !record.settled) {
         buttonEl.disabled = false;
         buttonEl.textContent = record.bidPrice != null
-          ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
+          ? `Sell ${formatMoney(record.bidPrice, state.currency)}`
           : 'Sell';
+      }
+    }
+  }
+
+  function renderDTraderContractCard() {
+    if (!els.dtContractCard) return;
+    pruneRecentSettledContracts();
+    const symbol = state.dt.symbol;
+
+    const openForSymbol = [];
+    for (const [id, record] of state.contracts) {
+      if (!record.settled && record.symbol === symbol && !record.cardDismissed) {
+        openForSymbol.push({ id: String(id), record });
+      }
+    }
+    const settledForSymbol = state.recentSettledContracts
+      .filter((item) => item && item.symbol === symbol)
+      .map((item) => ({ id: String(item.contractId), record: item }));
+
+    let target = null;
+    const focusedId = state.dt.focusedContractId ? String(state.dt.focusedContractId) : '';
+    if (openForSymbol.length) {
+      target = (focusedId && openForSymbol.find((c) => c.id === focusedId))
+        || openForSymbol[openForSymbol.length - 1];
+    } else if (settledForSymbol.length) {
+      target = (focusedId && settledForSymbol.find((c) => c.id === focusedId))
+        || settledForSymbol[0];
+    }
+
+    if (!target) {
+      els.dtContractCard.hidden = true;
+      els.dtContractCard.classList.remove('is-winning', 'is-losing', 'is-won', 'is-lost');
+      delete els.dtContractCard.dataset.contractId;
+      delete els.dtContractCard.dataset.settled;
+      return;
+    }
+
+    const { id, record } = target;
+    const ct = String(record.contractType || '').toUpperCase();
+    const status = normalizeContractStatus(record);
+    const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+    const pip = Number.isInteger(record.pipSize) ? record.pipSize : state.dt.pipSize;
+    const entryPrice = toFiniteNum(record.entryPrice);
+    const refPrice = entryPrice !== null ? entryPrice : toFiniteNum(state.dt.lastPrice);
+    const isDigit = /^DIGIT/.test(ct);
+    const barrierVal = !isDigit ? chartBarrierPrice(refPrice, record.barrier) : null;
+    let highBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.highBarrier) : null;
+    let lowBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.lowBarrier ?? record.barrierTwo) : null;
+    if (highBarrierVal === null && barrierVal !== null && lowBarrierVal !== null &&
+        (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE' ||
+         ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN')) {
+      highBarrierVal = Math.max(barrierVal, lowBarrierVal);
+      lowBarrierVal = Math.min(barrierVal, lowBarrierVal);
+    }
+    const shade = getContractShade(ct, refPrice, barrierVal, highBarrierVal, lowBarrierVal);
+    const liveSpot = settled
+      ? (toFiniteNum(record.exitPrice) ?? toFiniteNum(record.currentSpot))
+      : (toFiniteNum(state.dt.lastPrice) ?? toFiniteNum(record.currentSpot));
+    const computeItm = window.OrbitDTraderChart && typeof window.OrbitDTraderChart.computeContractITM === 'function'
+      ? window.OrbitDTraderChart.computeContractITM
+      : null;
+    const profitNum = toFiniteNum(record.profit);
+    const isWinning = computeItm
+      ? computeItm({
+          contractType: ct,
+          shade,
+          allowEquals: isAllowEqualsType(ct),
+          barrier: barrierVal,
+          highBarrier: highBarrierVal,
+          lowBarrier: lowBarrierVal,
+          entryPrice,
+          currentSpot: liveSpot,
+          profit: profitNum,
+          status,
+          settled
+        }, liveSpot)
+      : (profitNum !== null ? profitNum >= 0 : null);
+
+    els.dtContractCard.hidden = false;
+    els.dtContractCard.dataset.contractId = id;
+    els.dtContractCard.dataset.settled = settled ? '1' : '0';
+    els.dtContractCard.classList.remove('is-winning', 'is-losing', 'is-won', 'is-lost');
+
+    if (settled) {
+      const won = status === 'won' || (status !== 'lost' && (isWinning === true || (profitNum !== null && profitNum >= 0)));
+      els.dtContractCard.classList.add(won ? 'is-won' : 'is-lost');
+      if (els.dtCcStatus) {
+        els.dtCcStatus.textContent = status === 'sold' ? 'Sold' : (won ? 'Won' : 'Lost');
+      }
+    } else {
+      if (isWinning === true) els.dtContractCard.classList.add('is-winning');
+      else if (isWinning === false) els.dtContractCard.classList.add('is-losing');
+      if (els.dtCcStatus) {
+        els.dtCcStatus.textContent = isWinning === true ? 'Winning' : (isWinning === false ? 'Losing' : 'Open');
+      }
+    }
+
+    if (els.dtCcTitle) {
+      els.dtCcTitle.textContent = record.label || CONTRACT_NAMES[ct] || ct || 'Contract';
+    }
+
+    const progress = getContractProgress(record);
+    if (els.dtCcProgressText) els.dtCcProgressText.textContent = progress.text;
+    if (els.dtCcProgress) {
+      els.dtCcProgress.max = 100;
+      els.dtCcProgress.value = progress.pct;
+    }
+
+    const curr = state.currency || 'USD';
+    const stakeVal = toFiniteNum(record.buyPrice ?? record.stake);
+    const payoutVal = toFiniteNum(record.payout);
+    if (els.dtCcStake) els.dtCcStake.textContent = stakeVal !== null ? formatMoney(stakeVal, curr) : '—';
+    if (els.dtCcPayout) els.dtCcPayout.textContent = payoutVal !== null ? formatMoney(payoutVal, curr) : '—';
+    if (els.dtCcEntry) els.dtCcEntry.textContent = entryPrice !== null ? formatDtPrice(entryPrice, pip) : '—';
+    if (els.dtCcBarrier) {
+      if (highBarrierVal !== null && lowBarrierVal !== null) {
+        els.dtCcBarrier.textContent = `${formatDtPrice(lowBarrierVal, pip)}–${formatDtPrice(highBarrierVal, pip)}`;
+      } else if (barrierVal !== null) {
+        els.dtCcBarrier.textContent = formatDtPrice(barrierVal, pip);
+      } else if (isDigit && record.barrier !== undefined && record.barrier !== null && record.barrier !== '') {
+        els.dtCcBarrier.textContent = `Digit ${record.barrier}`;
+      } else if (entryPrice !== null) {
+        els.dtCcBarrier.textContent = formatDtPrice(entryPrice, pip);
+      } else {
+        els.dtCcBarrier.textContent = '—';
+      }
+    }
+
+    if (els.dtCcPnlLabel) {
+      els.dtCcPnlLabel.textContent = settled ? 'Final P&L' : 'Indicative P&L';
+    }
+    if (els.dtCcPnl) {
+      els.dtCcPnl.classList.remove('positive', 'negative');
+      if (profitNum !== null) {
+        els.dtCcPnl.textContent = formatMoney(profitNum, curr, true);
+        els.dtCcPnl.classList.add(profitNum >= 0 ? 'positive' : 'negative');
+      } else {
+        els.dtCcPnl.textContent = '—';
+      }
+    }
+
+    if (els.dtCcSellBtn) {
+      const canSell = !settled && Boolean(record.isValidToSell);
+      els.dtCcSellBtn.hidden = !canSell;
+      if (canSell) {
+        if (record.selling) {
+          els.dtCcSellBtn.disabled = true;
+          els.dtCcSellBtn.textContent = 'Selling…';
+        } else {
+          els.dtCcSellBtn.disabled = false;
+          const bid = toFiniteNum(record.bidPrice);
+          els.dtCcSellBtn.textContent = bid !== null ? `Sell ${formatMoney(bid, curr)}` : 'Sell';
+        }
       }
     }
   }
 
   function renderDTraderPositions() {
     if (!els.dtPositionsList || !els.dtPositionsCount) return;
-    const records = [...state.contracts.entries()]
+    pruneRecentSettledContracts();
+    const openRecords = [...state.contracts.entries()]
       .filter(([, record]) => !record.settled)
-      .map(([id, record]) => ({ id, record }));
+      .map(([id, record]) => ({ id: String(id), record }));
+    const settledRecords = state.recentSettledContracts
+      .map((record) => ({ id: String(record.contractId), record }));
+    const records = [...openRecords, ...settledRecords];
 
     if (els.dtPositionsStrip) {
       els.dtPositionsStrip.hidden = records.length === 0;
     }
-    els.dtPositionsCount.textContent = String(records.length);
+    els.dtPositionsCount.textContent = String(openRecords.length);
     if (els.dtSessionPnl) {
       els.dtSessionPnl.classList.remove('is-profit', 'is-loss');
       if (state.connected) {
@@ -3356,36 +3750,68 @@
     els.dtPositionsList.replaceChildren();
     if (!records.length) return;
 
+    const nowEpoch = Math.floor(Date.now() / 1000);
     for (const { id, record } of records) {
       const card = document.createElement('article');
       card.className = 'dt-position-card';
 
+      const status = normalizeContractStatus(record);
+      const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+      const profitNum = toFiniteNum(record.profit);
+      const isProfit = profitNum === null ? true : profitNum >= 0;
+
       const head = document.createElement('div');
       head.className = 'dt-position-head';
+      const titleWrap = document.createElement('div');
       const title = document.createElement('strong');
-      title.textContent = `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      title.textContent = `${record.label || CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      const statusBadge = document.createElement('span');
+      if (settled) {
+        const won = status === 'won' || (status !== 'lost' && isProfit);
+        statusBadge.className = `dt-pos-status ${won ? 'is-won' : 'is-lost'}`;
+        statusBadge.textContent = status === 'sold' ? 'Sold' : (won ? 'Won' : 'Lost');
+      } else {
+        statusBadge.className = 'dt-pos-status is-open';
+        statusBadge.textContent = 'Open';
+      }
+      titleWrap.append(title, document.createTextNode(' '), statusBadge);
+
       const pnl = document.createElement('span');
-      const profitNum = Number(record.profit) || 0;
-      pnl.className = `dt-position-pnl ${profitNum >= 0 ? 'is-profit' : 'is-loss'}`;
-      pnl.textContent = formatMoney(profitNum, state.currency, true);
-      head.append(title, pnl);
+      pnl.className = `dt-position-pnl ${isProfit ? 'is-profit' : 'is-loss'}`;
+      pnl.textContent = formatMoney(profitNum ?? 0, state.currency, true);
+      head.append(titleWrap, pnl);
+
+      const progress = getContractProgress(record, nowEpoch);
+      const progressBar = document.createElement('progress');
+      progressBar.className = `dt-pos-progress${!isProfit ? ' is-loss' : ''}`;
+      progressBar.max = 100;
+      progressBar.value = progress.pct;
 
       const pip = Number.isInteger(record.pipSize) ? record.pipSize : state.dt.pipSize;
       const meta = document.createElement('div');
       meta.className = 'dt-position-meta';
       const entryStr = Number.isFinite(record.entryPrice) ? formatDtPrice(record.entryPrice, pip) : '—';
-      const spotStr = Number.isFinite(record.currentSpot) ? formatDtPrice(record.currentSpot, pip) : '—';
-      meta.textContent = `#${id} · Stake ${formatMoney(record.stake, state.currency)} · Entry ${entryStr} · Spot ${spotStr}`;
+      const spotVal = settled
+        ? (toFiniteNum(record.exitPrice) ?? toFiniteNum(record.currentSpot))
+        : (toFiniteNum(record.currentSpot) ?? (record.symbol === state.dt.symbol ? toFiniteNum(state.dt.lastPrice) : null));
+      const spotStr = spotVal !== null ? formatDtPrice(spotVal, pip) : '—';
+      const spotLabel = settled && toFiniteNum(record.exitPrice) !== null ? 'Exit' : 'Spot';
+      meta.textContent = `#${id} · ${progress.text} · Stake ${formatMoney(record.buyPrice ?? record.stake, state.currency)} · Entry ${entryStr} · ${spotLabel} ${spotStr}`;
 
-      card.append(head, meta);
+      card.append(head, progressBar, meta);
 
-      if (record.isValidToSell) {
+      if (!settled && record.isValidToSell) {
         const sellBtn = document.createElement('button');
         sellBtn.type = 'button';
         sellBtn.className = 'dt-sell-early-btn';
-        sellBtn.textContent = record.bidPrice != null
-          ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
-          : 'Sell';
+        if (record.selling) {
+          sellBtn.disabled = true;
+          sellBtn.textContent = 'Selling…';
+        } else {
+          sellBtn.textContent = record.bidPrice != null
+            ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
+            : 'Sell';
+        }
         sellBtn.addEventListener('click', () => sellContractEarly(id, sellBtn));
         card.append(sellBtn);
       }
@@ -4646,20 +5072,48 @@
             : (latestTick ? latestTick.quote : null);
           if (firstEntrySpot === null && Number.isFinite(entrySpot)) firstEntrySpot = entrySpot;
           const contractId = String(bought.contract_id);
+          const nowEpoch = Math.floor(Date.now() / 1000);
+          const durSec = quote.durationUnit === 's'
+            ? quote.duration
+            : (quote.durationUnit === 'm' ? quote.duration * 60 : null);
+          const estimatedExpiry = durSec ? nowEpoch + durSec : null;
+          const buyCost = toFiniteNum(bought.buy_price) ?? quote.stake;
+          const payoutVal = toFiniteNum(bought.payout) ?? toFiniteNum(quote.payout);
           state.contracts.set(contractId, {
+            contractId,
             botId: bot.id,
             settled: false,
             trackPnl: true,
+            manual: false,
+            isManual: false,
+            label: quote.label || CONTRACT_NAMES[quote.contractType] || quote.contractType,
             contractType: quote.contractType,
             symbol: bot.symbol,
             symbolName: bot.symbolName,
-            stake: quote.stake,
+            stake: buyCost,
+            buyPrice: buyCost,
+            payout: payoutVal,
             barrier: quote.barrier,
             barrierTwo: quote.barrierTwo,
-            entryPrice: entrySpot,
-            entryEpoch: latestTick ? latestTick.epoch : null,
+            highBarrier: null,
+            lowBarrier: null,
+            dateStart: nowEpoch,
+            dateExpiry: estimatedExpiry,
+            expiry: estimatedExpiry,
+            entryPrice: null,
+            entryEpoch: null,
+            exitPrice: null,
+            exitEpoch: null,
+            tickCount: quote.durationUnit === 't' ? quote.duration : null,
+            tickStream: [],
             profit: 0,
-            status: 'Open',
+            status: 'open',
+            isSold: false,
+            isExpired: false,
+            isValidToSell: false,
+            bidPrice: null,
+            currentSpot: null,
+            currentSpotTime: null,
             leg: quote.legKey || null,
             existing: false,
             subscriptionId: ''
@@ -4683,6 +5137,7 @@
       renderOpenContracts();
       renderDTraderPositions();
       syncDTraderChartOverlays();
+      renderDTraderContractCard();
 
       if (marketClosedSymbol) handleMarketClosedError(marketClosedSymbol);
       if (uncertainBuy) {
@@ -4987,55 +5442,129 @@
     const id = String(contract.contract_id);
     const record = state.contracts.get(id);
     if (!record) return;
+    record.contractId = id;
     if (subscriptionId && record.subscriptionId !== subscriptionId) {
       if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
         socketRequest({ forget: record.subscriptionId }).catch(() => {});
       }
       record.subscriptionId = subscriptionId;
     }
-    const profit = Number(contract.profit);
-    if (Number.isFinite(profit)) record.profit = profit;
-    if (contract.status) record.status = contract.status;
+
     if (contract.contract_type) record.contractType = contract.contract_type;
-    if (contract.barrier !== undefined && contract.barrier !== null && contract.barrier !== '') record.barrier = String(contract.barrier);
-    if (contract.barrier2 !== undefined && contract.barrier2 !== null && contract.barrier2 !== '') record.barrierTwo = String(contract.barrier2);
-    const entryPrice = Number(contract.entry_tick);
-    if (contract.entry_tick !== undefined && contract.entry_tick !== null &&
-        contract.entry_tick !== '' && Number.isFinite(entryPrice)) {
+    if (contract.status) record.status = String(contract.status).toLowerCase();
+    if (contract.underlying) {
+      record.symbol = contract.underlying;
+      const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
+      record.symbolName = symbolInfo ? symbolInfo.name : contract.underlying;
+    }
+
+    if (contract.barrier !== undefined && contract.barrier !== null && contract.barrier !== '') {
+      record.barrier = String(contract.barrier);
+    }
+    if (contract.high_barrier !== undefined && contract.high_barrier !== null && contract.high_barrier !== '') {
+      record.highBarrier = String(contract.high_barrier);
+    }
+    if (contract.low_barrier !== undefined && contract.low_barrier !== null && contract.low_barrier !== '') {
+      record.lowBarrier = String(contract.low_barrier);
+    }
+    if (contract.barrier2 !== undefined && contract.barrier2 !== null && contract.barrier2 !== '') {
+      record.barrierTwo = String(contract.barrier2);
+    }
+
+    const dateStart = toFiniteNum(contract.date_start);
+    if (dateStart !== null && dateStart > 0) record.dateStart = dateStart;
+
+    const dateExpiry = toFiniteNum(contract.date_expiry ?? contract.expiry_time);
+    if (dateExpiry !== null && dateExpiry > 0) {
+      record.dateExpiry = dateExpiry;
+      record.expiry = dateExpiry;
+    }
+
+    const entryPrice = toFiniteNum(contract.entry_tick ?? contract.entry_spot);
+    if (entryPrice !== null) {
       record.entryPrice = entryPrice;
       const owningBot = state.bots.find((item) => item.id === record.botId);
       if (owningBot && owningBot.gapLockState && owningBot.gapLockState.active && record.leg === 'A') {
         owningBot.gapLockState.entrySpot = entryPrice;
       }
     }
-    const entryEpoch = Number(contract.entry_tick_time ?? contract.date_start);
-    if ((contract.entry_tick_time !== undefined && contract.entry_tick_time !== null && contract.entry_tick_time !== '') ||
-        (contract.date_start !== undefined && contract.date_start !== null && contract.date_start !== '')) {
-      if (Number.isFinite(entryEpoch) && entryEpoch > 0) record.entryEpoch = entryEpoch;
+
+    const entryEpoch = toFiniteNum(contract.entry_tick_time ?? contract.entry_spot_time);
+    if (entryEpoch !== null && entryEpoch > 0) record.entryEpoch = entryEpoch;
+
+    const exitPrice = toFiniteNum(contract.exit_tick ?? contract.exit_spot);
+    if (exitPrice !== null) record.exitPrice = exitPrice;
+
+    const exitEpoch = toFiniteNum(contract.exit_tick_time ?? contract.exit_spot_time);
+    if (exitEpoch !== null && exitEpoch > 0) record.exitEpoch = exitEpoch;
+
+    const currentSpot = toFiniteNum(contract.current_spot);
+    if (currentSpot !== null) record.currentSpot = currentSpot;
+
+    const currentSpotTime = toFiniteNum(contract.current_spot_time);
+    if (currentSpotTime !== null && currentSpotTime > 0) record.currentSpotTime = currentSpotTime;
+
+    const tickCount = toFiniteNum(contract.tick_count);
+    if (tickCount !== null) record.tickCount = tickCount;
+
+    if (Array.isArray(contract.tick_stream)) {
+      record.tickStream = contract.tick_stream
+        .map((t) => ({
+          epoch: toFiniteNum(t && t.epoch),
+          quote: toFiniteNum(t && (t.tick ?? t.quote))
+        }))
+        .filter((t) => t.epoch !== null && t.quote !== null);
     }
-    if (contract.underlying) {
-      record.symbol = contract.underlying;
-      const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
-      record.symbolName = symbolInfo ? symbolInfo.name : contract.underlying;
+
+    const payout = toFiniteNum(contract.payout);
+    if (payout !== null) record.payout = payout;
+
+    const buyPrice = toFiniteNum(contract.buy_price);
+    if (buyPrice !== null) {
+      record.buyPrice = buyPrice;
+      record.stake = buyPrice;
     }
-    if (Number.isFinite(Number(contract.buy_price))) record.stake = Number(contract.buy_price);
-    if (contract.date_expiry) record.expiry = contract.date_expiry;
-    record.isValidToSell = Boolean(contract.is_valid_to_sell === 1 || contract.is_valid_to_sell === true || contract.is_valid_to_sell === '1');
-    const bidPrice = Number(contract.bid_price);
-    record.bidPrice = Number.isFinite(bidPrice) ? bidPrice : null;
-    const currentSpot = Number(contract.current_spot);
-    record.currentSpot = Number.isFinite(currentSpot) ? currentSpot : null;
-    const tickCount = Number(contract.tick_count);
-    record.tickCount = Number.isFinite(tickCount) ? tickCount : null;
+
+    const bidPrice = toFiniteNum(contract.bid_price);
+    record.bidPrice = bidPrice;
+
+    const profit = toFiniteNum(contract.profit);
+    if (profit !== null) record.profit = profit;
+
+    record.isSold = toBoolFlag(contract.is_sold);
+    record.isExpired = toBoolFlag(contract.is_expired);
+    record.isValidToSell = toBoolFlag(contract.is_valid_to_sell);
+
+    if (record.symbol === state.dt.symbol && dtraderChart && state.dt.granularity === 0) {
+      const chartData = Array.isArray(dtraderChart.data) ? dtraderChart.data : [];
+      const lastBarEpoch = chartData.length ? chartData[chartData.length - 1].epoch : -Infinity;
+      if (record.tickStream && record.tickStream.length > 0) {
+        const newest = record.tickStream[record.tickStream.length - 1];
+        if (newest && newest.epoch >= lastBarEpoch) {
+          dtraderChart.pushTick({ epoch: newest.epoch, quote: newest.quote });
+        }
+      } else if (record.exitEpoch !== null && record.exitPrice !== null && record.exitEpoch >= lastBarEpoch) {
+        dtraderChart.pushTick({ epoch: record.exitEpoch, quote: record.exitPrice });
+      }
+    }
+
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
-    if (!(contract.is_sold === 1 || contract.is_sold === true || contract.is_sold === '1') || record.settled) return;
+    renderDTraderContractCard();
+
+    const isSettledNow = record.isSold ||
+      record.status === 'won' ||
+      record.status === 'lost' ||
+      record.status === 'sold';
+    if (!isSettledNow || record.settled) return;
+
     record.settled = true;
+    record.selling = false;
     if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
       socketRequest({ forget: record.subscriptionId }).catch(() => {});
     }
-    if (record.trackPnl && Number.isFinite(profit)) {
+    if (record.trackPnl && profit !== null) {
       state.sessionPnl = Strategy.roundCurrency(state.sessionPnl + profit, state.currency || 'USD');
     }
     state.openPositions = Math.max(0, state.openPositions - 1);
@@ -5043,21 +5572,39 @@
     if (bot) {
       bot.openPositions = Math.max(0, bot.openPositions - 1);
       if (record.leg) bot.legsOpen[record.leg] = Math.max(0, (bot.legsOpen[record.leg] || 0) - 1);
-      if (record.trackPnl && Number.isFinite(profit)) {
+      if (record.trackPnl && profit !== null) {
         bot.cycleNetPnl = Strategy.roundCurrency((bot.cycleNetPnl || 0) + profit, state.currency || 'USD');
         const payoutEarned = Math.max(0, (record.stake || 0) + profit);
         bot.cyclePayoutTotal = Strategy.roundCurrency((bot.cyclePayoutTotal || 0) + payoutEarned, state.currency || 'USD');
       }
     }
+
+    const settledAt = Date.now();
+    const settledSnapshot = {
+      ...record,
+      contractId: id,
+      settled: true,
+      settledAt,
+      expiresAt: settledAt + 15000,
+      tickStream: Array.isArray(record.tickStream)
+        ? record.tickStream.map((pt) => ({ ...pt }))
+        : []
+    };
+    state.recentSettledContracts = [
+      settledSnapshot,
+      ...state.recentSettledContracts.filter((item) => item && item.contractId !== id)
+    ].slice(0, 3);
+
     state.contracts.delete(id);
     updateSummary();
     renderBots();
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
-    logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && Number.isFinite(profit) ? formatMoney(profit, state.currency, true) : 'not included in this session'}`, record.trackPnl && profit < 0 ? 'error' : 'trade');
+    renderDTraderContractCard();
+    logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && profit !== null ? formatMoney(profit, state.currency, true) : 'not included in this session'}`, record.trackPnl && profit !== null && profit < 0 ? 'error' : 'trade');
 
-    if (record.trackPnl && Number.isFinite(profit)) {
+    if (record.trackPnl && profit !== null) {
       if (!bot) {
         state.consecutiveLosses = profit < 0 ? state.consecutiveLosses + 1 : 0;
       } else if (bot.tradeMode === 'hedge' && bot.hedgeCycle === 'rolling') {
@@ -5156,6 +5703,8 @@
       state.lastAccount = null;
     }
     state.botTickStreams.clear();
+    state.recentSettledContracts = [];
+    state.dt.focusedContractId = null;
     state.marketRequestSequence += 1;
     state.symbols = [];
     state.marketContracts = [];
@@ -5215,6 +5764,7 @@
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
+    renderDTraderContractCard();
     updateDTraderTopbar();
     scheduleDTraderQuote();
     setConnectionState('idle', 'Not connected');
@@ -6075,6 +6625,33 @@
   }
 
   if (els.dtBuyButton) els.dtBuyButton.addEventListener('click', executeDTraderBuy);
+  if (els.dtCcSellBtn) {
+    els.dtCcSellBtn.addEventListener('click', () => {
+      const id = els.dtContractCard && els.dtContractCard.dataset.contractId;
+      if (id) sellContractEarly(id, els.dtCcSellBtn);
+    });
+  }
+  if (els.dtCcDismiss) {
+    els.dtCcDismiss.addEventListener('click', () => {
+      const id = els.dtContractCard && els.dtContractCard.dataset.contractId;
+      if (!id) return;
+      const isSettled = els.dtContractCard.dataset.settled === '1';
+      if (isSettled) {
+        state.recentSettledContracts = state.recentSettledContracts.filter(
+          (item) => item && String(item.contractId) !== id
+        );
+      } else {
+        const rec = state.contracts.get(id);
+        if (rec) rec.cardDismissed = true;
+      }
+      if (state.dt.focusedContractId === id) {
+        state.dt.focusedContractId = null;
+      }
+      syncDTraderChartOverlays();
+      renderDTraderContractCard();
+      renderDTraderPositions();
+    });
+  }
   els.disconnect.addEventListener('click', disconnect);
   els.lossLimit.addEventListener('change', updateLossLimit);
   for (const riskEl of [els.takeProfitInput, els.trailingStopInput, els.maxConsecLossesInput]) {
@@ -6121,6 +6698,7 @@
   updateSummary();
   renderOpenContracts();
   renderDTraderPositions();
+  renderDTraderContractCard();
   (async () => {
     try {
       await initializeOAuth();

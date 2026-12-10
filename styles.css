@@ -1121,6 +1121,334 @@ canvas[data-cursor="ns-resize"] { cursor: ns-resize; }
 .dt-hud-up { color: var(--dt-side-a-text); }
 .dt-hud-down { color: var(--dt-side-b-text); }
 
+/* Floating Deriv-style Live / Settled Contract Tracker Card */
+.dt-contract-card {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 12;
+  width: 248px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #2a3038;
+  border-radius: 10px;
+  background: rgba(24, 27, 32, .92);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--dt-float-shadow);
+  color: var(--dt-text);
+  font-variant-numeric: tabular-nums;
+  transition: border-color .18s, box-shadow .18s;
+}
+
+.dt-contract-card.is-winning {
+  border-top-color: #00c48c;
+  border-left-color: #00c48c;
+  box-shadow: inset 2px 2px 0 rgba(0, 196, 140, .45), var(--dt-float-shadow);
+}
+
+.dt-contract-card.is-losing {
+  border-top-color: #ff444f;
+  border-left-color: #ff444f;
+  box-shadow: inset 2px 2px 0 rgba(255, 68, 79, .45), var(--dt-float-shadow);
+}
+
+.dt-contract-card.is-won {
+  border-color: rgba(0, 196, 140, .65);
+  box-shadow: 0 0 0 1px rgba(0, 196, 140, .2), var(--dt-float-shadow);
+}
+
+.dt-contract-card.is-lost {
+  border-color: rgba(255, 68, 79, .62);
+  box-shadow: 0 0 0 1px rgba(255, 68, 79, .18), var(--dt-float-shadow);
+}
+
+.dt-cc-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dt-cc-status {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .08);
+  color: var(--dt-text-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  line-height: 1.25;
+}
+
+.dt-contract-card.is-winning .dt-cc-status {
+  background: rgba(0, 196, 140, .16);
+  color: #00d0a0;
+}
+
+.dt-contract-card.is-losing .dt-cc-status {
+  background: rgba(255, 68, 79, .16);
+  color: #ff5c66;
+}
+
+.dt-contract-card.is-won .dt-cc-status {
+  background: rgba(0, 196, 140, .24);
+  color: #00e0ab;
+  box-shadow: 0 0 10px rgba(0, 196, 140, .28);
+}
+
+.dt-contract-card.is-lost .dt-cc-status {
+  background: rgba(255, 68, 79, .22);
+  color: #ff6b75;
+}
+
+.dt-cc-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--dt-text);
+}
+
+.dt-cc-progress-text {
+  flex: 0 0 auto;
+  color: var(--dt-text-muted);
+  font: 600 10px ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  white-space: nowrap;
+}
+
+.dt-cc-dismiss {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dt-text-subtle);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  transition: background .12s, color .12s;
+}
+
+.dt-cc-dismiss:hover {
+  background: rgba(255, 255, 255, .1);
+  color: var(--dt-text);
+}
+
+.dt-cc-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, .1);
+  accent-color: #00c48c;
+}
+
+.dt-cc-progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .1);
+}
+
+.dt-cc-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: #00c48c;
+  transition: width .2s ease, background-color .18s ease;
+}
+
+.dt-cc-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: #00c48c;
+  transition: width .2s ease, background-color .18s ease;
+}
+
+.dt-contract-card.is-losing .dt-cc-progress,
+.dt-contract-card.is-lost .dt-cc-progress {
+  accent-color: #ff444f;
+}
+
+.dt-contract-card.is-losing .dt-cc-progress::-webkit-progress-value,
+.dt-contract-card.is-lost .dt-cc-progress::-webkit-progress-value {
+  background: #ff444f;
+}
+
+.dt-contract-card.is-losing .dt-cc-progress::-moz-progress-bar,
+.dt-contract-card.is-lost .dt-cc-progress::-moz-progress-bar {
+  background: #ff444f;
+}
+
+.dt-cc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .04);
+}
+
+.dt-cc-grid > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dt-cc-grid span {
+  color: var(--dt-text-subtle);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .2px;
+}
+
+.dt-cc-grid strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dt-text);
+  font: 700 11px ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.dt-cc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.dt-cc-pnl-wrap {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dt-cc-pnl-wrap > span {
+  color: var(--dt-text-subtle);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.dt-cc-pnl {
+  font: 800 13px ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  color: var(--dt-text);
+}
+
+.dt-cc-pnl.positive { color: #00d0a0; }
+.dt-cc-pnl.negative { color: #ff5c66; }
+
+.dt-cc-sell-btn {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid #38404b;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .06);
+  color: var(--dt-text);
+  font-size: 11px;
+  font-weight: 700;
+  transition: border-color .14s, background .14s, color .14s;
+}
+
+.dt-cc-sell-btn:hover:not(:disabled) {
+  border-color: var(--dt-red);
+  background: rgba(255, 68, 79, .14);
+  color: #ff6b75;
+}
+
+.dt-cc-sell-btn:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+[data-theme="light"] .dt-contract-card {
+  border-color: #d6dce4;
+  background: rgba(255, 255, 255, .94);
+  color: var(--dt-text);
+}
+
+[data-theme="light"] .dt-contract-card.is-winning {
+  border-top-color: #00a87d;
+  border-left-color: #00a87d;
+  box-shadow: inset 2px 2px 0 rgba(0, 168, 125, .36), var(--dt-float-shadow);
+}
+
+[data-theme="light"] .dt-contract-card.is-losing {
+  border-top-color: #ff444f;
+  border-left-color: #ff444f;
+  box-shadow: inset 2px 2px 0 rgba(255, 68, 79, .36), var(--dt-float-shadow);
+}
+
+[data-theme="light"] .dt-contract-card.is-won {
+  border-color: rgba(0, 168, 125, .62);
+  box-shadow: 0 0 0 1px rgba(0, 168, 125, .18), var(--dt-float-shadow);
+}
+
+[data-theme="light"] .dt-contract-card.is-lost {
+  border-color: rgba(255, 68, 79, .58);
+  box-shadow: 0 0 0 1px rgba(255, 68, 79, .16), var(--dt-float-shadow);
+}
+
+[data-theme="light"] .dt-cc-status {
+  background: #edf1f5;
+  color: #505965;
+}
+
+[data-theme="light"] .dt-contract-card.is-winning .dt-cc-status,
+[data-theme="light"] .dt-contract-card.is-won .dt-cc-status {
+  background: rgba(0, 168, 125, .14);
+  color: #008562;
+}
+
+[data-theme="light"] .dt-contract-card.is-won .dt-cc-status {
+  box-shadow: 0 0 10px rgba(0, 168, 125, .2);
+}
+
+[data-theme="light"] .dt-contract-card.is-losing .dt-cc-status,
+[data-theme="light"] .dt-contract-card.is-lost .dt-cc-status {
+  background: rgba(255, 68, 79, .12);
+  color: #d62834;
+}
+
+[data-theme="light"] .dt-cc-dismiss:hover {
+  background: #edf1f5;
+}
+
+[data-theme="light"] .dt-cc-progress,
+[data-theme="light"] .dt-cc-progress::-webkit-progress-bar {
+  background: #e4e9ef;
+}
+
+[data-theme="light"] .dt-cc-grid {
+  background: #f4f6f9;
+}
+
+[data-theme="light"] .dt-cc-pnl.positive { color: #00946f; }
+[data-theme="light"] .dt-cc-pnl.negative { color: #e0343f; }
+
+[data-theme="light"] .dt-cc-sell-btn {
+  border-color: #cdd4de;
+  background: #ffffff;
+  color: #15191f;
+}
+
+[data-theme="light"] .dt-cc-sell-btn:hover:not(:disabled) {
+  border-color: #ff444f;
+  background: #fff2f3;
+  color: #e0343f;
+}
+
 /* Bottom-Left Floating Circular Controls */
 .dt-float-left {
   position: absolute;
@@ -1699,6 +2027,101 @@ canvas[data-cursor="ns-resize"] { cursor: ns-resize; }
   font-size: 10px;
 }
 
+.dt-pos-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .08);
+  color: var(--dt-text-muted);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: .35px;
+  text-transform: uppercase;
+  line-height: 1.25;
+}
+
+.dt-pos-status.is-open {
+  background: rgba(255, 173, 51, .16);
+  color: var(--dt-amber);
+}
+
+.dt-pos-status.is-won {
+  background: rgba(0, 196, 140, .18);
+  color: var(--dt-side-a-text);
+}
+
+.dt-pos-status.is-lost {
+  background: rgba(255, 68, 79, .18);
+  color: var(--dt-side-b-text);
+}
+
+[data-theme="light"] .dt-pos-status {
+  background: #e9edf2;
+}
+
+[data-theme="light"] .dt-pos-status.is-open {
+  background: rgba(210, 155, 65, .16);
+  color: #9a600e;
+}
+
+[data-theme="light"] .dt-pos-status.is-won {
+  background: rgba(0, 168, 125, .14);
+  color: #008562;
+}
+
+[data-theme="light"] .dt-pos-status.is-lost {
+  background: rgba(255, 68, 79, .12);
+  color: #d62834;
+}
+
+.dt-pos-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, .1);
+  accent-color: var(--dt-emerald);
+}
+
+.dt-pos-progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .1);
+}
+
+.dt-pos-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--dt-emerald);
+  transition: width .2s ease, background-color .18s ease;
+}
+
+.dt-pos-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--dt-emerald);
+  transition: width .2s ease, background-color .18s ease;
+}
+
+.dt-pos-progress.is-loss {
+  accent-color: var(--dt-red);
+}
+
+.dt-pos-progress.is-loss::-webkit-progress-value {
+  background: var(--dt-red);
+}
+
+.dt-pos-progress.is-loss::-moz-progress-bar {
+  background: var(--dt-red);
+}
+
+[data-theme="light"] .dt-pos-progress,
+[data-theme="light"] .dt-pos-progress::-webkit-progress-bar {
+  background: #e4e9ef;
+}
+
 .dt-position-pnl {
   font: 700 12px ui-monospace, 'Cascadia Mono', Consolas, monospace;
   color: var(--dt-text);
@@ -1773,6 +2196,14 @@ canvas[data-cursor="ns-resize"] { cursor: ns-resize; }
   }
   .dt-zoom-pill {
     bottom: 10px;
+  }
+  .dt-contract-card {
+    top: 10px;
+    left: 10px;
+    width: calc(100% - 24px);
+    max-width: 260px;
+    padding: 8px 10px;
+    gap: 6px;
   }
   .dt-ticket {
     padding: 12px;

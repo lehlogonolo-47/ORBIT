@@ -486,6 +486,30 @@
                   <!-- Subtle hover crosshair HUD (only visible when hovering) -->
                   <div class="dt-crosshair-hud" id="dt-crosshair-hud" hidden></div>
 
+                  <!-- Floating Deriv-style Live / Settled Contract Tracker Card -->
+                  <div class="dt-contract-card" id="dt-contract-card" hidden>
+                    <div class="dt-cc-head">
+                      <span class="dt-cc-status" id="dt-cc-status">Open</span>
+                      <strong class="dt-cc-title" id="dt-cc-title">Higher</strong>
+                      <span class="dt-cc-progress-text" id="dt-cc-progress-text">0 / 10 ticks</span>
+                      <button class="dt-cc-dismiss" id="dt-cc-dismiss" type="button" title="Dismiss from chart" aria-label="Dismiss contract overlay">×</button>
+                    </div>
+                    <progress class="dt-cc-progress" id="dt-cc-progress" max="100" value="0"></progress>
+                    <div class="dt-cc-grid">
+                      <div><span>Stake</span><strong id="dt-cc-stake">—</strong></div>
+                      <div><span>Payout</span><strong id="dt-cc-payout">—</strong></div>
+                      <div><span>Entry</span><strong id="dt-cc-entry">—</strong></div>
+                      <div><span>Target</span><strong id="dt-cc-barrier">—</strong></div>
+                    </div>
+                    <div class="dt-cc-foot">
+                      <div class="dt-cc-pnl-wrap">
+                        <span id="dt-cc-pnl-label">Indicative P&amp;L</span>
+                        <strong class="dt-cc-pnl" id="dt-cc-pnl">—</strong>
+                      </div>
+                      <button class="dt-cc-sell-btn" id="dt-cc-sell-btn" type="button" hidden>Sell</button>
+                    </div>
+                  </div>
+
                   <!-- Bottom-left minimal vertical floating icon stack (just like Deriv!) -->
                   <div class="dt-float-left">
                     <div class="dt-tool-group">

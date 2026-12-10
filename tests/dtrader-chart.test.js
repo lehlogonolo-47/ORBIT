@@ -15,7 +15,9 @@ const {
   computeBollingerBands,
   computeRSI,
   aggregateTickToCandles,
-  computeVisibleRange
+  computeVisibleRange,
+  computeContractITM,
+  projectEpochToX
 } = OrbitDTraderChart;
 
 function assertClose(actual, expected, tol = 1e-9, msg = '') {
@@ -55,7 +57,9 @@ test('UMD module exposes identical API on browser window.OrbitDTraderChart', () 
     'computeBollingerBands',
     'computeRSI',
     'aggregateTickToCandles',
-    'computeVisibleRange'
+    'computeVisibleRange',
+    'computeContractITM',
+    'projectEpochToX'
   ];
   for (const key of expectedKeys) {
     assert.equal(
@@ -698,6 +702,231 @@ test('DTraderChart renders blue = <label> barrier pill and supports vertical onB
   assert.equal(dragged[0].idx, 0);
   assert.ok(dragged[0].price > 100.78, 'Dragging upward should compute higher barrier price');
   assert.equal(canvas.attrs['data-cursor'], undefined, 'Cursor resets after mouseup');
+
+  chart.destroy();
+});
+
+// ---------------------------------------------------------------------------
+// 10. Deriv SmartCharts Contract Lifecycle Helpers & Rendering
+// ---------------------------------------------------------------------------
+test('computeContractITM evaluates ABOVE, BELOW, BETWEEN, OUTSIDE, allowEquals, settled & fallback states', () => {
+  // Explicit settled status takes precedence
+  assert.equal(computeContractITM({ status: 'won', shade: 'ABOVE', barrier: 200 }, 100), true);
+  assert.equal(computeContractITM({ status: 'lost', shade: 'ABOVE', barrier: 50 }, 100), false);
+  assert.equal(computeContractITM({ settled: true, profit: 4.63 }, 100), true);
+  assert.equal(computeContractITM({ settled: true, profit: -2.0 }, 100), false);
+
+  // ABOVE / BELOW strict inequalities vs allowEquals / CALLE / PUTE
+  assert.equal(computeContractITM({ shade: 'ABOVE', barrier: 100 }, 100.5), true);
+  assert.equal(computeContractITM({ shade: 'ABOVE', barrier: 100 }, 100), false);
+  assert.equal(computeContractITM({ shade: 'ABOVE', barrier: 100, allowEquals: true }, 100), true);
+  assert.equal(computeContractITM({ shade: 'ABOVE', barrier: 100, contractType: 'CALLE' }, 100), true);
+
+  assert.equal(computeContractITM({ shade: 'BELOW', barrier: 100 }, 99.5), true);
+  assert.equal(computeContractITM({ shade: 'BELOW', barrier: 100 }, 100), false);
+  assert.equal(computeContractITM({ shade: 'BELOW', barrier: 100, allowEquals: true }, 100), true);
+  assert.equal(computeContractITM({ shade: 'BELOW', barrier: 100, contractType: 'PUTE' }, 100), true);
+
+  // Dual-barrier BETWEEN / OUTSIDE
+  assert.equal(computeContractITM({ shade: 'BETWEEN', lowBarrier: 95, highBarrier: 105 }, 100), true);
+  assert.equal(computeContractITM({ shade: 'BETWEEN', lowBarrier: 95, highBarrier: 105 }, 95), false);
+  assert.equal(computeContractITM({ shade: 'BETWEEN', lowBarrier: 95, highBarrier: 105 }, 106), false);
+
+  assert.equal(computeContractITM({ shade: 'OUTSIDE', lowBarrier: 95, highBarrier: 105 }, 106), true);
+  assert.equal(computeContractITM({ shade: 'OUTSIDE', lowBarrier: 95, highBarrier: 105 }, 94), true);
+  assert.equal(computeContractITM({ shade: 'OUTSIDE', lowBarrier: 95, highBarrier: 105 }, 100), false);
+
+  // Non-price (e.g. DIGITMATCH) & missing spot fallbacks
+  assert.equal(computeContractITM({ contractType: 'DIGITMATCH', shade: 'NONE', profit: 1.5 }, 100), true);
+  assert.equal(computeContractITM({ contractType: 'DIGITMATCH', shade: 'NONE', profit: -1.0 }, 100), false);
+  assert.equal(computeContractITM({ contractType: 'DIGITMATCH', shade: 'NONE' }, 100), null);
+  assert.equal(computeContractITM({ shade: 'ABOVE', barrier: 100 }, undefined), null);
+});
+
+test('projectEpochToX interpolates in-range epochs and projects future/past epochs accurately', () => {
+  const data = [];
+  for (let i = 0; i < 10; i++) {
+    data.push({ epoch: 1000 + i * 2, quote: 100 + i });
+  }
+  const range = { startIndex: 0, endIndex: 9 };
+  const stepPx = 10;
+  const indexToX = (idx) => 50 + idx * stepPx;
+
+  // Exact vertex match
+  assertClose(projectEpochToX(1004, data, range, indexToX, stepPx, 1), 70);
+  // Midpoint interpolation between idx 2 (1004 -> x=70) and idx 3 (1006 -> x=80)
+  assertClose(projectEpochToX(1005, data, range, indexToX, stepPx, 1), 75);
+
+  // Future dateExpiry projection using median delta (2s): 6s after endE (1018 -> x=140) => 140 + (6/2)*10 = 170
+  assertClose(projectEpochToX(1024, data, range, indexToX, stepPx, 1), 170);
+
+  // Entry epoch arriving 1 tick ahead of stream (1020 -> x=150)
+  assertClose(projectEpochToX(1020, data, range, indexToX, stepPx, 1), 150);
+
+  // Past epoch left of startE (996 -> 4s before 1000 => 50 - (4/2)*10 = 30)
+  assertClose(projectEpochToX(996, data, range, indexToX, stepPx, 1), 30);
+
+  // Single-point fallback uses defaultIntervalSec
+  const single = [{ epoch: 2000, quote: 50 }];
+  assertClose(projectEpochToX(2005, single, { startIndex: 0, endIndex: 0 }, () => 100, 12, 5), 112);
+});
+
+test('pushTick deduplicates identical epoch ticks in place without creating duplicate vertices', () => {
+  const canvas = createMockCanvas();
+  const chart = new OrbitDTraderChart(canvas, { theme: 'dark', chartType: 'area', granularity: 0 });
+  chart.setSeries({
+    mode: 'ticks',
+    granularity: 0,
+    data: [
+      { epoch: 1700000000, quote: 100.1 },
+      { epoch: 1700000002, quote: 100.2 }
+    ]
+  });
+
+  const vBefore = chart._dataVersion;
+  chart.pushTick({ epoch: 1700000002, quote: 100.45 });
+  assert.equal(chart.data.length, 2, 'Duplicate epoch should update in place rather than push');
+  assert.equal(chart.data[1].quote, 100.45);
+  assert.equal(chart._dataVersion, vBefore + 1, 'Updating tick in place must still bump _dataVersion');
+
+  chart.pushTick({ epoch: 1700000004, quote: 100.6 });
+  assert.equal(chart.data.length, 3);
+  assert.equal(chart.data[2].quote, 100.6);
+  chart.destroy();
+});
+
+test('DTraderChart renders pre-trade directional shade, active tick-stream contracts, dual barriers & settled markers cleanly', () => {
+  const canvas = createInspectableCanvas();
+  const chart = new OrbitDTraderChart(canvas, {
+    theme: 'dark',
+    chartType: 'area',
+    granularity: 0,
+    pipSize: 2
+  });
+
+  const ticks = [];
+  for (let i = 0; i < 30; i++) {
+    ticks.push({ epoch: 1700000000 + i * 2, quote: 100 + Math.sin(i * 0.2) * 0.6 });
+  }
+  chart.setSeries({ mode: 'ticks', data: ticks, granularity: 0 });
+
+  canvas.ctxCalls.length = 0;
+  canvas.gradStops.length = 0;
+
+  // Configured pre-trade barrier with blue directional shade + active tick contract + settled contract + dual-barrier contract
+  chart.setOverlays({
+    barriers: [
+      { value: 100.25, label: '+0.25', kind: 'configured', shade: 'ABOVE' }
+    ],
+    contracts: [
+      {
+        contractId: 'c-active',
+        contractType: 'CALL',
+        direction: 'CALL',
+        shade: 'ABOVE',
+        entryEpoch: 1700000048,
+        entryPrice: 99.50,
+        barrier: 99.50,
+        dateStart: 1700000046,
+        dateExpiry: 1700000068,
+        tickCount: 10,
+        tickStream: [
+          { epoch: 1700000048, quote: 99.50 },
+          { epoch: 1700000050, quote: 99.65 },
+          { epoch: 1700000052, quote: 99.70 },
+          { epoch: 1700000054, quote: 99.75 },
+          { epoch: 1700000058, quote: 99.72 }
+        ],
+        profit: 1.20,
+        status: 'open',
+        settled: false
+      },
+      {
+        contractId: 'c-settled-win',
+        contractType: 'CALL',
+        direction: 'CALL',
+        shade: 'ABOVE',
+        entryEpoch: 1700000010,
+        entryPrice: 100.55,
+        barrier: 100.55,
+        exitEpoch: 1700000024,
+        exitPrice: 101.20,
+        profit: 4.63,
+        status: 'won',
+        settled: true
+      },
+      {
+        contractId: 'c-settled-loss',
+        contractType: 'PUT',
+        direction: 'PUT',
+        shade: 'BELOW',
+        entryEpoch: 1700000014,
+        entryPrice: 100.10,
+        barrier: 100.10,
+        exitEpoch: 1700000028,
+        exitPrice: 100.40,
+        profit: -2.00,
+        status: 'lost',
+        settled: true
+      },
+      {
+        contractId: 'c-dual-between',
+        contractType: 'EXPIRYRANGE',
+        shade: 'BETWEEN',
+        entryEpoch: 1700000030,
+        highBarrier: 101.35,
+        lowBarrier: 99.10,
+        dateExpiry: 1700000072,
+        profit: 0.85,
+        status: 'open',
+        settled: false
+      }
+    ]
+  });
+
+  // Verify pre-trade blue directional win-zone gradient
+  assert.ok(
+    canvas.gradStops.some((g) => g.color === 'rgba(59, 158, 255, 0.10)') &&
+    canvas.gradStops.some((g) => g.color === 'rgba(59, 158, 255, 0.01)'),
+    'Pre-trade ABOVE barrier should paint translucent blue gradient'
+  );
+
+  // Verify Y-axis domain expanded to include dual barriers & exitPrice without clipping
+  const { minP, maxP } = chart._lastLayout;
+  assert.ok(maxP >= 101.35 && minP <= 99.10, 'Price domain should expand for highBarrier, lowBarrier, and exitPrice');
+
+  // Verify expiry finish badge ('4 / 10 ticks' & '00:14'), active progress pill, and settled outcome pills
+  const texts = canvas.ctxCalls.filter((c) => c.op === 'fillText').map((c) => c.args[0]);
+  assert.ok(texts.includes('4 / 10 ticks'), 'Should render tick contract finish badge');
+  assert.ok(texts.includes('00:14'), 'Should render time contract countdown finish badge');
+  assert.ok(texts.includes('Won +$4.63'), 'Should render settled win outcome pill');
+  assert.ok(texts.includes('Lost -$2.00'), 'Should render settled loss outcome pill');
+  assert.ok(texts.some((t) => typeof t === 'string' && t.includes('4/10') && t.includes('+$1.20')), 'Should render active progress + profit pill');
+
+  // Verify contract barrier Y-axis pills rendered
+  const emeraldYAxisPill = canvas.ctxCalls.find(
+    (c) => c.op === 'fillText' && c.args[0] === '99.50' && c.fillStyle === '#ffffff'
+  );
+  assert.ok(emeraldYAxisPill, 'Should render matching Y-axis pill for contract barrier');
+
+  // Verify tickStream 2.5px highlight line rendered in emerald (#00a79e)
+  const streamStroke = canvas.ctxCalls.find((c) => c.op === 'stroke' && c.lineWidth === 2.5 && c.strokeStyle === '#00a79e');
+  assert.ok(streamStroke, 'Should stroke 2.5px contract tickStream path in emerald');
+
+  // Verify coral (#ff444f) elements rendered for losing contract
+  const coralPillFill = canvas.ctxCalls.find((c) => c.op === 'fill' && c.fillStyle === '#ff444f');
+  assert.ok(coralPillFill, 'Should render coral fill for losing contract');
+
+  // Verify zero NaN coordinates across all canvas operations
+  for (const c of canvas.ctxCalls) {
+    if (Array.isArray(c.args)) {
+      for (const a of c.args) {
+        if (typeof a === 'number') {
+          assert.ok(Number.isFinite(a), `Canvas call ${c.op} had non-finite coordinate: ${a}`);
+        }
+      }
+    }
+  }
 
   chart.destroy();
 });
