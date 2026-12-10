@@ -121,6 +121,8 @@
     botTickStreams: new Map(),
     recentSettledContracts: [],
     presets: [],
+    editingBotId: null,
+    botLibraryCategory: 'all',
     dt: {
       symbol: '1HZ100V',
       symbols: [],
@@ -195,6 +197,14 @@
     botsHeadingCount: $('#bots-heading-count'),
     botList: $('#bot-list'),
     botEmpty: $('#bot-empty'),
+    botLibrary: $('#bot-library'),
+    botLibraryFilters: $('#bot-library-filters'),
+    botLibraryGrid: $('#bot-library-grid'),
+    botBuilder: $('#bot-builder'),
+    botEditBanner: $('#bot-edit-banner'),
+    botEditLabel: $('#bot-edit-label'),
+    cancelBotEditButton: $('#cancel-bot-edit-button'),
+    createBotButton: $('#create-bot-button'),
     presetBar: $('#preset-bar'),
     presetSelect: $('#preset-select'),
     loadPreset: $('#load-preset-button'),
@@ -637,7 +647,6 @@
     if (!els.oauthLogin) return;
     els.oauthLogin.classList.remove('loading', 'disabled');
     els.oauthLogin.removeAttribute('aria-disabled');
-    els.oauthLogin.style.pointerEvents = '';
     els.oauthLogin.innerHTML = 'Connect on auth.deriv.com <span aria-hidden="true">→</span>';
   }
 
@@ -2446,6 +2455,19 @@
     updateTradeTypeFields(true);
   }
 
+  function isRiseFallContract(metadata, targetType) {
+    if (!metadata || metadata.contract_type !== targetType) return false;
+    if (metadata.contract_category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') return false;
+    if (metadata.contract_category === 'callput') return true;
+    return !(Number(metadata.barriers) > 0) || String(metadata.barrier || '') === '+0.0' || Number(metadata.barrier) === 0;
+  }
+
+  function isHigherLowerContract(metadata, targetType) {
+    if (!metadata || metadata.contract_type !== targetType) return false;
+    if (metadata.contract_category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') return true;
+    return metadata.contract_category !== 'callput' && Number(metadata.barriers) > 0 && String(metadata.barrier || '') !== '+0.0';
+  }
+
   function getDualLegPairOptions(pairType = 'rise_fall') {
     const supportedOptions = state.marketContracts.filter((item) => item.supported);
     const normalized = String(pairType || 'rise_fall').toLowerCase();
@@ -2468,21 +2490,22 @@
     };
 
     if (normalized === 'rise_fall') {
-      const isRise = (m) => m.contract_type === 'CALL' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-      const isFall = (m) => m.contract_type === 'PUT' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-      for (const legA of supportedOptions.filter(isRise)) {
-        const legB = supportedOptions.find((m) => isFall(m) && m.expiry_type === legA.expiry_type);
+      for (const legA of supportedOptions.filter((m) => isRiseFallContract(m, 'CALL'))) {
+        const legB = supportedOptions.find((m) => isRiseFallContract(m, 'PUT') && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Rise', 'Fall');
+      }
+    } else if (normalized === 'rise_fall_equal') {
+      for (const legA of supportedOptions.filter((m) => m.contract_type === 'CALLE')) {
+        const legB = supportedOptions.find((m) => m.contract_type === 'PUTE' && m.expiry_type === legA.expiry_type);
+        addPair(legA, legB, 'Rise · Equal', 'Fall · Equal');
       }
     } else if (normalized === 'higher_lower') {
       for (const legA of supportedOptions.filter((m) => m.contract_type === 'HIGHER')) {
         const legB = supportedOptions.find((m) => m.contract_type === 'LOWER' && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Higher', 'Lower');
       }
-      const isHlCall = (m) => m.contract_type === 'CALL' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      const isHlPut = (m) => m.contract_type === 'PUT' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      for (const legA of supportedOptions.filter(isHlCall)) {
-        const legB = supportedOptions.find((m) => isHlPut(m) && m.expiry_type === legA.expiry_type);
+      for (const legA of supportedOptions.filter((m) => isHigherLowerContract(m, 'CALL'))) {
+        const legB = supportedOptions.find((m) => isHigherLowerContract(m, 'PUT') && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Higher', 'Lower');
       }
     } else if (normalized === 'even_odd') {
@@ -2610,11 +2633,12 @@
   function contractBarrierCount(metadata) {
     if (!metadata) return 0;
     const category = metadata.contract_category;
+    const cType = metadata.contract_type;
+    if (['callput', 'callputequal', 'updown', 'asian', 'reset', 'run', 'turbos'].includes(category)) return 0;
+    if (cType === 'CALLE' || cType === 'PUTE' || cType === 'DIGITEVEN' || cType === 'DIGITODD') return 0;
     if (category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') {
       return Math.max(1, Number(metadata.barriers) || 1);
     }
-    if (['callput', 'updown', 'asian', 'reset', 'run', 'turbos'].includes(category)) return 0;
-    if (metadata.contract_type === 'DIGITEVEN' || metadata.contract_type === 'DIGITODD') return 0;
     return Math.max(0, Number(metadata.barriers) || 0);
   }
 
@@ -2726,6 +2750,49 @@
     };
   }
 
+  const PROPOSAL_PACE_MS = 280;
+  let proposalQueueChain = Promise.resolve();
+  let lastProposalSentAt = 0;
+
+  async function requestProposalWithRetry(plan, retries = 1) {
+    const req = proposalRequest(plan);
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      let release;
+      const prev = proposalQueueChain;
+      proposalQueueChain = new Promise((resolve) => {
+        release = resolve;
+      });
+      await prev;
+      try {
+        const elapsed = Date.now() - lastProposalSentAt;
+        if (elapsed < PROPOSAL_PACE_MS) {
+          await sleep(PROPOSAL_PACE_MS - elapsed);
+        }
+        lastProposalSentAt = Date.now();
+      } finally {
+        release();
+      }
+      try {
+        return await socketRequest(req);
+      } catch (error) {
+        const isRateLimit = Boolean(
+          error && (error.code === 'RateLimit' || /rate\s*limit/i.test(error.message || ''))
+        );
+        if (isRateLimit && attempt < retries) {
+          await sleep(600);
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error('Deriv proposal request failed after retry.');
+  }
+
+  async function fetchBotProposal(plan) {
+    const response = await requestProposalWithRetry(plan, 1);
+    return parseProposalQuote(response, plan);
+  }
+
   const DTRADER_TRADE_SPECS = {
     higher_lower: { label: 'Higher / Lower', legALabel: 'Higher', legBLabel: 'Lower' },
     rise_fall: { label: 'Rise / Fall', legALabel: 'Rise', legBLabel: 'Fall' },
@@ -2754,10 +2821,8 @@
         }
       }
       if (!pairs.length) {
-        const isRise = (m) => m.contract_type === 'CALL' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-        const isFall = (m) => m.contract_type === 'PUT' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-        for (const a of list.filter(isRise)) {
-          const b = list.find((m) => isFall(m) && m.expiry_type === a.expiry_type);
+        for (const a of list.filter((m) => isRiseFallContract(m, 'CALL'))) {
+          const b = list.find((m) => isRiseFallContract(m, 'PUT') && m.expiry_type === a.expiry_type);
           pushPair(a, b, 'Rise', 'Fall');
         }
       }
@@ -2766,10 +2831,8 @@
         const b = list.find((m) => m.contract_type === 'LOWER' && m.expiry_type === a.expiry_type);
         pushPair(a, b, 'Higher', 'Lower');
       }
-      const isHlCall = (m) => m.contract_type === 'CALL' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      const isHlPut = (m) => m.contract_type === 'PUT' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      for (const a of list.filter(isHlCall)) {
-        const b = list.find((m) => isHlPut(m) && m.expiry_type === a.expiry_type);
+      for (const a of list.filter((m) => isHigherLowerContract(m, 'CALL'))) {
+        const b = list.find((m) => isHigherLowerContract(m, 'PUT') && m.expiry_type === a.expiry_type);
         pushPair(a, b, 'Higher', 'Lower');
       }
     } else if (tradeType === 'even_odd') {
@@ -3643,56 +3706,46 @@
     shouldAbort = null
   }) {
     const candidates = [];
-    const batchSize = 3;
-    for (let i = 0; i < durations.length; i += batchSize) {
+    for (const dur of durations) {
       if (typeof shouldAbort === 'function' && shouldAbort()) return null;
-      const chunk = durations.slice(i, i + batchSize);
-      const chunkResults = await Promise.all(chunk.map(async (dur) => {
-        const planA = {
-          legKey: 'A',
-          contractType: pair.legA.contract_type,
-          label: pair.legALabel,
-          stake: stakeA,
-          symbol,
-          symbolName,
+      const planA = {
+        legKey: 'A',
+        contractType: pair.legA.contract_type,
+        label: pair.legALabel,
+        stake: stakeA,
+        symbol,
+        symbolName,
+        duration: dur,
+        durationUnit: 't',
+        barrier: barrierA,
+        barrierTwo: barrierATwo
+      };
+      const planB = {
+        legKey: 'B',
+        contractType: pair.legB.contract_type,
+        label: pair.legBLabel,
+        stake: stakeB,
+        symbol,
+        symbolName,
+        duration: dur,
+        durationUnit: 't',
+        barrier: barrierB,
+        barrierTwo: barrierBTwo
+      };
+      try {
+        const legA = await fetchBotProposal(planA);
+        if (typeof shouldAbort === 'function' && shouldAbort()) return null;
+        const legB = await fetchBotProposal(planB);
+        candidates.push({
           duration: dur,
           durationUnit: 't',
-          barrier: barrierA,
-          barrierTwo: barrierATwo
-        };
-        const planB = {
-          legKey: 'B',
-          contractType: pair.legB.contract_type,
-          label: pair.legBLabel,
-          stake: stakeB,
-          symbol,
-          symbolName,
-          duration: dur,
-          durationUnit: 't',
-          barrier: barrierB,
-          barrierTwo: barrierBTwo
-        };
-        try {
-          const [resA, resB] = await Promise.all([
-            socketRequest(proposalRequest(planA)),
-            socketRequest(proposalRequest(planB))
-          ]);
-          const legA = parseProposalQuote(resA, planA);
-          const legB = parseProposalQuote(resB, planB);
-          return {
-            duration: dur,
-            durationUnit: 't',
-            pairType: pair.pairType,
-            currency: state.currency || 'USD',
-            legA,
-            legB
-          };
-        } catch {
-          return null;
-        }
-      }));
-      for (const item of chunkResults) {
-        if (item) candidates.push(item);
+          pairType: pair.pairType,
+          currency: state.currency || 'USD',
+          legA,
+          legB
+        });
+      } catch {
+        // Skip durations that fail or are unavailable on this market
       }
     }
     if (typeof shouldAbort === 'function' && shouldAbort()) return null;
@@ -4293,6 +4346,12 @@
         toggle.disabled = bot.status !== 'running' && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
       }
       toggle.addEventListener('click', () => bot.status === 'running' ? stopBot(bot, 'Paused by user.') : startBot(bot));
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'button button-outline bot-edit-btn';
+      edit.textContent = 'Edit';
+      edit.disabled = bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
+      edit.addEventListener('click', () => beginEditBot(bot));
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'bot-action';
@@ -4302,7 +4361,7 @@
       const count = document.createElement('span');
       count.className = 'trade-count';
       count.textContent = `${bot.trades}/${bot.maxTrades} contracts`;
-      actions.append(toggle, remove, count);
+      actions.append(toggle, edit, remove, count);
       card.append(top, details, actions);
       els.botList.append(card);
     }
@@ -4311,10 +4370,19 @@
 
   function addBot(event) {
     event.preventDefault();
+    const editingBot = state.editingBotId
+      ? state.bots.find((item) => item.id === state.editingBotId)
+      : null;
+    if (state.editingBotId && !editingBot) {
+      cancelEditBot();
+    }
+    if (editingBot && (editingBot.status === 'running' || editingBot.openPositions > 0 || editingBot.pendingOrders > 0 || editingBot.pairOpening || editingBot.starting)) {
+      cancelEditBot();
+      return showToast('Stop the bot and wait for open positions to settle before saving changes.', 'error');
+    }
+
     const name = els.botName.value.trim();
-    const symbol = els.market.value;
     const duration = Number(els.duration.value);
-    const durationUnit = els.durationUnit.value;
     const tradeMode = els.tradeMode.value;
     const pairType = els.hedgePair ? els.hedgePair.value : 'rise_fall';
     const hedgeCycle = els.hedgeCycle ? els.hedgeCycle.value : 'synchronized';
@@ -4331,8 +4399,6 @@
 
     const maxTrades = Number(els.tradeLimit.value);
     const lossLimit = Number(els.lossLimit.value);
-    const metadata = selectedContractMetadata();
-    const barrierCount = contractBarrierCount(metadata);
     const barrier = els.barrier.value.trim();
     const barrierTwo = els.barrierTwo.value.trim();
     const higherBarrier = els.higherBarrier.value.trim();
@@ -4340,18 +4406,36 @@
     const lowerBarrier = els.lowerBarrier.value.trim();
     const lowerBarrierTwo = els.lowerBarrierTwo.value.trim();
 
-    if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
-    if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
-    if (!name || !symbol || !state.symbols.some((item) => item.symbol === symbol)) return showToast('Enter a name and choose an active market.', 'error');
-    if (!metadata || !durationUnits(metadata).includes(durationUnit)) return showToast('Choose a contract type and valid duration unit for this market.', 'error');
-    if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+    const offlineEdit = Boolean(editingBot && (!state.connected || !state.sessionReady));
+    let symbol = els.market.value;
+    let symbolName = '';
+    let durationUnit = els.durationUnit.value || (editingBot ? editingBot.durationUnit : 't');
+    let metadata = selectedContractMetadata();
 
-    const range = durationRange(metadata);
-    const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
-    if (range && (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
-      return showToast(`This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.`, 'error');
+    if (!offlineEdit) {
+      if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
+      if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
+      if (!name || !symbol || !state.symbols.some((item) => item.symbol === symbol)) return showToast('Enter a name and choose an active market.', 'error');
+      if (!metadata || !durationUnits(metadata).includes(durationUnit)) return showToast('Choose a contract type and valid duration unit for this market.', 'error');
+      if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+
+      const range = durationRange(metadata);
+      const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+      if (range && (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
+        return showToast(`This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.`, 'error');
+      }
+      const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
+      if (!symbolInfo.exchangeOpen) return showToast('This market is currently closed. Choose an open market before creating a bot.', 'error');
+      symbolName = symbolInfo.name;
+    } else {
+      if (!name) return showToast('Enter a bot name before saving changes.', 'error');
+      if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+      symbol = editingBot.symbol;
+      symbolName = editingBot.symbolName;
+      durationUnit = editingBot.durationUnit || 't';
     }
 
+    const barrierCount = offlineEdit ? (editingBot.barrier ? 1 : 0) : contractBarrierCount(metadata);
     let effectiveStake = Number(els.stake.value);
     let legAStake = 0;
     let legBStake = 0;
@@ -4359,11 +4443,25 @@
     let needsBarriers = false;
 
     if (tradeMode === 'hedge') {
-      pair = selectedHedgePair();
-      if (!pair) return showToast('Dual-leg contracts are not available for this market and pair type.', 'error');
-      const rangeB = durationRange(pair.legB);
-      if (rangeB && (durationInBaseUnits < rangeB.minimum.base || durationInBaseUnits > rangeB.maximum.base)) {
-        return showToast('The selected duration is not available for both legs of this dual-leg pair.', 'error');
+      if (offlineEdit) {
+        const spec = PAIR_TYPE_SPECS[pairType] || PAIR_TYPE_SPECS.rise_fall;
+        const defaultMeta = buildDefaultPairMeta(pairType, spec.contractTypeA, spec.contractTypeB);
+        pair = {
+          expiryType: editingBot.expiryType || 'tick',
+          pairType,
+          legA: defaultMeta.A,
+          legB: defaultMeta.B,
+          legALabel: spec.labelA,
+          legBLabel: spec.labelB
+        };
+      } else {
+        pair = selectedHedgePair();
+        if (!pair) return showToast('Dual-leg contracts are not available for this market and pair type.', 'error');
+        const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+        const rangeB = durationRange(pair.legB);
+        if (rangeB && (durationInBaseUnits < rangeB.minimum.base || durationInBaseUnits > rangeB.maximum.base)) {
+          return showToast('The selected duration is not available for both legs of this dual-leg pair.', 'error');
+        }
       }
       if (hedgeCycle === 'gap_lock' && pair.pairType !== 'rise_fall' && pair.pairType !== 'higher_lower') {
         return showToast('Staggered Gap-Lock corridor mode requires Rise + Fall or Higher + Lower.', 'error');
@@ -4384,7 +4482,7 @@
       if (!Number.isFinite(effectiveStake) || effectiveStake <= 0) {
         return showToast('Stake must be a valid positive amount.', 'error');
       }
-      if (!validateBarrierSet('selected', metadata, barrier, barrierTwo)) {
+      if (!offlineEdit && !validateBarrierSet('selected', metadata, barrier, barrierTwo)) {
         return;
       }
     }
@@ -4394,19 +4492,19 @@
       return showToast(`Max purchased contracts must be from ${minBotMaxTrades} to 100 for this batch size.`, 'error');
     }
     if (!Number.isFinite(lossLimit) || lossLimit <= 0) return showToast('Set a session loss limit greater than zero before adding a bot.', 'error');
-
-    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
-    if (!symbolInfo.exchangeOpen) return showToast('This market is currently closed. Choose an open market before creating a bot.', 'error');
     readRiskControlsFromInputs();
 
-    const bot = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    const nextConfig = {
       name,
       symbol,
-      symbolName: symbolInfo.name,
+      symbolName,
+      market: symbol,
+      marketName: symbolName,
       tradeMode,
       pairType: tradeMode === 'hedge' ? pair.pairType : 'single',
       pairContracts: tradeMode === 'hedge' ? { A: pair.legA.contract_type, B: pair.legB.contract_type } : null,
+      contractTypeA: tradeMode === 'hedge' ? pair.legA.contract_type : (metadata ? metadata.contract_type : editingBot.contractType),
+      contractTypeB: tradeMode === 'hedge' ? pair.legB.contract_type : '',
       pairLabels: tradeMode === 'hedge' ? { A: pair.legALabel, B: pair.legBLabel } : null,
       pairMeta: tradeMode === 'hedge' ? { A: pair.legA, B: pair.legB } : null,
       hedgeCycle: tradeMode === 'hedge' ? hedgeCycle : 'synchronized',
@@ -4422,8 +4520,10 @@
       minProfitPct,
       autoOptimizeTicks,
       batchCount,
-      contractType: tradeMode === 'hedge' ? `${pair.legA.contract_type}+${pair.legB.contract_type}` : metadata.contract_type,
-      expiryType: metadata.expiry_type,
+      contractType: tradeMode === 'hedge'
+        ? `${pair.legA.contract_type}+${pair.legB.contract_type}`
+        : (metadata ? metadata.contract_type : editingBot.contractType),
+      expiryType: metadata ? metadata.expiry_type : (editingBot ? editingBot.expiryType : 'tick'),
       duration,
       durationUnit,
       barrier: tradeMode === 'single' && barrierCount > 0 ? barrier : '',
@@ -4445,7 +4545,23 @@
       cycleNetPnl: 0,
       cycleStakeTotal: 0,
       cyclePayoutTotal: 0,
-      maxTrades,
+      maxTrades
+    };
+
+    if (editingBot) {
+      Object.assign(editingBot, nextConfig);
+      const savedName = editingBot.name;
+      cancelEditBot();
+      els.botName.value = 'Trend scout';
+      renderBots();
+      logActivity('Bot updated', `${savedName} · ${editingBot.symbolName} · ${formatMoney(effectiveStake, state.currency)}.`);
+      showToast(`Saved changes to ${savedName}.`, 'success');
+      return;
+    }
+
+    const bot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      ...nextConfig,
       trades: 0,
       openPositions: 0,
       status: 'stopped',
@@ -4804,9 +4920,7 @@
     let firstEntrySpot = null;
 
     try {
-      const quotes = await Promise.all(plans.map(async (plan) =>
-        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
-      ));
+      const quotes = await Promise.all(plans.map((plan) => fetchBotProposal(plan)));
 
       if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
         return { confirmed: 0, firstEntrySpot: null };
@@ -4957,18 +5071,38 @@
   }
 
   async function ensureProfitableDualLegDuration(bot, stakeA, stakeB, runId) {
-    const pair = bot.pairMeta
-      ? { pairType: bot.pairType, legA: bot.pairMeta.A, legB: bot.pairMeta.B, legALabel: bot.pairLabels.A, legBLabel: bot.pairLabels.B }
+    let pair = bot.pairMeta
+      ? {
+          pairType: bot.pairType,
+          legA: bot.pairMeta.A,
+          legB: bot.pairMeta.B,
+          legALabel: (bot.pairLabels && bot.pairLabels.A) || 'Leg A',
+          legBLabel: (bot.pairLabels && bot.pairLabels.B) || 'Leg B'
+        }
       : null;
+    if (!pair && bot.tradeMode === 'hedge') {
+      const spec = PAIR_TYPE_SPECS[bot.pairType];
+      if (spec) {
+        const defaultMeta = buildDefaultPairMeta(
+          bot.pairType,
+          bot.contractTypeA || (bot.pairContracts && bot.pairContracts.A) || spec.contractTypeA,
+          bot.contractTypeB || (bot.pairContracts && bot.pairContracts.B) || spec.contractTypeB
+        );
+        pair = {
+          pairType: bot.pairType,
+          legA: defaultMeta.A,
+          legB: defaultMeta.B,
+          legALabel: (bot.pairLabels && bot.pairLabels.A) || spec.labelA,
+          legBLabel: (bot.pairLabels && bot.pairLabels.B) || spec.labelB
+        };
+      }
+    }
     const minNetProfitPct = bot.minProfitPct || 0;
 
     if (!bot.autoOptimizeTicks) {
-      const [resA, resB] = await Promise.all([
-        socketRequest(proposalRequest(buildBotLegPlan(bot, 'A', stakeA))),
-        socketRequest(proposalRequest(buildBotLegPlan(bot, 'B', stakeB)))
-      ]);
-      const qA = parseProposalQuote(resA, buildBotLegPlan(bot, 'A', stakeA));
-      const qB = parseProposalQuote(resB, buildBotLegPlan(bot, 'B', stakeB));
+      const qA = await fetchBotProposal(buildBotLegPlan(bot, 'A', stakeA));
+      if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return false;
+      const qB = await fetchBotProposal(buildBotLegPlan(bot, 'B', stakeB));
       const payoff = Strategy.evaluateDualLegPayoff({
         legA: qA,
         legB: qB,
@@ -5182,6 +5316,7 @@
   function removeBot(id) {
     const bot = state.bots.find((item) => item.id === id);
     if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) return;
+    if (state.editingBotId === id) cancelEditBot();
     clearBotRuntimeState(bot);
     state.bots = state.bots.filter((item) => item.id !== id);
     cleanupUnusedBotTickStreams();
@@ -5631,6 +5766,686 @@
     renderOpenContracts();
   }
 
+  const PAIR_TYPE_SPECS = {
+    rise_fall: { contractTypeA: 'CALL', contractTypeB: 'PUT', labelA: 'Rise', labelB: 'Fall' },
+    rise_fall_equal: { contractTypeA: 'CALLE', contractTypeB: 'PUTE', labelA: 'Rise · Equal', labelB: 'Fall · Equal' },
+    higher_lower: { contractTypeA: 'HIGHER', contractTypeB: 'LOWER', labelA: 'Higher', labelB: 'Lower' },
+    over_under: { contractTypeA: 'DIGITOVER', contractTypeB: 'DIGITUNDER', labelA: 'Over', labelB: 'Under' },
+    even_odd: { contractTypeA: 'DIGITEVEN', contractTypeB: 'DIGITODD', labelA: 'Even', labelB: 'Odd' }
+  };
+
+  const BOT_LIBRARY_CATEGORY_LABELS = {
+    rise_fall: 'Rise / Fall',
+    rise_fall_equal: 'Rise/Eq · Ties',
+    higher_lower: 'Higher / Lower',
+    over_under: 'Over / Under',
+    even_odd: 'Even / Odd'
+  };
+
+  const CATEGORY_BOT_TEMPLATES = [
+    {
+      id: 'lib-rf-step100-10t',
+      category: 'rise_fall',
+      name: 'Step 100 · 10t Rise/Fall Streak Recovery',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t CALL+PUT · $4 ($2+$2) · Tick Streak 3 · Smart Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$1.14/win' },
+        { label: '5k Win Rate', value: '77.0% win' },
+        { label: '5k Net', value: '+$88.40 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rf-step100-4t',
+      category: 'rise_fall',
+      name: 'Step 100 · 4t Squeeze Rise/Fall',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 4,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'volatility_squeeze',
+      triggerParam: 0.30,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '4t CALL+PUT · $4 ($2+$2) · Squeeze 0.30 · Smart Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$2.16/win' },
+        { label: 'Session TP', value: '69.2% TP' },
+        { label: '5k Net', value: '+$48.72 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rf-step100-2t',
+      category: 'rise_fall',
+      name: 'Step 100 · 2t Turbo Rise/Fall (381%)',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 2,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'tick_streak',
+      triggerParam: 4,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 20,
+      setup: '2t CALL+PUT · $4 ($2+$2) · Tick Streak 4 · Fixed Stake',
+      stats: [
+        { label: 'Win Pay', value: '+$3.63/win' },
+        { label: '5k Win Rate', value: '51.7% win' },
+        { label: 'Efficiency', value: '95.4% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-rfe-step100-6t',
+      category: 'rise_fall_equal',
+      name: 'Step 100 · 6t Tie Win-Both Paroli',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall_equal',
+      hedgeCycle: 'synchronized',
+      duration: 6,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'paroli',
+      stakeSteps: 3,
+      maxTrades: 30,
+      setup: '6t CALLE+PUTE · $4 ($2+$2) · Tick Streak 3 · Paroli 3',
+      stats: [
+        { label: 'Tie Bonus', value: '+$1.98 tie' },
+        { label: 'Session TP', value: '80.0% TP' },
+        { label: '5k Net', value: '+$37.46 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rfe-step100-4t',
+      category: 'rise_fall_equal',
+      name: 'Step 100 · 4t Lowest-Edge Tie Win-Both',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall_equal',
+      hedgeCycle: 'synchronized',
+      duration: 4,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '4t CALLE+PUTE · $4 ($2+$2) · Immediate · Fixed Stake',
+      stats: [
+        { label: 'Tie Bonus', value: '+$1.72 tie' },
+        { label: 'Tie Rate', value: '37.5% tie' },
+        { label: 'Efficiency', value: '98.3% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-hl-v100-strangle',
+      category: 'higher_lower',
+      name: 'V100 · Breakout Strangle Paroli (+0.30/-0.30)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '+0.30',
+      lowerBarrier: '-0.30',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 4,
+      stakeStrategy: 'paroli',
+      stakeSteps: 3,
+      maxTrades: 30,
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Streak 4 · Paroli 3',
+      stats: [
+        { label: 'Win Pay', value: '+$4.18/win' },
+        { label: 'Session TP', value: '66.7% TP' },
+        { label: '5k Net', value: '+$82.78 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-hl-v1001s-strangle',
+      category: 'higher_lower',
+      name: 'V100 (1s) · High-Win Strangle (+0.30/-0.30)',
+      market: '1HZ100V',
+      marketName: 'Volatility 100 (1s) Index',
+      marketTag: 'V100 (1s)',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '+0.30',
+      lowerBarrier: '-0.30',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Immediate · Fixed',
+      stats: [
+        { label: 'Win Pay', value: '+$0.52/win' },
+        { label: '5k Win Rate', value: '84.8% win' },
+        { label: 'Efficiency', value: '95.8% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-hl-v100-overlap',
+      category: 'higher_lower',
+      name: 'V100 · Range Win-Both Overlap (-0.20/+0.20)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 5,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '-0.20',
+      lowerBarrier: '+0.20',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'volatility_squeeze',
+      triggerParam: 0.33,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '5t HIGHER(-0.20)/LOWER(+0.20) · $4 · Squeeze 0.33 · Fixed',
+      stats: [
+        { label: 'Both Win', value: '+$1.08 both' },
+        { label: 'Both Rate', value: '54.9% both' },
+        { label: 'Efficiency', value: '97.2% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-ou-v100-5-4',
+      category: 'over_under',
+      name: 'V100 · Over 5 / Under 4 Scalper (80% Win)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'over_under',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '5',
+      lowerBarrier: '4',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t OVER 5 / UNDER 4 · $4 ($2+$2) · Streak 3 · Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$0.76/win' },
+        { label: '5k Win Rate', value: '80.0% win' },
+        { label: 'Efficiency', value: '95.2% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-ou-v100-6-3',
+      category: 'over_under',
+      name: 'V100 · Over 6 / Under 3 High-Payout',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'over_under',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '6',
+      lowerBarrier: '3',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t OVER 6 / UNDER 3 · $4 ($2+$2) · Immediate · Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$2.25/win' },
+        { label: '5k Win Rate', value: '60.0% win' },
+        { label: 'Session TP', value: '56.8% TP', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-eo-v100-asym',
+      category: 'even_odd',
+      name: 'V100 · Even/Odd Streak Asymmetric ($3/$1)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'even_odd',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 3,
+      stakeLegB: 1,
+      asymmetricStake: true,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'digit_streak',
+      triggerParam: 4,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t EVEN/ODD · $3 / $1 Asym · Digit Streak 4 · Fixed',
+      stats: [
+        { label: 'Win Pay', value: '+$1.77/win' },
+        { label: '5k Win Rate', value: '54.1% win' },
+        { label: '5k Net', value: '+$0.80 (5k)', isPos: true }
+      ]
+    }
+  ];
+
+  function buildDefaultPairMeta(pairType, contractTypeA, contractTypeB) {
+    const category = pairType === 'rise_fall'
+      ? 'callput'
+      : (pairType === 'rise_fall_equal'
+        ? 'callputequal'
+        : (pairType === 'higher_lower' ? 'higherlower' : 'digits'));
+    const barriers = (pairType === 'higher_lower' || pairType === 'over_under') ? 1 : 0;
+    return {
+      A: {
+        contract_type: contractTypeA,
+        contract_category: category,
+        expiry_type: 'tick',
+        min_contract_duration: '1t',
+        max_contract_duration: '10t',
+        barriers,
+        supported: true
+      },
+      B: {
+        contract_type: contractTypeB,
+        contract_category: category,
+        expiry_type: 'tick',
+        min_contract_duration: '1t',
+        max_contract_duration: '10t',
+        barriers,
+        supported: true
+      }
+    };
+  }
+
+  function resolveLibraryMarket(preferredSymbol, fallbackName = '') {
+    if (state.symbols.length) {
+      let match = state.symbols.find((s) => s.symbol === preferredSymbol && s.exchangeOpen)
+        || state.symbols.find((s) => s.symbol === preferredSymbol);
+      if (!match && preferredSymbol === 'stpRNG') {
+        match = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen)
+          || state.symbols.find((s) => /step index/i.test(s.name));
+      }
+      if (match) return { symbol: match.symbol, symbolName: match.name };
+    }
+    return { symbol: preferredSymbol, symbolName: fallbackName || preferredSymbol };
+  }
+
+  function renderBotLibrary() {
+    if (!els.botLibraryGrid) return;
+    const category = state.botLibraryCategory || 'all';
+    const items = category === 'all'
+      ? CATEGORY_BOT_TEMPLATES
+      : CATEGORY_BOT_TEMPLATES.filter((tpl) => tpl.category === category);
+
+    els.botLibraryGrid.replaceChildren();
+    for (const tpl of items) {
+      const card = document.createElement('article');
+      card.className = 'lib-bot-card';
+      card.dataset.templateId = tpl.id;
+
+      const top = document.createElement('div');
+      top.className = 'lib-bot-top';
+      const pill = document.createElement('span');
+      pill.className = 'lib-cat-pill';
+      pill.textContent = BOT_LIBRARY_CATEGORY_LABELS[tpl.category] || tpl.category;
+      const marketTag = document.createElement('span');
+      marketTag.className = 'lib-market-tag';
+      marketTag.textContent = tpl.marketTag || tpl.market;
+      top.append(pill, marketTag);
+
+      const title = document.createElement('h4');
+      title.className = 'lib-bot-title';
+      title.textContent = tpl.name;
+
+      const desc = document.createElement('p');
+      desc.className = 'lib-bot-desc';
+      desc.textContent = tpl.setup;
+
+      const statsWrap = document.createElement('div');
+      statsWrap.className = 'lib-stats';
+      for (const stat of tpl.stats) {
+        const cell = document.createElement('div');
+        const lbl = document.createElement('span');
+        lbl.textContent = stat.label;
+        const val = document.createElement('strong');
+        val.textContent = stat.value;
+        if (stat.isPos) val.className = 'is-pos';
+        else val.className = 'is-info';
+        cell.append(lbl, val);
+        statsWrap.append(cell);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'lib-actions';
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'lib-add-btn';
+      addBtn.textContent = 'Add Bot';
+      addBtn.addEventListener('click', () => addBotFromTemplate(tpl));
+
+      const customizeBtn = document.createElement('button');
+      customizeBtn.type = 'button';
+      customizeBtn.className = 'lib-customize-btn';
+      customizeBtn.textContent = 'Customize';
+      customizeBtn.addEventListener('click', () => customizeLibraryBot(tpl));
+
+      actions.append(addBtn, customizeBtn);
+      card.append(top, title, desc, statsWrap, actions);
+      els.botLibraryGrid.append(card);
+    }
+  }
+
+  function addBotFromTemplate(tpl) {
+    if (!tpl) return;
+    const spec = PAIR_TYPE_SPECS[tpl.pairType] || PAIR_TYPE_SPECS.rise_fall;
+    const resolved = resolveLibraryMarket(tpl.market, tpl.marketName);
+    const pairMeta = buildDefaultPairMeta(tpl.pairType, spec.contractTypeA, spec.contractTypeB);
+    const legAStake = tpl.asymmetricStake ? Number(tpl.stakeLegA) : Number((tpl.stake / 2).toFixed(2));
+    const legBStake = tpl.asymmetricStake ? Number(tpl.stakeLegB) : Number((tpl.stake / 2).toFixed(2));
+    const totalStake = Number(tpl.stake) || Strategy.roundCurrency(legAStake + legBStake, state.currency || 'USD');
+
+    const bot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: tpl.name,
+      symbol: resolved.symbol,
+      symbolName: resolved.symbolName,
+      market: resolved.symbol,
+      marketName: resolved.symbolName,
+      tradeMode: 'hedge',
+      pairType: tpl.pairType,
+      pairContracts: { A: spec.contractTypeA, B: spec.contractTypeB },
+      contractTypeA: spec.contractTypeA,
+      contractTypeB: spec.contractTypeB,
+      pairLabels: { A: spec.labelA, B: spec.labelB },
+      pairMeta,
+      hedgeCycle: tpl.hedgeCycle || 'synchronized',
+      gapLockOffset: 0.2,
+      gapLockMaxTicks: 4,
+      asymmetricStake: Boolean(tpl.asymmetricStake),
+      baseStake: totalStake,
+      stake: totalStake,
+      baseLegAStake: legAStake,
+      baseLegBStake: legBStake,
+      legAStake,
+      legBStake,
+      minProfitPct: tpl.minProfitPct ?? 0.1,
+      autoOptimizeTicks: Boolean(tpl.autoOptimizeTicks),
+      batchCount: tpl.batchCount || 1,
+      contractType: `${spec.contractTypeA}+${spec.contractTypeB}`,
+      expiryType: 'tick',
+      duration: tpl.duration,
+      durationUnit: tpl.durationUnit || 't',
+      barrier: '',
+      barrierTwo: '',
+      higherBarrier: tpl.higherBarrier || '',
+      higherBarrierTwo: '',
+      lowerBarrier: tpl.lowerBarrier || '',
+      lowerBarrierTwo: '',
+      entryTrigger: tpl.entryTrigger || 'immediate',
+      triggerParam: tpl.triggerParam ?? 3,
+      stakeStrategy: tpl.stakeStrategy || 'fixed',
+      stakeSteps: tpl.stakeSteps ?? 2,
+      consecutiveWins: 0,
+      consecutiveLosses: 0,
+      cumulativeLoss: 0,
+      recoveryStep: 0,
+      paroliStep: 0,
+      lastPayoutRatio: 1.9,
+      cycleNetPnl: 0,
+      cycleStakeTotal: 0,
+      cyclePayoutTotal: 0,
+      maxTrades: tpl.maxTrades || 30,
+      trades: 0,
+      openPositions: 0,
+      status: 'stopped',
+      runId: 0,
+      starting: false,
+      pendingOrders: 0,
+      pendingLegs: { A: 0, B: 0 },
+      legsOpen: { A: 0, B: 0 },
+      pairOpening: false,
+      waitingTrigger: false,
+      gapLockState: null,
+      retryTimer: null
+    };
+
+    state.bots.push(bot);
+    renderBots();
+    logActivity('Bot added from library', `${bot.name} · ${bot.symbolName} · ${spec.labelA} + ${spec.labelB} · ${formatMoney(totalStake, state.currency)}.`);
+    showToast(`Added ${bot.name} — click Start or Edit anytime.`, 'success');
+  }
+
+  async function populateBuilderForm(config, { openAdvancedIfNonDefault = true } = {}) {
+    if (!config) return;
+    const targetMarketCode = config.market || config.symbol || '';
+    if (targetMarketCode && state.symbols.length) {
+      let targetMarket = state.symbols.find((s) => s.symbol === targetMarketCode && s.exchangeOpen)
+        || state.symbols.find((s) => s.symbol === targetMarketCode);
+      if (!targetMarket && targetMarketCode === 'stpRNG') {
+        targetMarket = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen)
+          || state.symbols.find((s) => /step index/i.test(s.name));
+      }
+      if (targetMarket && els.market.value !== targetMarket.symbol) {
+        els.market.value = targetMarket.symbol;
+        await loadMarketContracts(false);
+      }
+    }
+
+    const tradeMode = config.tradeMode || 'hedge';
+    const pairType = config.pairType || config.hedgePair || 'rise_fall';
+    const entryTrigger = config.entryTrigger || 'immediate';
+    const stakeStrategy = config.stakeStrategy || 'fixed';
+
+    els.botName.value = config.name || config.botName || 'Trend scout';
+    els.tradeMode.value = tradeMode;
+    if (els.hedgePair) els.hedgePair.value = pairType;
+    if (els.hedgeCycle) els.hedgeCycle.value = config.hedgeCycle || 'synchronized';
+    if (els.gapLockOffset) els.gapLockOffset.value = String(config.gapLockOffset ?? 0.2);
+    if (els.gapLockMaxTicks) els.gapLockMaxTicks.value = String(config.gapLockMaxTicks ?? 4);
+    if (els.asymmetricStakeToggle) els.asymmetricStakeToggle.checked = Boolean(config.asymmetricStake);
+    els.stake.value = String(config.baseStake ?? config.stake ?? 4);
+    els.stake.dataset.userEdited = 'true';
+    if (els.stakeLegA) els.stakeLegA.value = String(config.stakeLegA ?? config.baseLegAStake ?? config.legAStake ?? 2);
+    if (els.stakeLegB) els.stakeLegB.value = String(config.stakeLegB ?? config.baseLegBStake ?? config.legBStake ?? 2);
+    if (els.minProfitPct) els.minProfitPct.value = String(config.minProfitPct ?? 0.1);
+    if (els.autoOptimizeTicks) els.autoOptimizeTicks.checked = config.autoOptimizeTicks !== false;
+    if (els.batchCount) els.batchCount.value = String(config.batchCount ?? 1);
+    els.tradeLimit.value = String(config.maxTrades ?? 30);
+
+    if (tradeMode === 'single' && config.contractType && state.marketContracts.length) {
+      const match = state.marketContracts.find(
+        (m) => m.supported && m.contract_type === config.contractType && (!config.expiryType || m.expiry_type === config.expiryType)
+      ) || state.marketContracts.find((m) => m.supported && m.contract_type === config.contractType);
+      if (match) els.contractType.value = match.optionKey;
+    }
+
+    if (els.entryTrigger) els.entryTrigger.value = entryTrigger;
+    if (els.stakeStrategy) els.stakeStrategy.value = stakeStrategy;
+    updateAdvancedOptionsUI(false);
+    if (els.triggerParamInput && config.triggerParam != null) els.triggerParamInput.value = String(config.triggerParam);
+    if (els.stakeStepsInput && config.stakeSteps != null) els.stakeStepsInput.value = String(config.stakeSteps);
+    if (openAdvancedIfNonDefault && els.advancedBotOptions) {
+      if (entryTrigger !== 'immediate' || stakeStrategy !== 'fixed') {
+        els.advancedBotOptions.open = true;
+      }
+    }
+
+    renderHedgeExpiryChoices();
+    updateTradeTypeFields(true);
+
+    if (config.durationUnit && [...els.durationUnit.options].some((o) => o.value === config.durationUnit && !o.disabled)) {
+      els.durationUnit.value = config.durationUnit;
+      updateDurationConstraints(selectedContractMetadata());
+    }
+    if (config.duration != null) els.duration.value = String(config.duration);
+
+    if (tradeMode === 'hedge' && (pairType === 'higher_lower' || pairType === 'over_under')) {
+      updateHedgeBarrierLabels(pairType);
+      els.hedgeBarrierFields.hidden = false;
+      els.higherBarrierField.hidden = false;
+      els.lowerBarrierField.hidden = false;
+    }
+    if (config.higherBarrier != null && config.higherBarrier !== '') els.higherBarrier.value = String(config.higherBarrier);
+    if (config.higherBarrierTwo != null && config.higherBarrierTwo !== '') els.higherBarrierTwo.value = String(config.higherBarrierTwo);
+    if (config.lowerBarrier != null && config.lowerBarrier !== '') els.lowerBarrier.value = String(config.lowerBarrier);
+    if (config.lowerBarrierTwo != null && config.lowerBarrierTwo !== '') els.lowerBarrierTwo.value = String(config.lowerBarrierTwo);
+    if (config.barrier != null && config.barrier !== '') els.barrier.value = String(config.barrier);
+    if (config.barrierTwo != null && config.barrierTwo !== '') els.barrierTwo.value = String(config.barrierTwo);
+
+    updateBatchRiskHint();
+  }
+
+  async function customizeLibraryBot(tpl) {
+    if (!tpl) return;
+    cancelEditBot();
+    await populateBuilderForm(tpl, { openAdvancedIfNonDefault: true });
+    if (els.botBuilder) {
+      els.botBuilder.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    showToast(`Loaded ${tpl.name} into Bot Builder.`, 'success');
+  }
+
+  async function beginEditBot(bot) {
+    if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) {
+      return;
+    }
+    state.editingBotId = bot.id;
+    await populateBuilderForm({ ...bot, market: bot.symbol }, { openAdvancedIfNonDefault: true });
+    if (els.botEditLabel) els.botEditLabel.textContent = `Editing: ${bot.name}`;
+    if (els.botEditBanner) els.botEditBanner.hidden = false;
+    if (els.createBotButton) els.createBotButton.textContent = 'Save bot changes';
+    if (els.botBuilder) {
+      els.botBuilder.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function cancelEditBot() {
+    state.editingBotId = null;
+    if (els.botEditBanner) els.botEditBanner.hidden = true;
+    if (els.botEditLabel) els.botEditLabel.textContent = 'Editing bot';
+    if (els.createBotButton) els.createBotButton.textContent = 'Add bot';
+  }
+
   const BUILT_IN_PRESETS = [
     {
       id: 'builtin-step100-2t-autoscan',
@@ -5745,7 +6560,7 @@
         botName: String(cfg.botName || name).slice(0, 32),
         market: String(cfg.market || ''),
         tradeMode: cfg.tradeMode === 'single' ? 'single' : 'hedge',
-        hedgePair: ['rise_fall', 'higher_lower', 'even_odd', 'over_under'].includes(cfg.hedgePair) ? cfg.hedgePair : 'rise_fall',
+        hedgePair: ['rise_fall', 'rise_fall_equal', 'higher_lower', 'even_odd', 'over_under'].includes(cfg.hedgePair) ? cfg.hedgePair : 'rise_fall',
         hedgeCycle: ['synchronized', 'rolling', 'gap_lock'].includes(cfg.hedgeCycle) ? cfg.hedgeCycle : 'synchronized',
         gapLockOffset: Math.max(0.01, Number(cfg.gapLockOffset) || 0.2),
         gapLockMaxTicks: Math.max(1, Math.min(20, Math.floor(Number(cfg.gapLockMaxTicks) || 4))),
@@ -5848,54 +6663,11 @@
 
   async function applyPreset(preset) {
     if (!preset || !preset.config) return;
-    const cfg = preset.config;
-
-    if (cfg.market && state.symbols.length) {
-      let targetMarket = state.symbols.find((s) => s.symbol === cfg.market && s.exchangeOpen);
-      if (!targetMarket && cfg.market === 'stpRNG') {
-        targetMarket = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen);
-      }
-      if (targetMarket && els.market.value !== targetMarket.symbol) {
-        els.market.value = targetMarket.symbol;
-        await loadMarketContracts(false);
-      }
-    }
-
-    els.botName.value = cfg.botName || preset.name;
-    els.tradeMode.value = cfg.tradeMode || 'hedge';
-    if (els.hedgePair) els.hedgePair.value = cfg.hedgePair || 'rise_fall';
-    if (els.hedgeCycle) els.hedgeCycle.value = cfg.hedgeCycle || 'synchronized';
-    if (els.gapLockOffset) els.gapLockOffset.value = String(cfg.gapLockOffset ?? 0.2);
-    if (els.gapLockMaxTicks) els.gapLockMaxTicks.value = String(cfg.gapLockMaxTicks ?? 4);
-    if (els.asymmetricStakeToggle) els.asymmetricStakeToggle.checked = Boolean(cfg.asymmetricStake);
-    els.stake.value = String(cfg.stake ?? 2);
-    els.stake.dataset.userEdited = 'true';
-    if (els.stakeLegA) els.stakeLegA.value = String(cfg.stakeLegA ?? 1);
-    if (els.stakeLegB) els.stakeLegB.value = String(cfg.stakeLegB ?? 1);
-    if (els.minProfitPct) els.minProfitPct.value = String(cfg.minProfitPct ?? 5);
-    if (els.autoOptimizeTicks) els.autoOptimizeTicks.checked = cfg.autoOptimizeTicks !== false;
-    if (els.batchCount) els.batchCount.value = String(cfg.batchCount ?? 1);
-    els.tradeLimit.value = String(cfg.maxTrades ?? 20);
-    if (els.entryTrigger) els.entryTrigger.value = cfg.entryTrigger || 'immediate';
-    if (els.stakeStrategy) els.stakeStrategy.value = cfg.stakeStrategy || 'fixed';
-    updateAdvancedOptionsUI(false);
-    if (els.triggerParamInput && cfg.triggerParam != null) els.triggerParamInput.value = String(cfg.triggerParam);
-    if (els.stakeStepsInput && cfg.stakeSteps != null) els.stakeStepsInput.value = String(cfg.stakeSteps);
-
-    renderHedgeExpiryChoices();
-    updateTradeTypeFields(true);
-
-    if (cfg.durationUnit && [...els.durationUnit.options].some((o) => o.value === cfg.durationUnit && !o.disabled)) {
-      els.durationUnit.value = cfg.durationUnit;
-      updateDurationConstraints(selectedContractMetadata());
-    }
-    if (cfg.duration) els.duration.value = String(cfg.duration);
-    if (cfg.higherBarrier) els.higherBarrier.value = cfg.higherBarrier;
-    if (cfg.lowerBarrier) els.lowerBarrier.value = cfg.lowerBarrier;
-    if (cfg.barrier) els.barrier.value = cfg.barrier;
-    if (cfg.barrierTwo) els.barrierTwo.value = cfg.barrierTwo;
-
-    updateBatchRiskHint();
+    cancelEditBot();
+    await populateBuilderForm(
+      { ...preset.config, botName: preset.config.botName || preset.name },
+      { openAdvancedIfNonDefault: true }
+    );
     showToast(`Loaded preset "${preset.name}".`, 'success');
   }
 
@@ -6055,6 +6827,22 @@
   if (els.unlockRiskButton) els.unlockRiskButton.addEventListener('click', unlockRiskLock);
   els.connect.addEventListener('click', () => connectAccount());
   els.botForm.addEventListener('submit', addBot);
+  if (els.cancelBotEditButton) {
+    els.cancelBotEditButton.addEventListener('click', cancelEditBot);
+  }
+  if (els.botLibraryFilters) {
+    for (const btn of els.botLibraryFilters.querySelectorAll('[data-lib-cat]')) {
+      btn.addEventListener('click', () => {
+        state.botLibraryCategory = btn.dataset.libCat || 'all';
+        for (const tab of els.botLibraryFilters.querySelectorAll('[data-lib-cat]')) {
+          const active = tab === btn;
+          tab.classList.toggle('is-active', active);
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+        renderBotLibrary();
+      });
+    }
+  }
   els.market.addEventListener('change', () => {
     loadMarketContracts(true);
   });
@@ -6459,6 +7247,7 @@
     }
   });
 
+  renderBotLibrary();
   loadPresets();
   updateAdvancedOptionsUI(false);
   syncDTraderOrderTicket(true);

@@ -310,12 +310,12 @@
     legA = {},
     legB = {},
     pairType = 'rise_fall',
-    minNetProfitPct = 0,
+    minNetProfitPct = 0.01,
     allowOverlap = false,
     currency = 'USD'
   } = {}) {
     const curr = String(currency || 'USD').trim().toUpperCase() || 'USD';
-    const minGatePct = Number.isFinite(Number(minNetProfitPct)) ? Number(minNetProfitPct) : 0;
+    const minGatePct = Number.isFinite(Number(minNetProfitPct)) ? Number(minNetProfitPct) : 0.01;
 
     const stakeA = roundCurrency(Number(legA.askPrice || legA.stake || 0), curr);
     const stakeB = roundCurrency(Number(legB.askPrice || legB.stake || 0), curr);
@@ -333,7 +333,9 @@
     const minSingleLegRoiPct = Math.min(legAOnlyRoiPct, legBOnlyRoiPct);
 
     const normalizedPairType = String(pairType || '').toLowerCase();
-    const bothWinPossible = normalizedPairType === 'higher_lower' && hasHigherLowerOverlap(legA, legB);
+    const isHigherLowerOverlap = normalizedPairType === 'higher_lower' && hasHigherLowerOverlap(legA, legB);
+    const isRiseFallEqual = normalizedPairType === 'rise_fall_equal';
+    const bothWinPossible = isHigherLowerOverlap || isRiseFallEqual;
 
     const bothWinNet = bothWinPossible ? roundCurrency(payoutA + payoutB - totalStake, curr) : null;
     const bothWinRoiPct = (bothWinPossible && totalStake > 0)
@@ -350,7 +352,7 @@
       && bothWinNet > 0
       && bothWinRoiPct >= minGatePct - EPSILON;
 
-    const passesProfitGate = bothWinPossible ? overlapProfitable : singleLegProfitable;
+    const passesProfitGate = bothWinPossible ? (singleLegProfitable || overlapProfitable) : singleLegProfitable;
 
     let status = 'unprofitable';
     if (singleLegProfitable) {
@@ -361,9 +363,13 @@
 
     let summary;
     if (status === 'profitable_single') {
-      summary = `Each winning leg nets ${formatMoney(minSingleLegNet, curr, true)} (${minSingleLegRoiPct >= 0 ? '+' : ''}${minSingleLegRoiPct.toFixed(1)}%) — clears >=${minGatePct}% profit gate.`;
+      const tieSuffix = isRiseFallEqual
+        ? ` (ties win both legs: ${formatMoney(bothWinNet, curr, true)})`
+        : '';
+      summary = `Each winning leg nets ${formatMoney(minSingleLegNet, curr, true)} (${minSingleLegRoiPct >= 0 ? '+' : ''}${minSingleLegRoiPct.toFixed(1)}%)${tieSuffix} — clears >=${minGatePct}% profit gate.`;
     } else if (status === 'profitable_overlap') {
-      summary = `Overlap win zone nets ${formatMoney(bothWinNet, curr, true)} (+${bothWinRoiPct.toFixed(1)}%) — clears >=${minGatePct}% profit gate.`;
+      const zoneLabel = isRiseFallEqual ? 'Tie win-both zone' : 'Overlap win zone';
+      summary = `${zoneLabel} nets ${formatMoney(bothWinNet, curr, true)} (+${bothWinRoiPct.toFixed(1)}%) — clears >=${minGatePct}% profit gate.`;
     } else if (minSingleLegNet <= 0) {
       summary = `Unprofitable: winning leg returns less than combined stake (${formatMoney(minSingleLegNet, curr, true)}). Try even ticks on Step Index or wider barriers.`;
     } else {
@@ -396,6 +402,229 @@
   }
 
   /**
+   * Compute exact symmetric random-walk (Step Index) tie probability P(S_n = 0) after nTicks.
+   * For odd nTicks, tie probability is 0; for even nTicks = 2k, returns C(2k, k) / 2^(2k).
+   *
+   * @param {number} nTicks
+   * @returns {number}
+   */
+  function computeBinomialTieProbability(nTicks) {
+    const n = Math.floor(Number(nTicks));
+    if (!Number.isFinite(n) || n <= 0 || n % 2 !== 0) {
+      return 0;
+    }
+    const k = n / 2;
+    let prob = 1;
+    for (let i = 1; i <= k; i += 1) {
+      prob *= (2 * i - 1) / (2 * i);
+    }
+    return cleanFloat(prob);
+  }
+
+  /**
+   * Compute expected payout, efficiency %, house edge %, and win probability for a Step Index dual-leg pair.
+   *
+   * @param {Object} params
+   * @param {number} [params.durationTicks=2]
+   * @param {number} [params.payoutA=0]
+   * @param {number} [params.payoutB=0]
+   * @param {number} [params.totalStake=0]
+   * @param {string} [params.pairType='rise_fall']
+   * @returns {Object}
+   */
+  function computeStepIndexEfficiency({
+    durationTicks = 2,
+    payoutA = 0,
+    payoutB = 0,
+    totalStake = 0,
+    pairType = 'rise_fall'
+  } = {}) {
+    const n = Math.max(1, Math.floor(Number(durationTicks) || 1));
+    const payA = Math.max(0, Number(payoutA) || 0);
+    const payB = Math.max(0, Number(payoutB) || 0);
+    const stake = Math.max(0, Number(totalStake) || 0);
+    const type = String(pairType || 'rise_fall').toLowerCase();
+
+    const tieProb = computeBinomialTieProbability(n);
+    const nonTieProb = cleanFloat(1 - tieProb);
+    const halfNonTie = nonTieProb / 2;
+
+    let expectedPayout = 0;
+    let winProb = 0;
+    let bothWinNet = null;
+
+    if (type === 'rise_fall_equal') {
+      expectedPayout = halfNonTie * payA + halfNonTie * payB + tieProb * (payA + payB);
+      if (payA > stake + EPSILON) winProb += halfNonTie;
+      if (payB > stake + EPSILON) winProb += halfNonTie;
+      if (payA + payB > stake + EPSILON) winProb += tieProb;
+      bothWinNet = cleanFloat(payA + payB - stake);
+    } else {
+      expectedPayout = halfNonTie * payA + halfNonTie * payB;
+      if (payA > stake + EPSILON) winProb += halfNonTie;
+      if (payB > stake + EPSILON) winProb += halfNonTie;
+    }
+
+    const expectedNet = cleanFloat(expectedPayout - stake);
+    const efficiencyPct = stake > 0 ? cleanFloat((expectedPayout / stake) * 100) : 0;
+    const expectedRoiPct = stake > 0 ? cleanFloat((expectedNet / stake) * 100) : 0;
+    const houseEdgePct = stake > 0 ? cleanFloat((-expectedNet / stake) * 100) : 0;
+    const minPay = Math.min(payA, payB);
+    const singleLegRoiPct = stake > 0 ? cleanFloat(((minPay - stake) / stake) * 100) : 0;
+
+    return {
+      durationTicks: n,
+      pairType: type,
+      tieProb,
+      tieProbPct: cleanFloat(tieProb * 100),
+      nonTieProb,
+      winProb: cleanFloat(winProb),
+      winRatePct: cleanFloat(winProb * 100),
+      expectedPayout: cleanFloat(expectedPayout),
+      expectedNet,
+      efficiencyPct,
+      expectedRoiPct,
+      houseEdgePct,
+      singleLegRoiPct,
+      bothWinNet
+    };
+  }
+
+  /**
+   * Create a fast deterministic Mulberry32 PRNG for reproducible Monte Carlo simulations.
+   * @param {number} seed
+   * @returns {function(): number}
+   */
+  function createSeededRng(seed) {
+    let state = (Number(seed) >>> 0) || 1;
+    return function () {
+      state = (state + 0x6D2B79F5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /**
+   * Run Monte Carlo Hit-and-Run sessions with Take-Profit and Stop-Loss bounds.
+   * Supports 2-outcome (win/loss) and optional 3-outcome (win/bothWin/loss) cycles.
+   *
+   * @param {Object} params
+   * @param {number} [params.winProb=0.5] - Probability of a single-leg win (0..1)
+   * @param {number} [params.winNet=1] - Net P&L on single-leg win
+   * @param {number} [params.lossNet=-1] - Net P&L on a losing cycle
+   * @param {number} [params.bothWinProb=0] - Optional probability of both legs winning (0..1)
+   * @param {number} [params.bothWinNet=0] - Net P&L when both legs win
+   * @param {number} [params.takeProfit=15] - Take-profit target
+   * @param {number} [params.stopLoss=20] - Stop-loss threshold (positive or negative magnitude)
+   * @param {number} [params.sessions=1000]
+   * @param {number} [params.maxCyclesPerSession=500]
+   * @param {number|null} [params.seed=null]
+   * @returns {Object}
+   */
+  function runMonteCarloSessions({
+    winProb = 0.5,
+    winNet = 1,
+    lossNet = -1,
+    bothWinProb = 0,
+    bothWinNet = 0,
+    takeProfit = 15,
+    stopLoss = 20,
+    sessions = 1000,
+    maxCyclesPerSession = 500,
+    seed = null
+  } = {}) {
+    const numSessions = Math.max(1, Math.floor(Number(sessions) || 1000));
+    const maxCycles = Math.max(1, Math.floor(Number(maxCyclesPerSession) || 500));
+    const pWin = Math.max(0, Math.min(1, Number(winProb) || 0));
+    const pBoth = Math.max(0, Math.min(1 - pWin, Number(bothWinProb) || 0));
+    const wNet = Number(winNet) || 0;
+    const bNet = Number(bothWinNet) || 0;
+    const lNet = Number(lossNet) || 0;
+    const tp = Math.abs(Number(takeProfit) || 0);
+    const sl = -Math.abs(Number(stopLoss) || 0);
+
+    const rng = (seed !== null && seed !== undefined)
+      ? createSeededRng(seed)
+      : Math.random;
+
+    let tpHits = 0;
+    let slHits = 0;
+    let timeouts = 0;
+    let totalNetPnl = 0;
+    let totalCycles = 0;
+    let totalMaxDrawdown = 0;
+    let profitableSessions = 0;
+    const finalPnls = [];
+
+    for (let s = 0; s < numSessions; s += 1) {
+      let pnl = 0;
+      let peak = 0;
+      let maxDd = 0;
+      let cycles = 0;
+      let outcome = 'timeout';
+
+      while (cycles < maxCycles) {
+        cycles += 1;
+        const r = rng();
+        if (r < pWin) {
+          pnl += wNet;
+        } else if (r < pWin + pBoth) {
+          pnl += bNet;
+        } else {
+          pnl += lNet;
+        }
+
+        if (pnl > peak) peak = pnl;
+        const dd = peak - pnl;
+        if (dd > maxDd) maxDd = dd;
+
+        if (tp > 0 && pnl >= tp - EPSILON) {
+          outcome = 'take_profit';
+          break;
+        }
+        if (sl < 0 && pnl <= sl + EPSILON) {
+          outcome = 'stop_loss';
+          break;
+        }
+      }
+
+      if (outcome === 'take_profit') tpHits += 1;
+      else if (outcome === 'stop_loss') slHits += 1;
+      else timeouts += 1;
+
+      if (pnl > EPSILON) profitableSessions += 1;
+      totalNetPnl += pnl;
+      totalCycles += cycles;
+      totalMaxDrawdown += maxDd;
+      finalPnls.push(pnl);
+    }
+
+    finalPnls.sort((a, b) => a - b);
+    const mid = Math.floor(finalPnls.length / 2);
+    const medianSessionPnl = finalPnls.length % 2 === 0
+      ? (finalPnls[mid - 1] + finalPnls[mid]) / 2
+      : finalPnls[mid];
+
+    return {
+      sessions: numSessions,
+      tpHits,
+      slHits,
+      timeouts,
+      tpHitRatePct: cleanFloat((tpHits / numSessions) * 100),
+      slHitRatePct: cleanFloat((slHits / numSessions) * 100),
+      timeoutRatePct: cleanFloat((timeouts / numSessions) * 100),
+      profitableSessionsPct: cleanFloat((profitableSessions / numSessions) * 100),
+      expectedSessionPnl: cleanFloat(totalNetPnl / numSessions),
+      medianSessionPnl: cleanFloat(medianSessionPnl),
+      totalNetPnl: cleanFloat(totalNetPnl),
+      avgCyclesPerSession: cleanFloat(totalCycles / numSessions),
+      avgMaxDrawdown: cleanFloat(totalMaxDrawdown / numSessions),
+      seed: (seed !== null && seed !== undefined) ? seed : null
+    };
+  }
+
+  /**
    * Convert duration + unit into a comparable monotonic scalar for tie-breaking shortest first.
    * @param {number} duration
    * @param {string} [durationUnit='t']
@@ -413,8 +642,9 @@
    *
    * @param {Array<Object>} candidates
    * @param {Object} [options]
-   * @param {number} [options.minNetProfitPct=0]
+   * @param {number} [options.minNetProfitPct=0.01]
    * @param {boolean} [options.allowOverlap=false]
+   * @param {string} [options.sortBy='roi'] - 'efficiency' | 'roi' | 'win_rate'
    * @param {string} [options.currency='USD']
    * @returns {{ best: Object|null, profitableCandidates: Array<Object>, allCandidates: Array<Object> }}
    */
@@ -424,10 +654,13 @@
     }
 
     const {
-      minNetProfitPct = 0,
+      minNetProfitPct = 0.01,
       allowOverlap = false,
+      sortBy = 'roi',
       currency: defaultCurrency = 'USD'
     } = options || {};
+
+    const sortMode = String(sortBy || 'roi').toLowerCase();
 
     const annotated = candidates.map((candidate) => {
       const curr = (candidate && candidate.currency) || defaultCurrency;
@@ -439,9 +672,27 @@
         allowOverlap,
         currency: curr
       });
+      const efficiency = computeStepIndexEfficiency({
+        durationTicks: (candidate && candidate.duration) || 1,
+        payoutA: payoff.payoutA,
+        payoutB: payoff.payoutB,
+        totalStake: payoff.totalStake,
+        pairType: (candidate && candidate.pairType) || 'rise_fall'
+      });
+      const effPct = (candidate && candidate.efficiencyPct != null)
+        ? Number(candidate.efficiencyPct)
+        : efficiency.efficiencyPct;
+      const winPct = (candidate && candidate.winRatePct != null)
+        ? Number(candidate.winRatePct)
+        : efficiency.winRatePct;
+
       return Object.assign({}, candidate, {
         currency: payoff.currency,
         payoff,
+        efficiency: Object.assign({}, efficiency, {
+          efficiencyPct: effPct,
+          winRatePct: winPct
+        }),
         profitable: payoff.passesProfitGate
       });
     });
@@ -450,8 +701,24 @@
       if (a.profitable !== b.profitable) {
         return a.profitable ? -1 : 1;
       }
-      if (b.payoff.minSingleLegRoiPct !== a.payoff.minSingleLegRoiPct) {
-        return b.payoff.minSingleLegRoiPct - a.payoff.minSingleLegRoiPct;
+      if (sortMode === 'efficiency') {
+        if (Math.abs(b.efficiency.efficiencyPct - a.efficiency.efficiencyPct) > EPSILON) {
+          return b.efficiency.efficiencyPct - a.efficiency.efficiencyPct;
+        }
+        if (Math.abs(b.payoff.minSingleLegRoiPct - a.payoff.minSingleLegRoiPct) > EPSILON) {
+          return b.payoff.minSingleLegRoiPct - a.payoff.minSingleLegRoiPct;
+        }
+      } else if (sortMode === 'win_rate') {
+        if (Math.abs(b.efficiency.winRatePct - a.efficiency.winRatePct) > EPSILON) {
+          return b.efficiency.winRatePct - a.efficiency.winRatePct;
+        }
+        if (Math.abs(b.efficiency.efficiencyPct - a.efficiency.efficiencyPct) > EPSILON) {
+          return b.efficiency.efficiencyPct - a.efficiency.efficiencyPct;
+        }
+      } else {
+        if (b.payoff.minSingleLegRoiPct !== a.payoff.minSingleLegRoiPct) {
+          return b.payoff.minSingleLegRoiPct - a.payoff.minSingleLegRoiPct;
+        }
       }
       return durationSortWeight(a.duration, a.durationUnit) - durationSortWeight(b.duration, b.durationUnit);
     });
@@ -893,6 +1160,9 @@
     payoutMultiplierB = 3.815,
     higherBarrier = 0.5,
     lowerBarrier = -0.5,
+    digitA = 5,
+    digitB = 4,
+    asymmetricAlign = 'static',
     batchCount = 1,
     triggerType = 'immediate',
     triggerParams = {},
@@ -910,11 +1180,15 @@
     const batches = Math.max(1, Math.floor(Number(batchCount) || 1));
     const backtestMode = String(mode || 'dual_rise_fall').toLowerCase();
     const isSingle = backtestMode === 'single_rise' || backtestMode === 'single_fall';
+    const alignMode = String(asymmetricAlign || 'static').toLowerCase();
 
     const baseA = roundCurrency(Math.max(0, Number(stakeA) || 0), curr);
     const baseB = isSingle ? 0 : roundCurrency(Math.max(0, Number(stakeB) || 0), curr);
+    const baseTotal = roundCurrency(baseA + baseB, curr);
     const multA = Number(payoutMultiplierA) || 0;
     const multB = Number(payoutMultiplierB) || 0;
+    const overDigit = Number.isFinite(Number(digitA)) ? Number(digitA) : 5;
+    const underDigit = Number.isFinite(Number(digitB)) ? Number(digitB) : 4;
 
     const effectivePipSize = (triggerParams && triggerParams.pipSize != null)
       ? triggerParams.pipSize
@@ -943,9 +1217,23 @@
     let consecutiveLosses = 0;
     let cumulativeLoss = 0;
     let recoveryStep = 0;
-    let currentStakeA = baseA;
+    let currentTotalStake = baseTotal;
     let lastOutcome = null;
-    let lastPayoutRatio = (stakeParams && stakeParams.lastPayoutRatio) || 1.9;
+
+    let defaultWinRatio = 1.9;
+    if (stakeParams && stakeParams.lastPayoutRatio != null) {
+      defaultWinRatio = Number(stakeParams.lastPayoutRatio) || 1.9;
+    } else if (baseTotal > 0) {
+      const potA = baseA * multA;
+      const potB = isSingle ? 0 : baseB * multB;
+      const maxSingle = Math.max(potA, potB);
+      if (maxSingle > baseTotal) {
+        defaultWinRatio = cleanFloat(maxSingle / baseTotal);
+      } else if (!isSingle && (potA + potB) > baseTotal) {
+        defaultWinRatio = cleanFloat((potA + potB) / baseTotal);
+      }
+    }
+    let lastPayoutRatio = defaultWinRatio;
 
     const equityCurve = [0];
     const trades = [];
@@ -989,9 +1277,37 @@
       const entryQuote = Number(entryTick.quote);
       const exitQuote = Number(exitTick.quote);
 
-      const scaleFactor = baseA > 0 ? currentStakeA / baseA : 1;
-      const cycleStakeA = roundCurrency(currentStakeA, curr);
-      const cycleStakeB = isSingle ? 0 : roundCurrency(baseB * scaleFactor, curr);
+      const scaleFactor = baseTotal > 0 ? currentTotalStake / baseTotal : 1;
+      let cycleStakeA = roundCurrency(baseA * scaleFactor, curr);
+      let cycleStakeB = isSingle ? 0 : roundCurrency(currentTotalStake - cycleStakeA, curr);
+
+      if (
+        backtestMode === 'dual_even_odd'
+        && !isSingle
+        && Math.abs(cycleStakeA - cycleStakeB) > EPSILON
+        && (alignMode === 'fade_streak' || alignMode === 'follow_streak')
+      ) {
+        const big = Math.max(cycleStakeA, cycleStakeB);
+        const small = Math.min(cycleStakeA, cycleStakeB);
+        if (alignMode === 'fade_streak') {
+          if (triggerResult.direction === 'even') {
+            cycleStakeA = small;
+            cycleStakeB = big;
+          } else if (triggerResult.direction === 'odd') {
+            cycleStakeA = big;
+            cycleStakeB = small;
+          }
+        } else if (alignMode === 'follow_streak') {
+          if (triggerResult.direction === 'even') {
+            cycleStakeA = big;
+            cycleStakeB = small;
+          } else if (triggerResult.direction === 'odd') {
+            cycleStakeA = small;
+            cycleStakeB = big;
+          }
+        }
+      }
+
       const perBatchStake = roundCurrency(cycleStakeA + cycleStakeB, curr);
       const totalCycleStake = roundCurrency(perBatchStake * batches, curr);
 
@@ -1007,11 +1323,29 @@
         } else {
           isTie = true;
         }
+      } else if (backtestMode === 'dual_rise_fall_equal') {
+        if (exitQuote > entryQuote) {
+          legAWon = true;
+        } else if (exitQuote < entryQuote) {
+          legBWon = true;
+        } else {
+          legAWon = true;
+          legBWon = true;
+          isTie = true;
+        }
       } else if (backtestMode === 'dual_higher_lower') {
         if (exitQuote > entryQuote + Number(higherBarrier)) {
           legAWon = true;
         }
         if (exitQuote < entryQuote + Number(lowerBarrier)) {
+          legBWon = true;
+        }
+      } else if (backtestMode === 'dual_over_under') {
+        const lastDigit = extractLastDigit(exitQuote, effectivePipSize);
+        if (lastDigit > overDigit) {
+          legAWon = true;
+        }
+        if (lastDigit < underDigit) {
           legBWon = true;
         }
       } else if (backtestMode === 'dual_even_odd') {
@@ -1080,15 +1414,14 @@
         consecutiveWins += 1;
         consecutiveLosses = 0;
         cumulativeLoss = 0;
+        if (totalCycleStake > 0) {
+          lastPayoutRatio = cleanFloat(totalCyclePayout / totalCycleStake);
+        }
       } else {
         lastOutcome = 'loss';
         consecutiveLosses += 1;
         consecutiveWins = 0;
         cumulativeLoss = roundCurrency(cumulativeLoss + Math.abs(cycleNet), curr);
-      }
-
-      if (totalCyclePayout > 0 && totalCycleStake > 0) {
-        lastPayoutRatio = cleanFloat(totalCyclePayout / totalCycleStake);
       }
 
       if (trades.length >= 200) {
@@ -1101,6 +1434,8 @@
         entrySpot: entryQuote,
         exitSpot: exitQuote,
         stake: totalCycleStake,
+        stakeA: cycleStakeA,
+        stakeB: cycleStakeB,
         payout: totalCyclePayout,
         netPnl: cycleNet,
         cumulativePnl: netPnl,
@@ -1130,20 +1465,18 @@
 
       const nextStakeInfo = computeNextStake(Object.assign({}, stakeParams, {
         strategy: stakeStrategy,
-        baseStake: baseA,
-        currentStake: currentStakeA,
+        baseStake: baseTotal,
+        currentStake: currentTotalStake,
         lastOutcome,
         consecutiveWins,
         consecutiveLosses,
-        cumulativeLoss,
-        lastPayoutRatio: (legAWon || legBWon)
-          ? lastPayoutRatio
-          : ((stakeParams && stakeParams.lastPayoutRatio) || 1.9),
+        cumulativeLoss: roundCurrency(cumulativeLoss / batches, curr),
+        lastPayoutRatio,
         recoveryStep,
         currency: curr
       }));
 
-      currentStakeA = nextStakeInfo.stake;
+      currentTotalStake = nextStakeInfo.stake;
       recoveryStep = nextStakeInfo.recoveryStep;
 
       i += dur;
@@ -1176,6 +1509,9 @@
     roundCurrency,
     splitPairStake,
     evaluateDualLegPayoff,
+    computeBinomialTieProbability,
+    computeStepIndexEfficiency,
+    runMonteCarloSessions,
     rankScannedPairs,
     getCandidateTickDurations,
     computeNextStake,

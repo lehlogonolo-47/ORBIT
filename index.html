@@ -173,6 +173,26 @@
             <span class="section-caption">Independent strategies · shared risk controls</span>
           </div>
 
+          <div class="card bot-library" id="bot-library">
+            <div class="bot-library-head">
+              <div>
+                <p class="eyebrow">LIVE-TESTED STRATEGIES</p>
+                <h3>Ready-Made Bot Library</h3>
+                <p class="bot-library-sub">Dual-leg bots tested across 5,000 real Deriv ticks with live quotes. Add any bot in one click or open it in the builder to customize.</p>
+              </div>
+              <div class="bot-library-filters" id="bot-library-filters" role="tablist" aria-label="Filter bots by category">
+                <button type="button" class="lib-filter-btn is-active" data-lib-cat="all" role="tab" aria-selected="true">All</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="rise_fall" role="tab" aria-selected="false">Rise / Fall</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="rise_fall_equal" role="tab" aria-selected="false">Rise/Eq · Ties</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="higher_lower" role="tab" aria-selected="false">Higher / Lower</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="over_under" role="tab" aria-selected="false">Over / Under</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="even_odd" role="tab" aria-selected="false">Even / Odd</button>
+              </div>
+            </div>
+            <div class="bot-library-grid" id="bot-library-grid"></div>
+            <p class="bot-library-note">Test results reflect 5,000 real historical Deriv ticks &amp; live quotes. Always test on Demo first and keep Take-Profit / Loss-Limit active.</p>
+          </div>
+
           <div class="bot-layout">
             <div class="bot-list panel" id="bot-list">
               <div class="empty-state" id="bot-empty">
@@ -203,6 +223,10 @@
                   <button class="button button-quiet button-small" id="import-presets-button" type="button">Import</button>
                   <input type="file" id="import-presets-file" accept=".json,application/json" hidden>
                 </div>
+              </div>
+              <div class="bot-edit-banner" id="bot-edit-banner" hidden>
+                <span id="bot-edit-label">Editing bot</span>
+                <button class="text-button" id="cancel-bot-edit-button" type="button">Cancel edit</button>
               </div>
               <form id="bot-form">
                 <label for="bot-name">Bot name</label>
@@ -240,6 +264,7 @@
                       <label for="hedge-pair-select">Pair type</label>
                       <select id="hedge-pair-select">
                         <option value="rise_fall">Rise + Fall (Best on Step Index even ticks &gt;200%)</option>
+                        <option value="rise_fall_equal">Rise/Eq + Fall/Eq (Lowest 1.7% Edge · Ties Win Both)</option>
                         <option value="higher_lower">Higher + Lower (Custom barriers)</option>
                         <option value="even_odd">Even + Odd (Digits)</option>
                         <option value="over_under">Over + Under (Digit strangle)</option>
@@ -287,7 +312,7 @@
                       <div class="scanner-gate-field">
                         <label for="min-profit-pct-input">Min net profit % per win</label>
                         <div class="input-with-suffix">
-                          <input id="min-profit-pct-input" type="number" min="0" max="500" step="1" value="5">
+                          <input id="min-profit-pct-input" type="number" min="0.01" max="500" step="0.1" value="0.1">
                           <span>%</span>
                         </div>
                       </div>

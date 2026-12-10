@@ -14,6 +14,9 @@ const {
   roundCurrency,
   splitPairStake,
   evaluateDualLegPayoff,
+  computeBinomialTieProbability,
+  computeStepIndexEfficiency,
+  runMonteCarloSessions,
   rankScannedPairs,
   getCandidateTickDurations,
   computeNextStake,
@@ -684,4 +687,239 @@ test('runTickBacktest supports dual_even_odd, single_fall, digit_streak trigger,
   assert.equal(sf.wins, 2);
   assert.equal(sf.losses, 1);
   assert.ok(sf.trades[2].stake > 2); // Recovery stake stepped up after cycle 2 loss
+});
+
+// ---------------------------------------------------------------------------
+// 8. Rise/Fall Equal, Default 0.01% Gate, Binomial Ties, Efficiency, Monte Carlo & Sort Modes
+// ---------------------------------------------------------------------------
+test('evaluateDualLegPayoff supports rise_fall_equal (CALLE+PUTE) and 0.01% default profit gate', () => {
+  // Tiny cents profit ($4.02 on $4.00 = +0.50%) passes default 0.01% gate
+  const centsPass = evaluateDualLegPayoff({
+    legA: { stake: 2, payout: 4.02, contractType: 'CALL' },
+    legB: { stake: 2, payout: 4.02, contractType: 'PUT' },
+    pairType: 'rise_fall',
+    currency: 'USD'
+  });
+  assert.equal(centsPass.minSingleLegNet, 0.02);
+  assert.equal(centsPass.minSingleLegRoiPct, 0.5);
+  assert.equal(centsPass.passesProfitGate, true);
+  assert.equal(centsPass.status, 'profitable_single');
+
+  // CALLE + PUTE: non-tie returns 1 leg ($2.80 -> -$1.20), tie wins BOTH ($5.60 -> +$1.60)
+  const rfe = evaluateDualLegPayoff({
+    legA: { stake: 2, payout: 2.80, contractType: 'CALLE' },
+    legB: { stake: 2, payout: 2.80, contractType: 'PUTE' },
+    pairType: 'rise_fall_equal',
+    currency: 'USD'
+  });
+  assert.equal(rfe.bothWinPossible, true);
+  assert.equal(rfe.bothWinNet, 1.6);
+  assert.equal(rfe.bothWinRoiPct, 40);
+  assert.equal(rfe.minSingleLegNet, -1.2);
+  assert.equal(rfe.singleLegProfitable, false);
+  assert.equal(rfe.passesProfitGate, true);
+  assert.equal(rfe.status, 'profitable_overlap');
+});
+
+test('computeBinomialTieProbability returns exact symmetric random-walk tie probabilities', () => {
+  assert.equal(computeBinomialTieProbability(0), 0);
+  assert.equal(computeBinomialTieProbability(-2), 0);
+  assert.equal(computeBinomialTieProbability(1), 0);
+  assert.equal(computeBinomialTieProbability(3), 0);
+  assert.equal(computeBinomialTieProbability(2), 0.5);
+  assert.equal(computeBinomialTieProbability(4), 0.375);
+  assert.equal(computeBinomialTieProbability(6), 0.3125);
+  assert.equal(computeBinomialTieProbability(8), 0.2734375);
+  assert.equal(computeBinomialTieProbability(10), 0.24609375);
+});
+
+test('computeStepIndexEfficiency computes EV, efficiency %, house edge %, and win rate for CALL+PUT and CALLE+PUTE', () => {
+  const rf2 = computeStepIndexEfficiency({
+    durationTicks: 2,
+    payoutA: 7.63,
+    payoutB: 7.63,
+    totalStake: 4,
+    pairType: 'rise_fall'
+  });
+  assert.equal(rf2.tieProb, 0.5);
+  assert.equal(rf2.winRatePct, 50);
+  assert.equal(rf2.expectedPayout, 3.815);
+  assert.equal(rf2.expectedNet, -0.185);
+  assert.equal(rf2.efficiencyPct, 95.375);
+  assert.equal(rf2.expectedRoiPct, -4.625);
+  assert.equal(rf2.houseEdgePct, 4.625);
+
+  const rfe4 = computeStepIndexEfficiency({
+    durationTicks: 4,
+    payoutA: 2.80,
+    payoutB: 2.80,
+    totalStake: 4,
+    pairType: 'rise_fall_equal'
+  });
+  // 0.625 * 2.80 + 0.375 * 5.60 = 1.75 + 2.10 = 3.85 -> 96.25% efficiency
+  assert.equal(rfe4.tieProb, 0.375);
+  assert.equal(rfe4.winRatePct, 37.5);
+  assert.equal(rfe4.expectedPayout, 3.85);
+  assert.equal(rfe4.efficiencyPct, 96.25);
+  assert.equal(rfe4.houseEdgePct, 3.75);
+  assert.equal(rfe4.bothWinNet, 1.6);
+});
+
+test('rankScannedPairs supports sortBy efficiency, win_rate, and roi', () => {
+  const candidates = [
+    {
+      duration: 2,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 7.63, contractType: 'CALL' },
+      legB: { stake: 2, payout: 7.63, contractType: 'PUT' }
+    },
+    {
+      duration: 6,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 5.70, contractType: 'CALL' },
+      legB: { stake: 2, payout: 5.70, contractType: 'PUT' }
+    },
+    {
+      duration: 10,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 5.06, contractType: 'CALL' },
+      legB: { stake: 2, payout: 5.06, contractType: 'PUT' }
+    }
+  ];
+
+  // ROI mode: 2-tick (+90.75%) wins
+  const byRoi = rankScannedPairs(candidates, { sortBy: 'roi' });
+  assert.equal(byRoi.best.duration, 2);
+
+  // Efficiency mode: 6-tick (0.6875 * 5.70 / 4 = 97.96875%) beats 10-tick (95.37%) & 2-tick (95.375%)
+  const byEff = rankScannedPairs(candidates, { sortBy: 'efficiency' });
+  assert.equal(byEff.best.duration, 6);
+
+  // Win-rate mode: 10-tick (75.39%) wins
+  const byWin = rankScannedPairs(candidates, { sortBy: 'win_rate' });
+  assert.equal(byWin.best.duration, 10);
+});
+
+test('runMonteCarloSessions is deterministic with seed and respects TP/SL bounds', () => {
+  const mc1 = runMonteCarloSessions({
+    winProb: 0.5,
+    winNet: 3.63,
+    lossNet: -4.0,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 42
+  });
+  const mc2 = runMonteCarloSessions({
+    winProb: 0.5,
+    winNet: 3.63,
+    lossNet: -4.0,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 42
+  });
+
+  assert.deepEqual(mc1, mc2);
+  assert.equal(mc1.sessions, 500);
+  assert.equal(mc1.tpHits + mc1.slHits + mc1.timeouts, 500);
+  assert.ok(mc1.tpHitRatePct > 30 && mc1.tpHitRatePct < 80);
+
+  // 3-outcome CALLE+PUTE simulation
+  const mc3 = runMonteCarloSessions({
+    winProb: 0.375,
+    winNet: 1.60,
+    bothWinProb: 0,
+    bothWinNet: 0,
+    lossNet: -1.20,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 99
+  });
+  assert.equal(mc3.tpHits + mc3.slHits + mc3.timeouts, 500);
+});
+
+test('runTickBacktest supports dual_rise_fall_equal, dual_over_under, and dual_even_odd asymmetric stakes', () => {
+  // 1. dual_rise_fall_equal: tie wins BOTH legs (+$1.60), non-tie returns 1 leg (-$1.20)
+  const rfeTicks = [
+    { epoch: 1, quote: 8500.0 },
+    { epoch: 2, quote: 8500.1 },
+    { epoch: 3, quote: 8500.0 }, // Cycle 1 (0->2): tie! both win -> 2.80+2.80-4.00 = +1.60
+    { epoch: 4, quote: 8500.1 },
+    { epoch: 5, quote: 8500.2 }  // Cycle 2 (2->4): rise! 1 leg wins -> 2.80-4.00 = -1.20
+  ];
+  const rfeBt = runTickBacktest({
+    ticks: rfeTicks,
+    mode: 'dual_rise_fall_equal',
+    durationTicks: 2,
+    stakeA: 2,
+    stakeB: 2,
+    payoutMultiplierA: 1.4,
+    payoutMultiplierB: 1.4
+  });
+  assert.equal(rfeBt.totalCycles, 2);
+  assert.equal(rfeBt.bothWins, 1);
+  assert.equal(rfeBt.singleWins, 1);
+  assert.equal(rfeBt.wins, 1);
+  assert.equal(rfeBt.losses, 1);
+  assert.equal(rfeBt.ties, 1);
+  assert.equal(rfeBt.netPnl, 0.4);
+
+  // 2. dual_over_under: Over 5 / Under 4 with pipSize 0.1
+  const ouTicks = [
+    { epoch: 1, quote: 100.0 },
+    { epoch: 2, quote: 100.7 }, // digit 7 (>5) -> legA wins (+$0.76)
+    { epoch: 3, quote: 100.2 }, // digit 2 (<4) -> legB wins (+$0.76)
+    { epoch: 4, quote: 100.5 }  // digit 5 -> both lose (-$4.00)
+  ];
+  const ouBt = runTickBacktest({
+    ticks: ouTicks,
+    mode: 'dual_over_under',
+    durationTicks: 1,
+    stakeA: 2,
+    stakeB: 2,
+    payoutMultiplierA: 2.38,
+    payoutMultiplierB: 2.38,
+    digitA: 5,
+    digitB: 4,
+    pipSize: 0.1
+  });
+  assert.equal(ouBt.totalCycles, 3);
+  assert.equal(ouBt.wins, 2);
+  assert.equal(ouBt.losses, 1);
+  assert.equal(ouBt.bothLosses, 1);
+  assert.equal(ouBt.netPnl, -2.48); // 0.76 + 0.76 - 4.00
+
+  // 3. dual_even_odd asymmetric stakes ($3 Even + $1 Odd, 1.95x) with smart_recovery
+  const asymTicks = [
+    { epoch: 1, quote: 100.0 },
+    { epoch: 2, quote: 100.1 }, // Odd -> $1 leg wins ($1.95 - $4.00 = -$2.05 loss!)
+    { epoch: 3, quote: 100.2 }  // Even -> $3 leg wins with recovery scaling!
+  ];
+  const asymBt = runTickBacktest({
+    ticks: asymTicks,
+    mode: 'dual_even_odd',
+    durationTicks: 1,
+    stakeA: 3,
+    stakeB: 1,
+    payoutMultiplierA: 1.95,
+    payoutMultiplierB: 1.95,
+    stakeStrategy: 'smart_recovery',
+    stakeParams: { maxRecoverySteps: 2, maxStake: 40 },
+    pipSize: 0.1
+  });
+  assert.equal(asymBt.totalCycles, 2);
+  assert.equal(asymBt.losses, 1);
+  assert.equal(asymBt.wins, 1);
+  assert.equal(asymBt.trades[0].stake, 4);
+  assert.equal(asymBt.trades[0].netPnl, -2.05);
+  assert.ok(asymBt.trades[1].stake > 4);
+  assert.ok(asymBt.netPnl > 0);
 });
