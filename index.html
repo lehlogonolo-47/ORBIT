@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ff444f">
-  <meta name="description" content="Build and supervise configurable Deriv trading bots from one dashboard.">
+  <meta name="theme-color" content="#182026">
+  <meta name="description" content="Orbit — Independent third-party Deriv API trading & hedging studio using official Deriv OAuth.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
   <title>Orbit — Deriv Bot Studio</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -65,7 +65,6 @@
         <div class="topbar-actions">
           <span class="environment-pill"><span class="environment-dot"></span><span id="environment-label">NOT CONNECTED</span></span>
           <button class="button button-quiet button-small" id="disconnect-button" type="button" hidden>Disconnect</button>
-          <button class="button button-quiet button-small" id="forget-saved-credentials" type="button" hidden>Forget saved PAT</button>
           <a class="help-link" href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">Deriv API docs <span aria-hidden="true">↗</span></a>
         </div>
       </header>
@@ -137,33 +136,14 @@
           </div>
           <div class="connection-content" id="connection-form-wrap">
             <div class="connection-copy">
-              <h3>Sign in securely with Deriv</h3>
-              <p>Continue to Deriv to sign in and approve access. Orbit never asks for your Deriv email password.</p>
+              <h3>Connect via Official Deriv OAuth</h3>
+              <p>Authorize access directly on <strong>auth.deriv.com</strong>. Orbit is an independent third-party interface built on the official Deriv API and never collects passwords.</p>
               <div class="security-note"><span aria-hidden="true">⌑</span> Your authorization is held in a secure, HttpOnly session cookie. You can disconnect without signing out.</div>
             </div>
             <div class="connect-form oauth-connect-block" id="oauth-connect-block">
-              <a class="button button-primary oauth-login-button connect-submit" id="oauth-login-button" href="/api/oauth/start">Continue with Deriv <span aria-hidden="true">→</span></a>
-              <p class="form-hint" id="oauth-hint">Sign in on Deriv’s secure website to load and connect your demo or real accounts in one click.</p>
+              <a class="button oauth-login-button connect-submit" id="oauth-login-button" href="/api/oauth/start">Connect on auth.deriv.com <span aria-hidden="true">→</span></a>
+              <p class="form-hint" id="oauth-hint">You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.</p>
             </div>
-            <details class="pat-fallback" id="pat-fallback">
-              <summary>Use a Personal Access Token instead</summary>
-              <form class="connect-form" id="credentials-form">
-                <label for="app-id">Deriv App ID</label>
-                <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Enter your registered App ID" required>
-                <label for="api-token">Personal Access Token</label>
-                <div class="token-input">
-                  <input id="api-token" name="token" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste a trade-scoped token" required>
-                  <button class="token-toggle" id="toggle-token-visibility" type="button" aria-label="Show token" aria-pressed="false">Show</button>
-                </div>
-                <label class="remember-token" for="remember-token">
-                  <input id="remember-token" type="checkbox">
-                  <span>Remember App ID and token until this tab closes</span>
-                </label>
-                <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
-                <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
-                <p class="form-hint">Enter the numeric or alphanumeric App ID for your registered application (not its name or OAuth client ID). Create or find it at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
-              </form>
-            </details>
           </div>
           <div class="account-pick" id="account-pick" hidden>
             <div>
@@ -722,10 +702,13 @@
           </div>
         </section>
         <footer class="page-footer">
-          <span>Orbit is an independent third-party interface and is not affiliated with Deriv.</span>
-          <a href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">API documentation ↗</a>
-          <a href="privacy.html">Privacy</a>
-          <a href="safety.html">Trading safety</a>
+          <span>Orbit is an independent third-party application powered by the official Deriv API. Orbit is not affiliated with, endorsed by, or operated by Deriv.com. Trading options carries risk of loss.</span>
+          <div class="page-footer-links">
+            <a href="privacy.html">Privacy &amp; Risk Notice</a>
+            <a href="safety.html">Trading Safety</a>
+            <a href="execution-drawer.html">Simulator</a>
+            <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">Deriv API Docs ↗</a>
+          </div>
         </footer>
       </div>
     </main>

@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /api/
 Disallow: /bot-dashboard.html
 
 Sitemap: https://orbit-mu-one-87.vercel.app/sitemap.xml

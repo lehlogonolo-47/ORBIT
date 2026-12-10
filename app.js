@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  const API_BASE = 'https://api.derivws.com';
   const MAX_ACTIVITY = 50;
   const SUPPORTED_CONTRACT_TYPES = new Set([
     'CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER',
@@ -75,17 +74,10 @@
     UST: 2,
     JPY: 0
   };
-  const PAT_SESSION_KEYS = {
-    appId: 'orbit_pat_app_id',
-    token: 'orbit_pat_token',
-    accountId: 'orbit_pat_account_id'
-  };
   const PRESET_STORAGE_KEY = 'orbit_bot_presets_v1';
   const Strategy = window.OrbitStrategy;
 
   const state = {
-    appId: '',
-    token: '',
     authMode: '',
     oauthCallbackAttempted: false,
     accounts: [],
@@ -166,17 +158,9 @@
 
   const $ = (selector) => document.querySelector(selector);
   const els = {
-    form: $('#credentials-form'),
-    appId: $('#app-id'),
-    token: $('#api-token'),
-    toggleTokenVisibility: $('#toggle-token-visibility'),
-    loadAccounts: $('#load-accounts-button'),
-    rememberToken: $('#remember-token'),
-    forgetSavedCredentials: $('#forget-saved-credentials'),
     oauthConnectBlock: $('#oauth-connect-block'),
     oauthLogin: $('#oauth-login-button'),
     oauthHint: $('#oauth-hint'),
-    patFallback: $('#pat-fallback'),
     oauthLogout: $('#oauth-logout-button'),
     accountPick: $('#account-pick'),
     accountSelect: $('#account-select'),
@@ -364,18 +348,6 @@
   let publicSocketPromise = null;
   let connectPromptOpen = false;
 
-  function sanitizeCredentialInput(value) {
-    return String(value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  }
-
-  function setTokenVisibility(visible) {
-    if (!els.token || !els.toggleTokenVisibility) return;
-    els.token.type = visible ? 'text' : 'password';
-    els.toggleTokenVisibility.textContent = visible ? 'Hide' : 'Show';
-    els.toggleTokenVisibility.setAttribute('aria-label', visible ? 'Hide token' : 'Show token');
-    els.toggleTokenVisibility.setAttribute('aria-pressed', visible ? 'true' : 'false');
-  }
-
   function showConfirmModal({ title = 'Confirm action', message = '', confirmLabel = 'Continue', danger = false } = {}) {
     if (!els.confirmModal) return Promise.resolve(false);
     if (typeof activeModalClose === 'function') activeModalClose(false);
@@ -479,34 +451,6 @@
     toast.textContent = message;
     els.toastRegion.append(toast);
     window.setTimeout(() => toast.remove(), 5500);
-  }
-
-  function clearSavedPat() {
-    for (const key of Object.values(PAT_SESSION_KEYS)) sessionStorage.removeItem(key);
-  }
-
-  function savePatCredentials(appId, token) {
-    if (!els.rememberToken.checked) {
-      clearSavedPat();
-      els.forgetSavedCredentials.hidden = true;
-      return;
-    }
-    sessionStorage.setItem(PAT_SESSION_KEYS.appId, appId);
-    sessionStorage.setItem(PAT_SESSION_KEYS.token, token);
-    els.forgetSavedCredentials.hidden = false;
-  }
-
-  async function restorePatSession() {
-    const appId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-    const token = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
-    if (!appId || !token || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId) || !/^[\x21-\x7E]+$/.test(token)) return;
-
-    els.appId.value = appId;
-    els.token.value = token;
-    els.rememberToken.checked = true;
-    els.forgetSavedCredentials.hidden = false;
-    if (els.patFallback) els.patFallback.open = true;
-    await handleLoadAccounts({ preventDefault() {} }, true);
   }
 
   function logActivity(type, detail, tone = 'info') {
@@ -631,120 +575,43 @@
     return [];
   }
 
-  async function apiRequest(path, token, appId, options = {}) {
+  async function apiRequest(path) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      let requestUrl = `${API_BASE}${path}`;
+      if (state.authMode !== 'oauth') {
+        throw new Error('Please connect via official Deriv OAuth first.');
+      }
+      let requestUrl;
       let requestOptions;
-      if (state.authMode === 'oauth') {
-        const accountMatch = path.match(/^\/trading\/v1\/options\/accounts\/([^/]+)\/otp$/);
-        if (path === '/trading/v1/options/accounts') {
-          requestUrl = '/api/deriv/accounts';
-          requestOptions = { method: 'GET', credentials: 'same-origin' };
-        } else if (accountMatch) {
-          requestUrl = '/api/deriv/otp';
-          requestOptions = {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accountId: decodeURIComponent(accountMatch[1]) })
-          };
-        } else {
-          throw new Error('This Deriv request is not available for OAuth sign-in.');
-        }
-      } else {
+      const accountMatch = path.match(/^\/trading\/v1\/options\/accounts\/([^/]+)\/otp$/);
+      if (path === '/trading/v1/options/accounts') {
+        requestUrl = '/api/deriv/accounts';
+        requestOptions = { method: 'GET', credentials: 'same-origin' };
+      } else if (accountMatch) {
+        requestUrl = '/api/deriv/otp';
         requestOptions = {
-          ...options,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Deriv-App-ID': appId,
-            ...(options.headers || {})
-          }
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId: decodeURIComponent(accountMatch[1]) })
         };
+      } else {
+        throw new Error('This Deriv request is not available for OAuth sign-in.');
       }
       const response = await fetch(requestUrl, { ...requestOptions, signal: controller.signal });
-      const service = requestUrl.startsWith('/api/') ? 'Orbit’s server API' : 'Deriv';
-      const payload = await readJsonResponse(response, `${service} returned a response that was not valid JSON`);
+      const payload = await readJsonResponse(response, 'Orbit’s server API returned a response that was not valid JSON');
       if (!response.ok) {
         const rawErr = payload && payload.error;
         const detail = (typeof rawErr === 'string' ? rawErr : rawErr?.message) ||
           (payload && payload.errors && payload.errors[0] && payload.errors[0].message);
-        if (state.authMode !== 'oauth' && response.status === 401 && /invalid application/i.test(detail || '')) {
-          const err = new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
-          err.status = response.status;
-          throw err;
-        }
-        const err = new Error(detail || `${service} request failed (${response.status}).`);
+        const err = new Error(detail || `Orbit’s server API request failed (${response.status}).`);
         err.status = response.status;
         throw err;
       }
       return payload;
     } finally {
       window.clearTimeout(timeout);
-    }
-  }
-
-  async function handleLoadAccounts(event, restored = false) {
-    event.preventDefault();
-    const appId = sanitizeCredentialInput(els.appId.value);
-    const rawToken = sanitizeCredentialInput(els.token.value);
-    const token = rawToken.replace(/^bearer\s+/i, '');
-    els.appId.value = appId;
-    if (!appId || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId)) {
-      showToast('Enter the App ID for your registered Deriv application (letters, numbers, or symbols; no spaces or hidden characters).', 'error');
-      els.appId.focus();
-      return;
-    }
-    if (!token) {
-      showToast('Enter a Deriv Personal Access Token with trade scope.', 'error');
-      els.token.focus();
-      return;
-    }
-    if (!/^[\x21-\x7E]+$/.test(token)) {
-      showToast('The Personal Access Token contains invalid or whitespace characters. Paste only the token.', 'error');
-      els.token.focus();
-      return;
-    }
-
-    const previousAuthMode = state.authMode;
-    state.authMode = 'pat';
-    els.loadAccounts.disabled = true;
-    els.loadAccounts.textContent = 'Loading accounts…';
-    try {
-      const payload = await apiRequest('/trading/v1/options/accounts', token, appId);
-      const accounts = getAccountsFromResponse(payload)
-        .filter((account) => getAccountId(account))
-        .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
-      if (!accounts.length) throw new Error('No Options accounts were returned for this token. Check its trade scope and account access.');
-
-      state.appId = appId;
-      state.token = token;
-      populateAccountPicker(accounts);
-      try {
-        savePatCredentials(appId, token);
-      } catch {
-        els.forgetSavedCredentials.hidden = true;
-        showToast('Accounts loaded, but this browser could not save the token for this tab.', 'error');
-      }
-      els.token.value = '';
-      setTokenVisibility(false);
-      const savedAccountId = sessionStorage.getItem(PAT_SESSION_KEYS.accountId);
-      if (savedAccountId && state.accounts.some((account) => getAccountId(account) === savedAccountId)) {
-        els.accountSelect.value = savedAccountId;
-      }
-      showToast(restored ? 'Saved tab session restored. Choose your account to reconnect.' :
-        `${accounts.length} account${accounts.length === 1 ? '' : 's'} loaded. Choose an account to connect.`, 'success');
-      logActivity(restored ? 'Tab session restored' : 'Accounts loaded',
-        `${accounts.length} Deriv account${accounts.length === 1 ? '' : 's'} available.`);
-    } catch (error) {
-      if (previousAuthMode !== 'pat') state.authMode = previousAuthMode;
-      const message = error.name === 'AbortError' ? 'Deriv account request timed out. Check your connection and try again.' : error.message;
-      showToast(message, 'error');
-      logActivity('Account request failed', message, 'error');
-    } finally {
-      els.loadAccounts.disabled = false;
-      els.loadAccounts.innerHTML = 'Load my accounts <span aria-hidden="true">→</span>';
     }
   }
 
@@ -766,39 +633,16 @@
     if (els.oauthLogout) els.oauthLogout.hidden = state.authMode !== 'oauth';
   }
 
-  function forgetPatSession() {
-    try {
-      clearSavedPat();
-    } catch {
-      showToast('This browser could not clear the saved tab credentials. Close this tab to end its session.', 'error');
-      return;
-    }
-    state.appId = '';
-    state.token = '';
-    if (state.authMode === 'pat') state.authMode = '';
-    state.accounts = [];
-    state.lastAccount = null;
-    els.appId.value = '';
-    els.token.value = '';
-    setTokenVisibility(false);
-    els.rememberToken.checked = false;
-    els.accountPick.hidden = true;
-    els.forgetSavedCredentials.hidden = true;
-    showToast('Saved App ID and token cleared from this tab.', 'success');
-  }
-
   function resetOAuthLoginButton() {
     if (!els.oauthLogin) return;
     els.oauthLogin.classList.remove('loading', 'disabled');
     els.oauthLogin.removeAttribute('aria-disabled');
     els.oauthLogin.style.pointerEvents = '';
-    els.oauthLogin.innerHTML = 'Continue with Deriv <span aria-hidden="true">→</span>';
+    els.oauthLogin.innerHTML = 'Connect on auth.deriv.com <span aria-hidden="true">→</span>';
   }
 
   function resetExpiredOAuthSession() {
     state.authMode = '';
-    state.appId = '';
-    state.token = '';
     state.accounts = [];
     state.lastAccount = null;
     els.accountSelect.replaceChildren();
@@ -830,7 +674,7 @@
     const previousMode = state.authMode;
     state.authMode = 'oauth';
     try {
-      const payload = await apiRequest('/trading/v1/options/accounts', '', '');
+      const payload = await apiRequest('/trading/v1/options/accounts');
       const accounts = getAccountsFromResponse(payload)
         .filter((account) => getAccountId(account))
         .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
@@ -838,17 +682,6 @@
         throw new Error('No Options accounts were returned. Confirm that your Deriv authorization includes trade access.');
       }
 
-      state.appId = '';
-      state.token = '';
-      try {
-        clearSavedPat();
-      } catch {
-        // Ignore storage clear errors
-      }
-      els.token.value = '';
-      setTokenVisibility(false);
-      els.forgetSavedCredentials.hidden = true;
-      els.rememberToken.checked = false;
       populateAccountPicker(accounts);
       els.connectionForm.hidden = true;
       if (els.oauthLogout) els.oauthLogout.hidden = false;
@@ -876,7 +709,6 @@
     if (oauthErrorParam) {
       state.oauthCallbackAttempted = true;
       stripQuery();
-      if (els.patFallback) els.patFallback.open = true;
       if (oauthErrorParam === 'not_configured') {
         let diagDetail = 'missing or invalid OAuth environment variables';
         try {
@@ -888,11 +720,11 @@
         } catch {
           // Use fallback detail
         }
-        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${diagDetail}. Use Personal Access Token below for now.`;
+        if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${diagDetail}.`;
         if (els.oauthLogin) els.oauthLogin.hidden = true;
-        showToast('Deriv OAuth sign-in is not configured on this server. Use a Personal Access Token below.', 'error');
+        showToast('Deriv OAuth sign-in is not configured on this server.', 'error');
       } else {
-        showToast('Deriv OAuth sign-in could not be started. Try again or use a Personal Access Token below.', 'error');
+        showToast('Deriv OAuth sign-in could not be started. Please try again.', 'error');
       }
       return;
     }
@@ -901,10 +733,10 @@
       state.oauthCallbackAttempted = true;
       stripQuery();
       const message = errorDescription
-        ? `Deriv sign-in failed: ${errorDescription}`
-        : 'Deriv sign-in was cancelled or denied.';
+        ? `Deriv authorization failed: ${errorDescription}`
+        : 'Deriv authorization was cancelled or denied.';
       showToast(message, 'error');
-      logActivity('Sign-in cancelled', message, 'error');
+      logActivity('Authorization cancelled', message, 'error');
       return;
     }
 
@@ -920,18 +752,15 @@
         });
         const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
         if (!response.ok) {
-          if (payload && payload.code === 'pkce_missing' && els.patFallback) {
-            els.patFallback.open = true;
-          }
-          throw new Error((payload && payload.error) || 'Could not complete Deriv sign-in.');
+          throw new Error((payload && payload.error) || 'Could not complete Deriv OAuth authorization.');
         }
         await loadOAuthAccounts();
-        showToast('Signed in with Deriv. Choose an account to connect.', 'success');
-        logActivity('Signed in', 'Deriv OAuth sign-in completed.');
+        showToast('Authorized via Deriv OAuth. Choose an account to connect.', 'success');
+        logActivity('Authorized', 'Deriv OAuth authorization completed.');
       } catch (error) {
-        const message = error.message || 'Could not complete Deriv sign-in.';
+        const message = error.message || 'Could not complete Deriv OAuth authorization.';
         showToast(message, 'error');
-        logActivity('Sign-in failed', message, 'error');
+        logActivity('Authorization failed', message, 'error');
       }
       return;
     }
@@ -939,7 +768,7 @@
     if (returnedState) {
       state.oauthCallbackAttempted = true;
       stripQuery();
-      showToast('Deriv sign-in did not return an authorization code. Please try again.', 'error');
+      showToast('Deriv OAuth did not return an authorization code. Please try again.', 'error');
       return;
     }
 
@@ -953,15 +782,13 @@
       }
       if (configResponse.status === 503) {
         const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
-        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${detail}. Use Personal Access Token below for now.`;
+        if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${detail}.`;
         if (els.oauthLogin) els.oauthLogin.hidden = true;
-        if (els.patFallback) els.patFallback.open = true;
         return;
       }
       if (!configResponse.ok || !config || !config.enabled) {
-        if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
+        if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
         if (els.oauthLogin) els.oauthLogin.hidden = true;
-        if (els.patFallback) els.patFallback.open = true;
         return;
       }
       if (els.oauthLogin) {
@@ -969,14 +796,12 @@
         els.oauthLogin.href = config.startUrl || '/api/oauth/start';
         resetOAuthLoginButton();
       }
-      if (els.patFallback) els.patFallback.open = false;
       if (els.oauthHint) {
-        els.oauthHint.textContent = 'Sign in on Deriv’s secure website to load and connect your demo or real accounts in one click.';
+        els.oauthHint.textContent = 'You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.';
       }
     } catch {
-      if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
+      if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
       if (els.oauthLogin) els.oauthLogin.hidden = true;
-      if (els.patFallback) els.patFallback.open = true;
       return;
     }
 
@@ -999,8 +824,6 @@
       const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
       if (!response.ok) throw new Error((payload && payload.error) || 'Could not sign out.');
       state.authMode = '';
-      state.appId = '';
-      state.token = '';
       state.accounts = [];
       state.lastAccount = null;
       els.accountSelect.replaceChildren();
@@ -1008,7 +831,7 @@
       els.connectionForm.hidden = false;
       if (els.oauthLogout) els.oauthLogout.hidden = true;
       setConnectionState('idle', 'Not connected');
-      showToast('Signed out of Deriv.', 'success');
+      showToast('Signed out of Deriv OAuth session.', 'success');
       logActivity('Signed out', 'Deriv OAuth session ended.');
     } catch (error) {
       showToast(error.message || 'Could not sign out.', 'error');
@@ -1017,15 +840,6 @@
 
   function selectedAccount() {
     return state.accounts.find((account) => getAccountId(account) === els.accountSelect.value) || null;
-  }
-
-  function rememberSelectedAccount() {
-    if (state.authMode !== 'pat' || !els.rememberToken.checked || !els.accountSelect.value) return;
-    try {
-      sessionStorage.setItem(PAT_SESSION_KEYS.accountId, els.accountSelect.value);
-    } catch {
-      showToast('Could not remember the selected account for this tab.', 'error');
-    }
   }
 
   function socketRequest(payload, timeoutMs = 12000) {
@@ -2066,27 +1880,9 @@
     return account && (account.currency || account.account_currency) || '';
   }
 
-  function recoverPatCredentialsFromSession() {
-    if (state.authMode === 'oauth') return true;
-    if (state.token && state.appId) return true;
-    try {
-      const savedAppId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-      const savedToken = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
-      if (savedAppId && savedToken) {
-        state.appId = savedAppId;
-        state.token = savedToken;
-        return true;
-      }
-    } catch {
-      // Ignore sessionStorage read failures
-    }
-    return false;
-  }
-
   async function connectAccount(options = {}) {
     const preserveSessionRisk = Boolean(options && options.preserveSessionRisk === true);
     if (state.connecting || state.connected || connectPromptOpen) return;
-    rememberSelectedAccount();
     const account = selectedAccount();
     if (!account) {
       showToast('Choose a Deriv account first.', 'error');
@@ -2110,8 +1906,8 @@
       }
       if (!accepted || state.connecting || state.connected) return;
     }
-    if (state.authMode !== 'oauth' && !recoverPatCredentialsFromSession()) {
-      showToast('Load your saved accounts before connecting. If your token expired, enter it again.', 'error');
+    if (state.authMode !== 'oauth') {
+      showToast('Authorize via official Deriv OAuth before connecting an account.', 'error');
       return;
     }
 
@@ -2124,7 +1920,7 @@
     els.connect.textContent = 'Connecting…';
     try {
       const accountId = encodeURIComponent(getAccountId(account));
-      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`, state.token, state.appId, { method: 'POST' });
+      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`);
       const url = result && result.data && result.data.url;
       if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
         throw new Error('Deriv returned an unexpected WebSocket URL. No connection was opened.');
@@ -2152,7 +1948,7 @@
     const targetAccount = state.account || state.lastAccount;
     if (!targetAccount) return;
     if (state.socket && state.socket.readyState === WebSocket.OPEN && state.connected) return;
-    if (state.authMode !== 'oauth' && !recoverPatCredentialsFromSession()) return;
+    if (state.authMode !== 'oauth') return;
 
     const targetAccountId = getAccountId(targetAccount);
     const preserveSessionRisk = Boolean(state.connectedAccountId && targetAccountId === state.connectedAccountId);
@@ -2167,7 +1963,7 @@
     setConnectionState('connecting', 'Reconnecting…');
     try {
       const accountId = encodeURIComponent(targetAccountId);
-      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`, state.token, state.appId, { method: 'POST' });
+      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`);
       const url = result && result.data && result.data.url;
       if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
         throw new Error('Deriv returned an unexpected WebSocket URL while reconnecting.');
@@ -2236,8 +2032,6 @@
         updateCurrencyLabels();
         setConnectionState(accountType, 'Connected');
         logActivity('Connected', `${accountType === 'demo' ? 'Demo' : 'Real'} account ${accountId}.`);
-        els.token.value = '';
-        setTokenVisibility(false);
         startPingTimer(socket);
         try {
           await initializeSession();
@@ -5733,17 +5527,10 @@
     els.accountLabel.textContent = 'Connect an account to begin';
     els.connectedSummary.hidden = true;
 
-    let hasPatToken = Boolean(state.token && state.appId);
-    if (state.authMode === 'pat' && !hasPatToken) {
-      hasPatToken = recoverPatCredentialsFromSession();
-    }
-    const canShowAccountPick = state.accounts.length > 0 && (state.authMode !== 'pat' || hasPatToken);
+    const canShowAccountPick = state.authMode === 'oauth' && state.accounts.length > 0;
     els.accountPick.hidden = !canShowAccountPick;
-    els.connectionForm.hidden = state.authMode === 'oauth' && canShowAccountPick;
-    if (els.oauthLogout) els.oauthLogout.hidden = state.authMode !== 'oauth' || !canShowAccountPick;
-    if (state.authMode === 'pat' && !hasPatToken && els.patFallback) {
-      els.patFallback.open = true;
-    }
+    els.connectionForm.hidden = canShowAccountPick;
+    if (els.oauthLogout) els.oauthLogout.hidden = !canShowAccountPick;
 
     els.market.disabled = true;
     els.market.replaceChildren(new Option('Connect to load markets', ''));
@@ -5783,8 +5570,6 @@
   function disconnect() {
     state.manualDisconnect = true;
     state.lastAccount = null;
-    els.token.value = '';
-    setTokenVisibility(false);
     stopAllBots('Connection closed by user.');
     if (state.socket) state.socket.close();
     else handleDisconnect('Disconnected by user.');
@@ -6255,12 +6040,6 @@
   window.addEventListener('hashchange', () => updateActiveNavigation());
   updateActiveNavigation();
 
-  els.form.addEventListener('submit', handleLoadAccounts);
-  if (els.toggleTokenVisibility) {
-    els.toggleTokenVisibility.addEventListener('click', () => {
-      setTokenVisibility(els.token.type === 'password');
-    });
-  }
   if (els.oauthLogin) {
     els.oauthLogin.addEventListener('click', (event) => {
       if (els.oauthLogin.classList.contains('loading')) {
@@ -6269,22 +6048,11 @@
       }
       els.oauthLogin.classList.add('loading');
       els.oauthLogin.setAttribute('aria-disabled', 'true');
-      els.oauthLogin.textContent = 'Redirecting to Deriv…';
+      els.oauthLogin.textContent = 'Redirecting to auth.deriv.com…';
     });
   }
   if (els.oauthLogout) els.oauthLogout.addEventListener('click', signOutOAuth);
   if (els.unlockRiskButton) els.unlockRiskButton.addEventListener('click', unlockRiskLock);
-  els.accountSelect.addEventListener('change', rememberSelectedAccount);
-  els.rememberToken.addEventListener('change', () => {
-    if (els.rememberToken.checked) return;
-    try {
-      clearSavedPat();
-      els.forgetSavedCredentials.hidden = true;
-    } catch {
-      showToast('Could not clear the saved tab credentials.', 'error');
-    }
-  });
-  els.forgetSavedCredentials.addEventListener('click', forgetPatSession);
   els.connect.addEventListener('click', () => connectAccount());
   els.botForm.addEventListener('submit', addBot);
   els.market.addEventListener('change', () => {
@@ -6702,10 +6470,9 @@
   (async () => {
     try {
       await initializeOAuth();
-      if (state.authMode !== 'oauth' && !state.oauthCallbackAttempted) await restorePatSession();
     } catch (error) {
-      showToast(error.message || 'Could not restore the saved tab session.', 'error');
-      logActivity('Tab session restore failed', error.message || 'Could not restore the saved tab session.', 'error');
+      showToast(error.message || 'Could not initialize Deriv OAuth.', 'error');
+      logActivity('OAuth initialization failed', error.message || 'Could not initialize Deriv OAuth.', 'error');
     }
   })();
 })();
