@@ -466,6 +466,57 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
     });
   });
 
+  describe('GET /api/oauth/session', () => {
+    it('returns 200 with { authenticated: false } when no session cookie is present', () => {
+      const res = createMockRes();
+      sessionHandler({ method: 'GET', headers: {} }, res);
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json(), { authenticated: false });
+    });
+
+    it('returns 200 with authenticated: true, numeric future expiresAt, and no token leak when session cookie is valid', () => {
+      const cookieRes = createMockRes();
+      oauthSession.setSessionCookie(
+        cookieRes,
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } },
+        'secret-deriv-token-xyz',
+        3600
+      );
+      const sessionCookieHeader = extractCookiePair(getSetCookies(cookieRes)[0]);
+
+      const before = Date.now();
+      const res = createMockRes();
+      sessionHandler({
+        method: 'GET',
+        headers: { cookie: sessionCookieHeader }
+      }, res);
+
+      assert.equal(res.statusCode, 200);
+      const payload = res.json();
+      assert.equal(payload.authenticated, true);
+      assert.equal(typeof payload.expiresAt, 'number');
+      assert.ok(payload.expiresAt > before);
+      assert.equal('token' in payload, false);
+      assert.doesNotMatch(res.body, /secret-deriv-token-xyz/);
+    });
+
+    it('returns 200 with { authenticated: false } when session cookie is expired', () => {
+      const expiredCookie = oauthSession.encryptPayload({
+        token: 'expired-deriv-token',
+        expiresAt: Date.now() - 1000
+      });
+
+      const res = createMockRes();
+      sessionHandler({
+        method: 'GET',
+        headers: { cookie: `orbit_deriv_session=${encodeURIComponent(expiredCookie)}` }
+      }, res);
+
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json(), { authenticated: false });
+    });
+  });
+
   describe('getSession and SESSION_SECRET handling', () => {
     it('throws CONFIG_ERROR when SESSION_SECRET is invalid or missing instead of returning null', () => {
       delete process.env.SESSION_SECRET;
@@ -564,6 +615,35 @@ describe('OAuth Session & Mobile-Safe Auth Flow', () => {
       assert.throws(() => {
         oauthSession.setSessionCookie(createMockRes(), { headers: {} }, 'bad-token', 0);
       });
+    });
+
+    it('includes explicit Expires GMT date on setSessionCookie and epoch Expires on clearSessionCookie', () => {
+      const beforeSec = Math.floor(Date.now() / 1000);
+      const setRes = createMockRes();
+      oauthSession.setSessionCookie(
+        setRes,
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } },
+        'persist-token',
+        3600
+      );
+      const afterSec = Math.ceil(Date.now() / 1000);
+
+      const setCookie = getSetCookies(setRes)[0];
+      assert.match(setCookie, /Max-Age=3540\b/);
+      const expiresMatch = setCookie.match(/;\s*Expires=([^;]+GMT)\b/);
+      assert.ok(expiresMatch, `Expected GMT Expires attribute in: ${setCookie}`);
+      const expiresEpochSec = Math.floor(Date.parse(expiresMatch[1]) / 1000);
+      assert.ok(Number.isFinite(expiresEpochSec));
+      assert.ok(expiresEpochSec >= beforeSec + 3540 && expiresEpochSec <= afterSec + 3540);
+
+      const clearRes = createMockRes();
+      oauthSession.clearSessionCookie(
+        clearRes,
+        { headers: { host: 'orbit.example.com', 'x-forwarded-proto': 'https' } }
+      );
+      const clearCookie = getSetCookies(clearRes)[0];
+      assert.match(clearCookie, /Max-Age=0\b/);
+      assert.match(clearCookie, /Expires=Thu, 01 Jan 1970 00:00:00 GMT\b/);
     });
   });
 

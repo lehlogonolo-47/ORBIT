@@ -349,9 +349,11 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 .bot-title { min-width: 0; flex: 1; }
 .bot-title strong { display: block; overflow: hidden; color: #35453b; font: 700 10px 'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif; text-overflow: ellipsis; white-space: nowrap; }
 .bot-title small { display: block; margin-top: 3px; color: #8d9991; font-size: 8px; }
-.bot-state { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 4px; background: #f0f3f1; color: #748179; font: 8px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; text-transform: uppercase; }
+.bot-state { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 4px; background: #f0f3f1; color: #748179; font: 8px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; text-transform: uppercase; white-space: nowrap; }
 .bot-state.running { background: #e8f5ed; color: #2f8155; }
 .bot-state.running::before { width: 5px; height: 5px; border-radius: 50%; background: #3ca66e; content: ''; }
+.bot-state.reconnecting { background: #fffbeb; color: #b45309; }
+.bot-state.reconnecting::before { width: 5px; height: 5px; border-radius: 50%; background: #f59e0b; content: ''; }
 .bot-state.stopped { background: #f0f3f1; color: #77837c; }
 .bot-card-details { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 12px 0 10px; padding: 9px 0; border-top: 1px solid #eff2ef; border-bottom: 1px solid #eff2ef; }
 .bot-detail span { display: block; margin-bottom: 4px; color: #9aa49d; font: 8px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; }
@@ -382,6 +384,15 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; jus
 .stepper output { min-width: 14px; color: #405348; font: 600 10px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; text-align: center; }
 .risk-warning { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; color: #8a7652; font-size: 8px; line-height: 1.5; }
 .risk-warning span { flex: 0 0 auto; color: #b68b43; font-weight: 700; }
+.risk-actions-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e9eeea; }
+.risk-save-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.risk-save-status { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid transparent; border-radius: 999px; font: 700 9px 'DM Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: .3px; text-transform: uppercase; white-space: nowrap; }
+.risk-save-status::before { width: 5px; height: 5px; border-radius: 50%; content: ''; }
+.risk-save-status.is-saved { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+.risk-save-status.is-saved::before { background: #059669; }
+.risk-save-status.is-dirty { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+.risk-save-status.is-dirty::before { background: #d97706; }
+.risk-save-hint { color: #70797e; font-size: 9px; line-height: 1.4; }
 
 .activity-section { margin-top: 24px; }
 .text-button { padding: 5px 0; border: 0; background: transparent; color: #819087; font-size: 9px; }
@@ -637,6 +648,7 @@ h2 { color: #282d30; }
 .risk-setting strong { color: #424a4f; font-size: 10px; }
 .risk-setting small { color: #70797e; font-size: 9px; }
 .stepper button { border-color: #d7dede; border-radius: 6px; color: #4d585d; }
+.risk-actions-row .button { min-height: 34px; padding: 0 14px; font-size: 11px; flex: 0 0 auto; }
 .activity-panel { border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: var(--shadow); }
 .activity-table-head { color: #737d82; }
 .activity-item { border-color: #edf0f0; }
@@ -733,6 +745,8 @@ h2 { color: #282d30; }
   .account-pick-actions { width: 100%; }
   .account-pick-actions .button { flex: 1 1 auto; width: 100%; }
   .risk-input { width: 112px; flex: 0 0 112px; }
+  .risk-actions-row { flex-direction: column; align-items: stretch; }
+  .risk-actions-row .button { width: 100%; min-height: 44px; }
   .hedge-barrier-pair { grid-template-columns: 1fr; }
   .modal-actions { flex-direction: column-reverse; }
   .modal-actions .button { width: 100%; }

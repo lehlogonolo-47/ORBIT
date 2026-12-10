@@ -76,11 +76,22 @@
     JPY: 0
   };
   const PRESET_STORAGE_KEY = 'orbit_bot_presets_v1';
+  const LAST_ACCOUNT_STORAGE_KEY = 'orbit_last_account_v1';
+  const RISK_CONTROLS_STORAGE_KEY = 'orbit_risk_controls_v1';
+  const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 25000];
   const Strategy = window.OrbitStrategy;
+  let riskSaveBtnTimer = null;
+  let riskControlsSavedAt = 0;
+  let sessionRestorePromise = null;
 
   const state = {
     authMode: '',
     oauthCallbackAttempted: false,
+    oauthInitInFlight: false,
+    sessionRestoreInFlight: false,
+    lastWakeCheckAt: 0,
+    sessionExpiresAt: 0,
+    sessionExpiryWarned: false,
     accounts: [],
     account: null,
     lastAccount: null,
@@ -88,7 +99,19 @@
     socket: null,
     publicSocket: null,
     publicPending: new Map(),
+    publicPingTimer: null,
     pingTimer: null,
+    pingWorker: null,
+    pingFailureCount: 0,
+    lastSocketActivityAt: 0,
+    reconnectTimer: null,
+    reconnectAttempts: 0,
+    reconnectInGrace: false,
+    pausedBotsForReconnect: [],
+    reconnectContractMeta: new Map(),
+    rateLimitUntil: 0,
+    consecutiveRateLimits: 0,
+    scanCache: new Map(),
     requestSequence: 0,
     pending: new Map(),
     bots: [],
@@ -155,6 +178,7 @@
       granularity: 0,
       indicators: { sma: false, ema: false, bb: false, rsi: false },
       theme: 'dark',
+      subscribedSymbol: '',
       subscriptionId: '',
       subscriptionSocket: null,
       feedSeq: 0,
@@ -364,6 +388,8 @@
     positionPlus: $('#position-plus'),
     positionLimit: $('#position-limit-value'),
     maxPositionsInput: $('#max-positions-input'),
+    saveRiskControlsBtn: $('#save-risk-controls-button'),
+    riskSaveStatus: $('#risk-save-status'),
     activity: $('#activity-list'),
     toastRegion: $('#toast-region'),
     historySection: $('#history-section'),
@@ -668,7 +694,7 @@
       kind === 'connecting' ? 'connected' : '';
     els.connectionDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
     els.sideStatusDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
-    els.disconnect.hidden = !state.connected && !state.connecting;
+    els.disconnect.hidden = !state.connected && !state.connecting && !state.reconnectInGrace;
     els.riskDot.className = `status-dot ${state.riskLocked ? 'error' : state.connected ? 'connected' : ''}`;
     const lockLabel = state.riskLockReason === 'loss_limit' ? 'Loss limit reached · bots stopped' :
       state.riskLockReason === 'take_profit' ? 'Take-profit target reached · bots stopped' :
@@ -693,6 +719,47 @@
 
   function getAccountId(account) {
     return account.account_id || account.id || account.loginid || '';
+  }
+
+  function loadSavedLastAccount() {
+    try {
+      const raw = localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const accountId = typeof parsed.accountId === 'string' ? parsed.accountId.trim() : '';
+      if (!accountId) return null;
+      return {
+        accountId,
+        type: parsed.type === 'demo' || parsed.type === 'real' ? parsed.type : '',
+        savedAt: Number(parsed.savedAt) || 0
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLastConnectedAccount(account) {
+    if (!account || typeof account !== 'object') return;
+    const accountId = getAccountId(account);
+    if (!accountId) return;
+    try {
+      localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify({
+        accountId,
+        type: getAccountType(account),
+        savedAt: Date.now()
+      }));
+    } catch {
+      // Ignore storage errors (e.g. private browsing)
+    }
+  }
+
+  function clearSavedLastAccount() {
+    try {
+      localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   function getAccountsFromResponse(payload) {
@@ -768,8 +835,23 @@
     els.oauthLogin.innerHTML = 'Connect on auth.deriv.com <span aria-hidden="true">→</span>';
   }
 
+  function cancelReconnectTimer() {
+    if (state.reconnectTimer) {
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+  }
+
   function resetExpiredOAuthSession() {
+    clearSavedLastAccount();
     state.authMode = '';
+    state.sessionExpiresAt = 0;
+    state.sessionExpiryWarned = false;
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
     state.accounts = [];
     state.lastAccount = null;
     els.accountSelect.replaceChildren();
@@ -777,6 +859,20 @@
     els.connectionForm.hidden = false;
     if (els.oauthLogout) els.oauthLogout.hidden = true;
     resetOAuthLoginButton();
+  }
+
+  async function syncOAuthSessionMeta() {
+    try {
+      const response = await fetch('/api/oauth/session', { credentials: 'same-origin' });
+      if (!response.ok) return;
+      const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
+      if (payload && payload.authenticated && Number.isFinite(Number(payload.expiresAt))) {
+        state.sessionExpiresAt = Number(payload.expiresAt);
+        state.sessionExpiryWarned = false;
+      }
+    } catch {
+      // Ignore transient session metadata errors
+    }
   }
 
   function formatOAuthDiagnosticsHint(diagnostics) {
@@ -821,125 +917,200 @@
   }
 
   async function initializeOAuth() {
-    const callbackUrl = new URL(window.location.href);
-    const oauthErrorParam = callbackUrl.searchParams.get('oauth_error');
-    const errorParam = callbackUrl.searchParams.get('error');
-    const errorDescription = callbackUrl.searchParams.get('error_description');
-    const code = callbackUrl.searchParams.get('code');
-    const returnedState = callbackUrl.searchParams.get('state');
-
-    const stripQuery = () => {
-      callbackUrl.search = '';
-      window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
-    };
-
-    if (oauthErrorParam) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      if (oauthErrorParam === 'not_configured') {
-        let diagDetail = 'missing or invalid OAuth environment variables';
-        try {
-          const cfgResp = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-          const cfg = await readJsonResponse(cfgResp, 'OAuth configuration could not be read.');
-          if (cfg && cfg.diagnostics) {
-            diagDetail = formatOAuthDiagnosticsHint(cfg.diagnostics);
-          }
-        } catch {
-          // Use fallback detail
-        }
-        if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${diagDetail}.`;
-        if (els.oauthLogin) els.oauthLogin.hidden = true;
-        showToast('Deriv OAuth sign-in is not configured on this server.', 'error');
-      } else {
-        showToast('Deriv OAuth sign-in could not be started. Please try again.', 'error');
-      }
-      return;
-    }
-
-    if (errorParam) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      const message = errorDescription
-        ? `Deriv authorization failed: ${errorDescription}`
-        : 'Deriv authorization was cancelled or denied.';
-      showToast(message, 'error');
-      logActivity('Authorization cancelled', message, 'error');
-      return;
-    }
-
-    if (code) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      try {
-        const response = await fetch('/api/oauth/exchange', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, state: returnedState || '' })
-        });
-        const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-        if (!response.ok) {
-          throw new Error((payload && payload.error) || 'Could not complete Deriv OAuth authorization.');
-        }
-        await loadOAuthAccounts();
-        showToast('Authorized via Deriv OAuth. Choose an account to connect.', 'success');
-        logActivity('Authorized', 'Deriv OAuth authorization completed.');
-      } catch (error) {
-        const message = error.message || 'Could not complete Deriv OAuth authorization.';
-        showToast(message, 'error');
-        logActivity('Authorization failed', message, 'error');
-      }
-      return;
-    }
-
-    if (returnedState) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      showToast('Deriv OAuth did not return an authorization code. Please try again.', 'error');
-      return;
-    }
-
+    state.oauthInitInFlight = true;
     try {
-      const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-      let config = null;
-      try {
-        config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
-      } catch {
-        // Non-JSON response (e.g., 404 HTML page from static server)
-      }
-      if (configResponse.status === 503) {
-        const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
-        if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${detail}.`;
-        if (els.oauthLogin) els.oauthLogin.hidden = true;
+      const callbackUrl = new URL(window.location.href);
+      const oauthErrorParam = callbackUrl.searchParams.get('oauth_error');
+      const errorParam = callbackUrl.searchParams.get('error');
+      const errorDescription = callbackUrl.searchParams.get('error_description');
+      const code = callbackUrl.searchParams.get('code');
+      const returnedState = callbackUrl.searchParams.get('state');
+
+      const stripQuery = () => {
+        callbackUrl.search = '';
+        window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
+      };
+
+      if (oauthErrorParam) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        if (oauthErrorParam === 'not_configured') {
+          let diagDetail = 'missing or invalid OAuth environment variables';
+          try {
+            const cfgResp = await fetch('/api/oauth/config', { credentials: 'same-origin' });
+            const cfg = await readJsonResponse(cfgResp, 'OAuth configuration could not be read.');
+            if (cfg && cfg.diagnostics) {
+              diagDetail = formatOAuthDiagnosticsHint(cfg.diagnostics);
+            }
+          } catch {
+            // Use fallback detail
+          }
+          if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${diagDetail}.`;
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          showToast('Deriv OAuth sign-in is not configured on this server.', 'error');
+        } else {
+          showToast('Deriv OAuth sign-in could not be started. Please try again.', 'error');
+        }
         return;
       }
-      if (!configResponse.ok || !config || !config.enabled) {
+
+      if (errorParam) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        const message = errorDescription
+          ? `Deriv authorization failed: ${errorDescription}`
+          : 'Deriv authorization was cancelled or denied.';
+        showToast(message, 'error');
+        logActivity('Authorization cancelled', message, 'error');
+        return;
+      }
+
+      if (code) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        try {
+          const response = await fetch('/api/oauth/exchange', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, state: returnedState || '' })
+          });
+          const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
+          if (!response.ok) {
+            throw new Error((payload && payload.error) || 'Could not complete Deriv OAuth authorization.');
+          }
+          const accounts = await loadOAuthAccounts();
+          syncOAuthSessionMeta().catch(() => {});
+          const saved = loadSavedLastAccount();
+          const matchedSaved = saved && accounts.find((account) => getAccountId(account) === saved.accountId);
+          if (matchedSaved) {
+            els.accountSelect.value = saved.accountId;
+            state.lastAccount = matchedSaved;
+            showToast('Authorized via Deriv OAuth. Reconnecting your account…', 'success');
+            logActivity('Authorized', 'Deriv OAuth authorization completed.');
+            await autoReconnectSavedAccount(accounts);
+          } else {
+            showToast('Authorized via Deriv OAuth. Choose an account to connect.', 'success');
+            logActivity('Authorized', 'Deriv OAuth authorization completed.');
+          }
+        } catch (error) {
+          const message = error.message || 'Could not complete Deriv OAuth authorization.';
+          showToast(message, 'error');
+          logActivity('Authorization failed', message, 'error');
+        }
+        return;
+      }
+
+      if (returnedState) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        showToast('Deriv OAuth did not return an authorization code. Please try again.', 'error');
+        return;
+      }
+
+      try {
+        const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
+        let config = null;
+        try {
+          config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
+        } catch {
+          // Non-JSON response (e.g., 404 HTML page from static server)
+        }
+        if (configResponse.status === 503) {
+          const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
+          if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${detail}.`;
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          return;
+        }
+        if (!configResponse.ok || !config || !config.enabled) {
+          if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          return;
+        }
+        if (els.oauthLogin) {
+          els.oauthLogin.hidden = false;
+          els.oauthLogin.href = config.startUrl || '/api/oauth/start';
+          resetOAuthLoginButton();
+        }
+        if (els.oauthHint) {
+          els.oauthHint.textContent = 'You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.';
+        }
+      } catch {
         if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
         if (els.oauthLogin) els.oauthLogin.hidden = true;
         return;
       }
-      if (els.oauthLogin) {
-        els.oauthLogin.hidden = false;
-        els.oauthLogin.href = config.startUrl || '/api/oauth/start';
-        resetOAuthLoginButton();
-      }
-      if (els.oauthHint) {
-        els.oauthHint.textContent = 'You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.';
-      }
-    } catch {
-      if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
-      if (els.oauthLogin) els.oauthLogin.hidden = true;
-      return;
-    }
 
-    try {
-      const sessionResponse = await fetch('/api/oauth/session', { credentials: 'same-origin' });
-      if (!sessionResponse.ok) return;
-      const payload = await readJsonResponse(sessionResponse, 'The OAuth service returned an unexpected response.');
-      if (payload && payload.authenticated) await loadOAuthAccounts();
-    } catch {
-      // Ignore transient session checks on startup
+      state.sessionRestoreInFlight = true;
+      try {
+        const restored = await restoreOAuthSessionWithRetry(3);
+        if (restored.authenticated && restored.accounts && restored.accounts.length) {
+          await autoReconnectSavedAccount(restored.accounts);
+        }
+      } finally {
+        state.sessionRestoreInFlight = false;
+      }
+    } finally {
+      state.oauthInitInFlight = false;
     }
+  }
+
+  async function restoreOAuthSessionWithRetry(maxAttempts = 3) {
+    if (sessionRestorePromise) return sessionRestorePromise;
+    const retryDelaysMs = [800, 1600];
+    sessionRestorePromise = (async () => {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          const sessionResponse = await fetch('/api/oauth/session', { credentials: 'same-origin' });
+          if (sessionResponse.status >= 500) {
+            throw new Error(`OAuth session check failed (${sessionResponse.status}).`);
+          }
+          if (!sessionResponse.ok) {
+            return { authenticated: false };
+          }
+          const payload = await readJsonResponse(sessionResponse, 'The OAuth service returned an unexpected response.');
+          if (!payload || !payload.authenticated) {
+            return { authenticated: false };
+          }
+          state.sessionExpiresAt = Number(payload.expiresAt) || 0;
+          state.sessionExpiryWarned = false;
+          const accounts = await loadOAuthAccounts();
+          return { authenticated: true, accounts };
+        } catch (error) {
+          if (error && error.status === 401) {
+            resetExpiredOAuthSession();
+            return { authenticated: false };
+          }
+          if (error && error.status && error.status < 500) {
+            return { authenticated: false };
+          }
+          if (attempt >= maxAttempts - 1) {
+            return { authenticated: false };
+          }
+          const delayMs = retryDelaysMs[attempt] || retryDelaysMs[retryDelaysMs.length - 1];
+          await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+        }
+      }
+      return { authenticated: false };
+    })();
+    try {
+      return await sessionRestorePromise;
+    } finally {
+      sessionRestorePromise = null;
+    }
+  }
+
+  async function autoReconnectSavedAccount(accounts) {
+    const saved = loadSavedLastAccount();
+    if (!saved || !saved.accountId || !Array.isArray(accounts) || !accounts.length) {
+      return false;
+    }
+    const matchedAccount = accounts.find((account) => getAccountId(account) === saved.accountId);
+    if (!matchedAccount) return false;
+    els.accountSelect.value = saved.accountId;
+    state.lastAccount = matchedAccount;
+    await connectAccount({ skipRealConfirm: true, autoResume: true });
+    return true;
   }
 
   async function signOutOAuth() {
@@ -950,7 +1121,15 @@
       });
       const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
       if (!response.ok) throw new Error((payload && payload.error) || 'Could not sign out.');
+      clearSavedLastAccount();
       state.authMode = '';
+      state.sessionExpiresAt = 0;
+      state.sessionExpiryWarned = false;
+      cancelReconnectTimer();
+      state.reconnectInGrace = false;
+      state.reconnectAttempts = 0;
+      state.pausedBotsForReconnect = [];
+      state.reconnectContractMeta.clear();
       state.accounts = [];
       state.lastAccount = null;
       els.accountSelect.replaceChildren();
@@ -999,17 +1178,86 @@
       window.clearInterval(state.pingTimer);
       state.pingTimer = null;
     }
+    if (state.pingWorker) {
+      try {
+        state.pingWorker.postMessage({ type: 'stop' });
+        state.pingWorker.terminate();
+      } catch {
+        // Ignore worker cleanup errors
+      }
+      state.pingWorker = null;
+    }
   }
 
   function startPingTimer(socket) {
     stopPingTimer();
-    state.pingTimer = window.setInterval(() => {
+    state.pingFailureCount = 0;
+    state.lastSocketActivityAt = Date.now();
+
+    const sendHeartbeat = () => {
       if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) {
         stopPingTimer();
         return;
       }
-      socketRequest({ ping: 1 }).catch(() => {});
-    }, 25000);
+      if (state.sessionExpiresAt > 0 && !state.sessionExpiryWarned) {
+        const remainingMs = state.sessionExpiresAt - Date.now();
+        if (remainingMs > 0 && remainingMs <= 10 * 60 * 1000) {
+          state.sessionExpiryWarned = true;
+          showToast('Your Deriv authorization expires in under 10 minutes. Finish active bots and sign in again soon.', '');
+          logActivity('Session expiring soon', 'Deriv OAuth authorization expires in under 10 minutes. Finish active bots and sign in again soon.', 'error');
+        }
+      }
+      if (state.lastSocketActivityAt > 0 && (Date.now() - state.lastSocketActivityAt) > 65000) {
+        logActivity('Connection went silent', 'Connection went silent — reconnecting…', 'error');
+        try { socket.close(4000, 'Heartbeat stale'); } catch {}
+        return;
+      }
+      socketRequest({ ping: 1 }, 8000)
+        .then(() => {
+          if (state.socket === socket) {
+            state.pingFailureCount = 0;
+            state.lastSocketActivityAt = Date.now();
+          }
+        })
+        .catch(() => {
+          if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+          state.pingFailureCount += 1;
+          if (state.pingFailureCount >= 2) {
+            logActivity('Connection unresponsive', 'Heartbeat timed out — reconnecting automatically…', 'error');
+            try { socket.close(4000, 'Heartbeat timeout'); } catch {}
+          }
+        });
+    };
+
+    const startFallbackInterval = () => {
+      if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      if (!state.pingTimer) {
+        state.pingTimer = window.setInterval(sendHeartbeat, 20000);
+      }
+    };
+
+    if (typeof Worker !== 'undefined') {
+      try {
+        const worker = new Worker('./heartbeat-worker.js');
+        state.pingWorker = worker;
+        worker.onmessage = (event) => {
+          if (state.pingWorker !== worker) return;
+          if (event.data && event.data.type === 'tick') sendHeartbeat();
+        };
+        worker.onerror = () => {
+          if (state.pingWorker === worker) {
+            try { worker.terminate(); } catch {}
+            state.pingWorker = null;
+          }
+          startFallbackInterval();
+        };
+        worker.postMessage({ type: 'start', intervalMs: 20000 });
+        return;
+      } catch {
+        state.pingWorker = null;
+      }
+    }
+    startFallbackInterval();
   }
 
   function clearPending(error) {
@@ -1017,13 +1265,31 @@
     state.pending.clear();
   }
 
+  function isRateLimitError(error) {
+    return Boolean(error && (error.code === 'RateLimit' || /rate\s*limit/i.test(String(error.message || ''))));
+  }
+
   function parseSocketMessage(event) {
+    state.lastSocketActivityAt = Date.now();
+    state.pingFailureCount = 0;
     let message;
     try {
       message = JSON.parse(event.data);
     } catch {
       logActivity('Invalid response', 'Deriv sent a response that could not be read.', 'error');
       return;
+    }
+
+    if (message.error) {
+      if (isRateLimitError(message.error)) {
+        state.consecutiveRateLimits = (state.consecutiveRateLimits || 0) + 1;
+        state.rateLimitUntil = Math.max(
+          state.rateLimitUntil || 0,
+          Date.now() + Math.min(25000, 6000 * state.consecutiveRateLimits)
+        );
+      }
+    } else if (message.msg_type === 'proposal' || message.msg_type === 'buy') {
+      state.consecutiveRateLimits = 0;
     }
 
     const handledByPending = Boolean(message.req_id && state.pending.has(message.req_id));
@@ -1976,12 +2242,13 @@
     }
   }
 
-  async function forgetDTraderSubscription() {
+  async function forgetDTraderSubscription(overrideSymbol = '') {
     const prevId = state.dt.subscriptionId;
     const prevSock = state.dt.subscriptionSocket;
-    const prevSymbol = state.dt.symbol;
+    const prevSymbol = overrideSymbol || state.dt.subscribedSymbol || state.dt.symbol;
     state.dt.subscriptionId = '';
     state.dt.subscriptionSocket = null;
+    state.dt.subscribedSymbol = '';
     if (!prevId || !prevSock || prevSock.readyState !== WebSocket.OPEN) return;
     const payload = { forget: prevId, req_id: ++state.requestSequence };
     try {
@@ -2033,7 +2300,7 @@
       const activeSocket = usePrivate ? state.socket : await ensurePublicSocket();
       if (seq !== state.dt.feedSeq) return;
 
-      // Avoid AlreadySubscribed if botTickStreams already subscribed on private socket
+      // Avoid AlreadySubscribed if botTickStreams or live monitor already subscribed on private socket
       if (usePrivate && granularity === 0) {
         const botStream = state.botTickStreams.get(symbol);
         if (botStream && botStream.subscriptionId) {
@@ -2042,15 +2309,34 @@
           await socketRequest({ forget: botSubId }).catch(() => {});
           if (seq !== state.dt.feedSeq) return;
         }
+        if (state.blmFeedSubId && state.blmFeedSymbol === symbol && state.blmFeedSocket === state.socket) {
+          const blmSubId = state.blmFeedSubId;
+          state.blmFeedSubId = '';
+          state.blmFeedSocket = null;
+          await socketRequest({ forget: blmSubId }).catch(() => {});
+          if (seq !== state.dt.feedSeq) return;
+        }
       }
 
-      const payload = granularity === 0
-        ? { ticks_history: symbol, count: 200, end: 'latest', style: 'ticks', subscribe: 1 }
-        : { ticks_history: symbol, count: 150, end: 'latest', style: 'candles', granularity, subscribe: 1 };
+      const basePayload = granularity === 0
+        ? { ticks_history: symbol, count: 200, end: 'latest', style: 'ticks' }
+        : { ticks_history: symbol, count: 150, end: 'latest', style: 'candles', granularity };
+      const payload = { ...basePayload, subscribe: 1 };
 
-      const response = usePrivate
-        ? await socketRequest(payload)
-        : await publicRequest(payload);
+      let response;
+      try {
+        response = usePrivate
+          ? await socketRequest(payload)
+          : await publicRequest(payload);
+      } catch (subErr) {
+        const isAlreadySub = Boolean(
+          subErr && (subErr.code === 'AlreadySubscribed' || /already\s*subscribed/i.test(subErr.message || ''))
+        );
+        if (!isAlreadySub) throw subErr;
+        response = usePrivate
+          ? await socketRequest(basePayload)
+          : await publicRequest(basePayload);
+      }
 
       if (seq !== state.dt.feedSeq) {
         const staleSub = response && response.subscription && response.subscription.id;
@@ -2065,6 +2351,7 @@
       const subId = response && response.subscription && response.subscription.id;
       state.dt.subscriptionId = subId || '';
       state.dt.subscriptionSocket = activeSocket;
+      state.dt.subscribedSymbol = subId ? symbol : '';
 
       if (granularity === 0) {
         const history = response && response.history;
@@ -2214,6 +2501,9 @@
 
   async function connectAccount(options = {}) {
     const preserveSessionRisk = Boolean(options && options.preserveSessionRisk === true);
+    const skipRealConfirm = Boolean(options && options.skipRealConfirm === true);
+    const autoResume = Boolean(options && options.autoResume === true);
+    const silentErrors = Boolean(options && options.silentErrors === true);
     if (state.connecting || state.connected || connectPromptOpen) return;
     const account = selectedAccount();
     if (!account) {
@@ -2221,7 +2511,7 @@
       return;
     }
     const type = getAccountType(account);
-    if (type === 'real') {
+    if (type === 'real' && !skipRealConfirm) {
       connectPromptOpen = true;
       els.connect.disabled = true;
       let accepted = false;
@@ -2260,39 +2550,237 @@
       await openSocket(url, type, { preserveSessionRisk });
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv connection request timed out. Try again.' : error.message;
-      if (state.authMode === 'oauth' && error && error.status === 401) {
+      const isUnauthorized = Boolean(state.authMode === 'oauth' && error && error.status === 401);
+      if (isUnauthorized) {
         resetExpiredOAuthSession();
       }
-      showToast(message, 'error');
+      if (!silentErrors || isUnauthorized) {
+        showToast(message, 'error');
+      }
       logActivity('Connection failed', message, 'error');
       state.connecting = false;
       state.account = null;
-      setConnectionState('error', state.authMode ? 'Connection failed' : 'Not connected');
+      if (autoResume && state.authMode === 'oauth' && !state.manualDisconnect && !isUnauthorized) {
+        state.reconnectInGrace = true;
+        scheduleAutoReconnect(false);
+      } else {
+        setConnectionState('error', state.authMode ? 'Connection failed' : 'Not connected');
+      }
     } finally {
       els.connect.disabled = false;
       els.connect.innerHTML = 'Connect account <span aria-hidden="true">→</span>';
     }
   }
 
+  function scheduleAutoReconnect(resetAttempts = false) {
+    if (state.manualDisconnect || state.authMode !== 'oauth' || !(state.account || state.lastAccount)) {
+      return;
+    }
+    if (resetAttempts) {
+      state.reconnectAttempts = 0;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      cancelReconnectTimer();
+      setConnectionState('connecting', 'Offline · waiting for network…');
+      return;
+    }
+    if (state.reconnectAttempts >= RECONNECT_DELAYS_MS.length) {
+      cancelReconnectTimer();
+      state.reconnectInGrace = false;
+      state.pausedBotsForReconnect = [];
+      state.reconnectContractMeta.clear();
+      handleDisconnect('Could not reconnect to Deriv after multiple attempts. Bots were stopped.');
+      showToast('Connection to Deriv was lost. Click Connect account to resume.', 'error');
+      return;
+    }
+    const baseDelay = RECONNECT_DELAYS_MS[state.reconnectAttempts];
+    const jitter = Math.floor(Math.random() * 350);
+    setConnectionState('connecting', `Reconnecting… (${state.reconnectAttempts + 1}/${RECONNECT_DELAYS_MS.length})`);
+    cancelReconnectTimer();
+    state.reconnectTimer = window.setTimeout(() => {
+      state.reconnectTimer = null;
+      maybeAutoReconnect();
+    }, baseDelay + jitter);
+  }
+
+  function beginGracefulReconnect(closeCode = 0, closeReason = '') {
+    stopPingTimer();
+    state.lastAccount = state.account || state.lastAccount;
+    for (const bot of state.bots) {
+      if (bot.status === 'running') {
+        if (!state.pausedBotsForReconnect.includes(bot.id)) {
+          state.pausedBotsForReconnect.push(bot.id);
+        }
+        bot.runId = (bot.runId || 0) + 1;
+        clearBotRuntimeState(bot);
+        bot.status = 'reconnecting';
+        bot.liveStatusText = 'Reconnecting…';
+        bot.pendingOrders = 0;
+        bot.pendingLegs = { A: 0, B: 0 };
+        bot.pairOpening = false;
+        bot.starting = false;
+      }
+    }
+    for (const [id, rec] of state.contracts.entries()) {
+      if (rec && !rec.settled) {
+        state.reconnectContractMeta.set(String(id), {
+          botId: rec.botId || null,
+          leg: rec.leg || null,
+          legLabel: rec.legLabel || '',
+          stake: rec.stake,
+          contractType: rec.contractType || '',
+          symbol: rec.symbol || '',
+          trackPnl: Boolean(rec.trackPnl),
+          cycleId: rec.cycleId || null
+        });
+      }
+    }
+    const wasInGrace = state.reconnectInGrace;
+    state.connected = false;
+    state.connecting = false;
+    state.sessionReady = false;
+    state.socket = null;
+    state.reconnectInGrace = true;
+    state.pendingPurchases = 0;
+    state.botTickStreams.clear();
+    state.scanCache.clear();
+    state.dt.subscribedSymbol = '';
+    state.dt.subscriptionId = '';
+    state.dt.subscriptionSocket = null;
+    state.blmFeedSubId = '';
+    state.blmFeedSocket = null;
+    els.connectedSummary.hidden = false;
+    els.accountPick.hidden = true;
+    els.connectionForm.hidden = true;
+    const detail = closeCode ? ` (code ${closeCode}${closeReason ? `: ${closeReason}` : ''})` : '';
+    logActivity('Connection interrupted', `Deriv WebSocket dropped${detail}. Reconnecting automatically…`, 'error');
+    setConnectionState('connecting', 'Reconnecting…');
+    if (els.disconnect) els.disconnect.hidden = false;
+    renderBots();
+    updateSummary();
+    scheduleAutoReconnect(!wasInGrace);
+  }
+
+  function resumePausedBotsAfterReconnect() {
+    const idsToResume = state.pausedBotsForReconnect.slice();
+    state.pausedBotsForReconnect = [];
+    if (!idsToResume.length) return 0;
+
+    if (state.riskLocked || !state.connected || !state.sessionReady) {
+      for (const id of idsToResume) {
+        const bot = state.bots.find((b) => b.id === id);
+        if (!bot || bot.status !== 'reconnecting') continue;
+        bot.status = 'stopped';
+        bot.stopReason = state.riskLocked ? 'Paused by safety lock' : 'Connection closed';
+        bot.stopDetail = state.riskLocked
+          ? 'Bot was not auto-resumed because an order was unconfirmed during disconnect. Verify positions and unlock first.'
+          : 'Could not resume bot after reconnect.';
+        bot.stopSeverity = 'warning';
+        bot.liveStatusText = bot.stopReason;
+      }
+      renderBots();
+      updateSummary();
+      return 0;
+    }
+
+    let resumed = 0;
+    const riskBlocked = checkSessionRiskGuard(false);
+    for (const id of idsToResume) {
+      const bot = state.bots.find((b) => b.id === id);
+      if (!bot || bot.status !== 'reconnecting') continue;
+
+      const marketInfo = state.symbols.find((s) => s.symbol === bot.symbol);
+      const marketClosed = marketInfo && marketInfo.exchangeOpen === false;
+      const maxTradesReached = Boolean(bot.maxTrades && (bot.runTrades || 0) >= bot.maxTrades);
+
+      if (riskBlocked || state.riskLocked || marketClosed || maxTradesReached) {
+        bot.status = 'stopped';
+        if (riskBlocked || state.riskLocked) {
+          bot.stopReason = bot.stopReason || 'Risk limit reached';
+          bot.stopDetail = bot.stopDetail || 'Bot was not auto-resumed because a session risk guard was triggered.';
+          bot.stopSeverity = bot.stopSeverity || 'warning';
+        } else if (marketClosed) {
+          bot.stopReason = 'Market closed';
+          bot.stopDetail = `Bot was not auto-resumed because ${bot.symbolName || bot.symbol} is currently closed.`;
+          bot.stopSeverity = 'warning';
+        } else {
+          const doneCount = bot.runTrades || 0;
+          bot.stopReason = `Completed ${doneCount} / ${bot.maxTrades} trades`;
+          bot.stopDetail = `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`;
+          bot.stopSeverity = 'success';
+        }
+        bot.liveStatusText = bot.stopReason;
+        continue;
+      }
+
+      bot.status = 'running';
+      bot.stopReason = '';
+      bot.stopDetail = '';
+      bot.stopSeverity = 'neutral';
+      bot.liveStatusText = 'Running';
+      bot.runId = (bot.runId || 0) + 1;
+      if (bot.entryTrigger !== 'immediate' || bot.hedgeCycle === 'gap_lock') {
+        ensureBotTickStream(bot.symbol);
+      }
+      if (bot.openPositions === 0 && bot.pendingOrders === 0) {
+        launchBotCycle(bot, bot.runId);
+      } else if (bot.tradeMode === 'hedge' && bot.hedgeCycle === 'rolling') {
+        const batchCount = bot.batchCount || 1;
+        if ((bot.legsOpen.A || 0) < batchCount) maintainRollingDualLeg(bot, 'A', bot.runId);
+        if ((bot.legsOpen.B || 0) < batchCount) maintainRollingDualLeg(bot, 'B', bot.runId);
+      }
+      resumed += 1;
+    }
+    renderBots();
+    updateSummary();
+    return resumed;
+  }
+
   async function maybeAutoReconnect() {
-    if (state.reconnecting || state.connecting || state.manualDisconnect) return;
+    if (state.reconnecting || state.connecting || state.manualDisconnect || connectPromptOpen) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const targetAccount = state.account || state.lastAccount;
+    let targetAccount = state.account || state.lastAccount;
+    if (!targetAccount && state.authMode === 'oauth' && state.accounts.length) {
+      const saved = loadSavedLastAccount();
+      if (saved && saved.accountId) {
+        targetAccount = state.accounts.find((account) => getAccountId(account) === saved.accountId) || null;
+        if (targetAccount) {
+          state.lastAccount = targetAccount;
+          els.accountSelect.value = saved.accountId;
+        }
+      }
+    }
     if (!targetAccount) return;
-    if (state.socket && state.socket.readyState === WebSocket.OPEN && state.connected) return;
     if (state.authMode !== 'oauth') return;
 
+    const sock = state.socket;
+    if (sock && sock.readyState === WebSocket.OPEN && state.connected) {
+      socketRequest({ ping: 1 }, 6000).catch(() => {
+        if (state.socket === sock && state.connected) {
+          try { sock.close(4000, 'Resume check failed'); } catch {}
+        }
+      });
+      return;
+    }
+
+    if (state.connected) {
+      beginGracefulReconnect(1006, 'Connection interrupted while inactive');
+      return;
+    }
+
+    cancelReconnectTimer();
     const targetAccountId = getAccountId(targetAccount);
     const preserveSessionRisk = Boolean(state.connectedAccountId && targetAccountId === state.connectedAccountId);
 
-    if (state.connected) {
-      handleDisconnect('Connection interrupted while inactive.');
-    }
+    state.reconnectAttempts += 1;
+    const statusLabel = state.reconnectInGrace
+      ? `Reconnecting… (${Math.min(state.reconnectAttempts, RECONNECT_DELAYS_MS.length)}/${RECONNECT_DELAYS_MS.length})`
+      : 'Reconnecting…';
 
     state.reconnecting = true;
     state.account = targetAccount;
     state.connecting = true;
-    setConnectionState('connecting', 'Reconnecting…');
+    setConnectionState('connecting', statusLabel);
     try {
       const accountId = encodeURIComponent(targetAccountId);
       const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`);
@@ -2300,21 +2788,90 @@
       if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
         throw new Error('Deriv returned an unexpected WebSocket URL while reconnecting.');
       }
+      if (state.manualDisconnect) {
+        state.connecting = false;
+        return;
+      }
       await openSocket(url, getAccountType(targetAccount), { preserveSessionRisk });
-      logActivity('Reconnected', `Restored connection for ${targetAccountId}.`);
-      showToast('Deriv connection restored.', 'success');
+      if (state.manualDisconnect) {
+        if (state.socket) {
+          try { state.socket.close(); } catch {}
+        }
+        handleDisconnect('Disconnected by user.');
+        return;
+      }
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      cancelReconnectTimer();
+      state.reconnectAttempts = 0;
+      state.reconnectInGrace = false;
+      const resumed = resumePausedBotsAfterReconnect();
+      state.reconnectContractMeta.clear();
+      if (state.sessionReady) {
+        logActivity('Reconnected', `Restored connection for ${targetAccountId}.${resumed > 0 ? ` Resumed ${resumed} bot${resumed === 1 ? '' : 's'}.` : ''}`);
+        showToast(
+          resumed > 0
+            ? `Deriv connection restored. Resumed ${resumed} bot${resumed === 1 ? '' : 's'}.`
+            : 'Deriv connection restored.',
+          'success'
+        );
+      }
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv reconnection timed out.' : error.message;
-      if (state.authMode === 'oauth' && error && error.status === 401) {
-        resetExpiredOAuthSession();
-        showToast(message, 'error');
-      }
-      logActivity('Reconnect failed', message, 'error');
       state.connecting = false;
-      state.account = null;
-      setConnectionState('error', state.authMode ? 'Reconnect failed' : 'Not connected');
+      if (state.authMode === 'oauth' && error && error.status === 401) {
+        cancelReconnectTimer();
+        state.reconnectInGrace = false;
+        state.pausedBotsForReconnect = [];
+        state.reconnectContractMeta.clear();
+        handleDisconnect('Your Deriv authorization expired. Please sign in again.');
+        resetExpiredOAuthSession();
+        showToast('Your Deriv authorization expired. Please sign in again on auth.deriv.com.', 'error');
+      } else {
+        logActivity('Reconnect attempt failed', message, 'error');
+        if (state.reconnectInGrace) {
+          state.account = targetAccount;
+          scheduleAutoReconnect(false);
+        } else {
+          state.account = null;
+          setConnectionState('error', state.authMode ? 'Reconnect failed' : 'Not connected');
+        }
+      }
     } finally {
       state.reconnecting = false;
+    }
+  }
+
+  async function handleBrowserWake({ throttleMs = 0 } = {}) {
+    if (state.manualDisconnect) return;
+    const now = Date.now();
+    if (throttleMs > 0 && now - state.lastWakeCheckAt < throttleMs) return;
+    state.lastWakeCheckAt = now;
+
+    if (state.connected || state.reconnectInGrace || state.lastAccount) {
+      await maybeAutoReconnect();
+      return;
+    }
+
+    if (state.oauthInitInFlight || state.sessionRestoreInFlight || connectPromptOpen) return;
+
+    if (!state.connecting && !state.reconnecting && !state.authMode && loadSavedLastAccount()) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      state.sessionRestoreInFlight = true;
+      try {
+        const restored = await restoreOAuthSessionWithRetry(2);
+        if (restored.authenticated && restored.accounts && restored.accounts.length) {
+          await autoReconnectSavedAccount(restored.accounts);
+        }
+      } finally {
+        state.sessionRestoreInFlight = false;
+      }
+      return;
+    }
+
+    if (state.authMode === 'oauth' && !state.connected && !state.connecting && !state.reconnecting && !state.manualDisconnect && loadSavedLastAccount()) {
+      await autoReconnectSavedAccount(state.accounts);
     }
   }
 
@@ -2351,6 +2908,9 @@
           state.consecutiveLosses = 0;
         }
         state.connectedAccountId = accountId;
+        if (state.authMode === 'oauth' && state.account && !state.manualDisconnect) {
+          saveLastConnectedAccount(state.account);
+        }
         renderRiskLockBanner();
         state.openPositions = 0;
         state.currency = accountCurrency(state.account);
@@ -2360,7 +2920,7 @@
         $('#connected-account-name').textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account connected`;
         $('#connected-account-detail').textContent = `${accountId}${state.currency ? ` · ${state.currency}` : ''}`;
         els.accountLabel.textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account · ${accountId}`;
-        els.lossLimit.value = String(state.lossLimit);
+        syncRiskControlInputsFromState();
         updateCurrencyLabels();
         setConnectionState(accountType, 'Connected');
         logActivity('Connected', `${accountType === 'demo' ? 'Demo' : 'Real'} account ${accountId}.`);
@@ -2383,11 +2943,13 @@
           reject(new Error('Could not establish the Deriv WebSocket. Check your App ID, account access, and connection.'));
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         window.clearTimeout(timeout);
         if (state.socket !== socket) return;
         stopPingTimer();
         clearPending(new Error('Deriv connection closed.'));
+        const closeCode = event && typeof event.code === 'number' ? event.code : 0;
+        const closeReason = event && event.reason ? String(event.reason) : '';
         if (state.connecting && !state.connected) {
           if (!settled) {
             settled = true;
@@ -2395,7 +2957,15 @@
           }
           return;
         }
-        if (state.connected) handleDisconnect(state.manualDisconnect ? 'Disconnected by user.' : 'Connection closed. Bots were stopped.');
+        if (state.connected) {
+          if (state.manualDisconnect) {
+            handleDisconnect('Disconnected by user.');
+          } else if (state.authMode === 'oauth' && (state.account || state.lastAccount)) {
+            beginGracefulReconnect(closeCode, closeReason);
+          } else {
+            handleDisconnect('Connection closed. Bots were stopped.');
+          }
+        }
       };
     });
   }
@@ -2455,34 +3025,83 @@
       if (state.socket !== connection || !state.connected) return;
       const contracts = portfolioResponse.portfolio && portfolioResponse.portfolio.contracts;
       if (!Array.isArray(contracts)) throw new Error('Deriv returned an unexpected portfolio response.');
+      const portfolioIds = new Set(
+        contracts.filter((c) => c && c.contract_id).map((c) => String(c.contract_id))
+      );
+      for (const [existingId, existingRec] of state.contracts.entries()) {
+        if (existingRec && !existingRec.settled && !portfolioIds.has(existingId)) {
+          state.contracts.delete(existingId);
+        }
+      }
+      for (const bot of state.bots) {
+        bot.openPositions = 0;
+        bot.legsOpen = { A: 0, B: 0 };
+      }
       state.openPositions = 0;
+      const watchTargets = [];
       for (const contract of contracts) {
         if (!contract.contract_id) continue;
         const id = String(contract.contract_id);
-        if (!state.contracts.has(id)) {
+        const meta = state.reconnectContractMeta.get(id);
+        const existing = state.contracts.get(id);
+        if (meta) {
           state.contracts.set(id, {
-            botId: null,
+            ...(existing || {}),
+            botId: meta.botId,
+            leg: meta.leg,
+            legLabel: meta.legLabel,
+            trackPnl: meta.trackPnl,
+            cycleId: meta.cycleId,
             settled: false,
-            trackPnl: false,
-            contractType: contract.contract_type || 'Contract',
-            symbol: contract.underlying || contract.underlying_symbol || '',
-            symbolName: contract.underlying || contract.underlying_symbol || 'Existing position',
-            stake: Number(contract.buy_price) || 0,
-            profit: Number(contract.profit) || 0,
-            status: contract.status || 'Open',
-            existing: true
+            contractType: contract.contract_type || (existing && existing.contractType) || meta.contractType || 'Contract',
+            symbol: contract.underlying || contract.underlying_symbol || (existing && existing.symbol) || meta.symbol || '',
+            symbolName: contract.underlying || contract.underlying_symbol || (existing && existing.symbolName) || meta.symbol || 'Existing position',
+            stake: Number(contract.buy_price) || (existing && existing.stake) || meta.stake || 0,
+            profit: Number(contract.profit) || (existing && existing.profit) || 0,
+            status: contract.status || (existing && existing.status) || 'Open',
+            existing: !meta.trackPnl,
+            subscriptionId: ''
           });
           state.openPositions += 1;
+          if (meta.botId) {
+            const ownerBot = state.bots.find((b) => b.id === meta.botId);
+            if (ownerBot) {
+              ownerBot.openPositions += 1;
+              if (meta.leg === 'A' || meta.leg === 'B') {
+                ownerBot.legsOpen[meta.leg] = (ownerBot.legsOpen[meta.leg] || 0) + 1;
+              }
+            }
+          }
+          watchTargets.push({ contractId: contract.contract_id, botId: meta.botId });
+        } else if (!existing || !existing.settled) {
+          if (!existing) {
+            state.contracts.set(id, {
+              botId: null,
+              settled: false,
+              trackPnl: false,
+              contractType: contract.contract_type || 'Contract',
+              symbol: contract.underlying || contract.underlying_symbol || '',
+              symbolName: contract.underlying || contract.underlying_symbol || 'Existing position',
+              stake: Number(contract.buy_price) || 0,
+              profit: Number(contract.profit) || 0,
+              status: contract.status || 'Open',
+              existing: true,
+              subscriptionId: ''
+            });
+          } else {
+            existing.subscriptionId = '';
+          }
+          state.openPositions += 1;
+          watchTargets.push({ contractId: contract.contract_id, botId: existing && existing.botId ? existing.botId : null });
         }
       }
-      for (const contract of contracts) {
+      for (const target of watchTargets) {
         if (state.socket !== connection || !state.connected) return;
-        if (!contract.contract_id) continue;
         try {
-          await watchContract(contract.contract_id, null);
+          await watchContract(target.contractId, target.botId);
         } catch (error) {
           if (state.socket !== connection || !state.connected) return;
-          logActivity('Position sync warning', `Contract #${contract.contract_id}: ${error.message}`, 'error');
+          logActivity('Position sync warning', `Contract #${target.contractId}: ${error.message}`, 'error');
         }
       }
       if (state.socket !== connection || !state.connected) return;
@@ -2528,6 +3147,10 @@
       subscribeDTraderFeed();
       loadDTraderContracts(state.dt.symbol);
     }
+    if (state.liveMonitorBotId) {
+      const blmBot = state.bots.find((b) => b.id === state.liveMonitorBotId);
+      if (blmBot) subscribeBotLiveChartFeed(blmBot.symbol);
+    }
     scheduleDTraderQuote();
     syncDerivProfitTable(true).catch(() => {});
   }
@@ -2540,7 +3163,26 @@
     return requestPublicData({ active_symbols: 'brief' }, 'active_symbols');
   }
 
+  function stopPublicPingTimer() {
+    if (state.publicPingTimer) {
+      window.clearInterval(state.publicPingTimer);
+      state.publicPingTimer = null;
+    }
+  }
+
+  function startPublicPingTimer(sock) {
+    stopPublicPingTimer();
+    state.publicPingTimer = window.setInterval(() => {
+      if (state.publicSocket !== sock || sock.readyState !== WebSocket.OPEN) {
+        stopPublicPingTimer();
+        return;
+      }
+      publicRequest({ ping: 1 }, 8000).catch(() => {});
+    }, 45000);
+  }
+
   function closePublicSocket(reason = 'Public market-data connection closed.') {
+    stopPublicPingTimer();
     if (state.publicSocket) {
       const sock = state.publicSocket;
       state.publicSocket = null;
@@ -2595,6 +3237,7 @@
         settled = true;
         window.clearTimeout(timeout);
         if (state.publicSocket === socket && socket.readyState === WebSocket.OPEN) {
+          startPublicPingTimer(socket);
           resolve(socket);
         } else {
           try { socket.close(); } catch { /* ignore */ }
@@ -2653,6 +3296,7 @@
       socket.onclose = () => {
         window.clearTimeout(timeout);
         if (state.publicSocket === socket) {
+          stopPublicPingTimer();
           state.publicSocket = null;
           publicSocketPromise = null;
         }
@@ -3077,13 +3721,19 @@
     };
   }
 
-  const PROPOSAL_PACE_MS = 280;
+  const PROPOSAL_PACE_MS = 650;
+  const PROPOSAL_WINDOW_MS = 60000;
+  const PROPOSAL_WINDOW_MAX = 22;
   let proposalQueueChain = Promise.resolve();
   let lastProposalSentAt = 0;
+  const proposalSendTimestamps = [];
 
-  async function requestProposalWithRetry(plan, retries = 1) {
+  async function requestProposalWithRetry(plan, retries = 2) {
     const req = proposalRequest(plan);
     for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+        throw new Error('Deriv connection is not open.');
+      }
       let release;
       const prev = proposalQueueChain;
       proposalQueueChain = new Promise((resolve) => {
@@ -3091,23 +3741,45 @@
       });
       await prev;
       try {
-        const elapsed = Date.now() - lastProposalSentAt;
-        if (elapsed < PROPOSAL_PACE_MS) {
-          await sleep(PROPOSAL_PACE_MS - elapsed);
+        if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+          throw new Error('Deriv connection is not open.');
         }
-        lastProposalSentAt = Date.now();
+        const now = Date.now();
+        while (proposalSendTimestamps.length && proposalSendTimestamps[0] <= now - PROPOSAL_WINDOW_MS) {
+          proposalSendTimestamps.shift();
+        }
+        let waitUntil = Math.max(lastProposalSentAt + PROPOSAL_PACE_MS, state.rateLimitUntil || 0);
+        if (proposalSendTimestamps.length >= PROPOSAL_WINDOW_MAX) {
+          waitUntil = Math.max(waitUntil, proposalSendTimestamps[0] + PROPOSAL_WINDOW_MS + 150);
+        }
+        const waitMs = waitUntil - now;
+        if (waitMs > 0) {
+          await sleep(waitMs);
+        }
+        if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+          throw new Error('Deriv connection is not open.');
+        }
+        const sentAt = Date.now();
+        while (proposalSendTimestamps.length && proposalSendTimestamps[0] <= sentAt - PROPOSAL_WINDOW_MS) {
+          proposalSendTimestamps.shift();
+        }
+        proposalSendTimestamps.push(sentAt);
+        lastProposalSentAt = sentAt;
       } finally {
         release();
       }
       try {
         return await socketRequest(req);
       } catch (error) {
-        const isRateLimit = Boolean(
-          error && (error.code === 'RateLimit' || /rate\s*limit/i.test(error.message || ''))
-        );
-        if (isRateLimit && attempt < retries) {
-          await sleep(600);
-          continue;
+        if (isRateLimitError(error)) {
+          state.rateLimitUntil = Math.max(state.rateLimitUntil || 0, Date.now() + 6000 * (attempt + 1));
+          if (attempt < retries) {
+            await sleep(4000 * (attempt + 1));
+            if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+              throw new Error('Deriv connection is not open.');
+            }
+            continue;
+          }
         }
         throw error;
       }
@@ -3116,7 +3788,7 @@
   }
 
   async function fetchBotProposal(plan) {
-    const response = await requestProposalWithRetry(plan, 1);
+    const response = await requestProposalWithRetry(plan, 2);
     return parseProposalQuote(response, plan);
   }
 
@@ -3488,7 +4160,7 @@
 
     setDtQuoteStatus('');
     try {
-      const response = await socketRequest(proposalRequest(plan));
+      const response = await requestProposalWithRetry(plan, 1);
       if (seq !== state.dt.quoteSeq || !state.connected) return;
       const quote = parseProposalQuote(response, plan);
       state.dt.quote = quote;
@@ -3592,7 +4264,7 @@
       const quoteAgeMs = Date.now() - (state.dt.quoteTimestamp || 0);
       let activeQuote = previewQuote && quoteAgeMs < 4000 ? previewQuote : null;
       if (!activeQuote) {
-        const freshQuote = parseProposalQuote(await socketRequest(proposalRequest(plan)), plan);
+        const freshQuote = parseProposalQuote(await requestProposalWithRetry(plan, 1), plan);
         if (!state.connected || state.socket !== connection) {
           throw new Error('The Deriv connection changed before the order could be placed.');
         }
@@ -3613,6 +4285,8 @@
         activeQuote = freshQuote;
       }
 
+      state.dt.quote = null;
+      state.dt.quoteTimestamp = 0;
       let buyResponse;
       try {
         buyResponse = await socketRequest({ buy: activeQuote.proposalId, price: activeQuote.askPrice });
@@ -3732,6 +4406,7 @@
     const id = String(contractId);
     const record = state.contracts.get(id);
     if (!record || record.settled) return;
+    if (record.selling) return;
     record.selling = true;
     if (buttonEl) {
       buttonEl.disabled = true;
@@ -4023,22 +4698,41 @@
     return { min, max };
   }
 
-  async function scanCandidatePairQuotes({
-    symbol,
-    symbolName,
-    pair,
-    stakeA,
-    stakeB,
-    barrierA = '',
-    barrierATwo = '',
-    barrierB = '',
-    barrierBTwo = '',
-    durations,
-    minNetProfitPct,
-    shouldAbort = null
-  }) {
+  async function scanCandidatePairQuotes(config = {}, options = {}) {
+    const {
+      symbol,
+      symbolName,
+      pair,
+      stakeA,
+      stakeB,
+      barrierA = '',
+      barrierATwo = '',
+      barrierB = '',
+      barrierBTwo = '',
+      durations,
+      minNetProfitPct,
+      shouldAbort = null
+    } = config;
+    const {
+      skipDuration = config.skipDuration ?? null,
+      maxCandidates = config.maxCandidates ?? 0,
+      stopOnFirstPassing = Boolean(config.stopOnFirstPassing)
+    } = options || {};
+
+    let targetDurations = Array.isArray(durations) ? durations.slice() : [];
+    if (skipDuration !== null && skipDuration !== undefined) {
+      targetDurations = targetDurations.filter((dur) => dur !== skipDuration);
+      if (maxCandidates > 0) {
+        targetDurations.sort((a, b) => Math.abs(a - skipDuration) - Math.abs(b - skipDuration));
+      }
+    }
+    if (maxCandidates > 0 && targetDurations.length > maxCandidates) {
+      targetDurations = targetDurations.slice(0, maxCandidates);
+    }
+
     const candidates = [];
-    for (const dur of durations) {
+    for (const dur of targetDurations) {
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) break;
       if (typeof shouldAbort === 'function' && shouldAbort()) return null;
       const planA = {
         legKey: 'A',
@@ -4076,7 +4770,25 @@
           legA,
           legB
         });
-      } catch {
+        if (stopOnFirstPassing) {
+          const payoff = Strategy.evaluateDualLegPayoff({
+            legA,
+            legB,
+            pairType: pair.pairType,
+            minNetProfitPct,
+            currency: state.currency || 'USD'
+          });
+          if (payoff && payoff.passesProfitGate) {
+            break;
+          }
+        }
+      } catch (err) {
+        if (
+          isRateLimitError(err) ||
+          (err && /connection is not open|connection closed/i.test(err.message || ''))
+        ) {
+          break;
+        }
         // Skip durations that fail or are unavailable on this market
       }
     }
@@ -4538,11 +5250,18 @@
 
   function updateSummary() {
     const running = state.bots.filter((bot) => bot.status === 'running').length;
+    const reconnecting = state.bots.filter((bot) => bot.status === 'reconnecting').length;
     els.activeBots.textContent = String(running);
-    els.botSummary.textContent = running ? `${running} bot${running === 1 ? '' : 's'} running` : 'No bots running';
+    els.botSummary.textContent = running
+      ? `${running} bot${running === 1 ? '' : 's'} running${reconnecting ? ` · ${reconnecting} reconnecting` : ''}`
+      : reconnecting
+        ? `${reconnecting} bot${reconnecting === 1 ? '' : 's'} reconnecting`
+        : 'No bots running';
     els.positions.innerHTML = `${state.openPositions} <span class="metric-unit">/ ${state.maxPositions}</span>`;
     els.positionLimit.textContent = String(state.maxPositions);
-    if (els.maxPositionsInput) els.maxPositionsInput.value = String(state.maxPositions);
+    if (els.maxPositionsInput && document.activeElement !== els.maxPositionsInput) {
+      els.maxPositionsInput.value = String(state.maxPositions);
+    }
     els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
     els.botCount.textContent = String(state.bots.length);
@@ -4636,6 +5355,8 @@
           : bot.waitingTrigger
             ? 'Waiting trigger'
             : 'Running';
+      } else if (bot.status === 'reconnecting') {
+        badge.textContent = 'Reconnecting…';
       } else {
         badge.textContent = bot.status === 'paused' ? 'Paused' : 'Stopped';
       }
@@ -4675,20 +5396,21 @@
       actions.className = 'bot-card-actions';
       const toggle = document.createElement('button');
       toggle.type = 'button';
-      toggle.className = `bot-action ${bot.status === 'running' ? 'stop' : 'start'}`;
-      const settling = bot.status !== 'running' && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
+      const isActiveOrReconnecting = bot.status === 'running' || bot.status === 'reconnecting';
+      toggle.className = `bot-action ${isActiveOrReconnecting ? 'stop' : 'start'}`;
+      const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
       if (settling) {
         toggle.textContent = 'Settling…';
         toggle.disabled = true;
-      } else if (bot.status !== 'running' && bot.starting) {
+      } else if (!isActiveOrReconnecting && bot.starting) {
         toggle.textContent = 'Starting…';
         toggle.disabled = true;
       } else {
-        toggle.textContent = bot.status === 'running' ? 'Stop bot' : 'Start bot';
-        toggle.disabled = bot.status !== 'running' && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
+        toggle.textContent = isActiveOrReconnecting ? 'Stop bot' : 'Start bot';
+        toggle.disabled = !isActiveOrReconnecting && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
       }
       toggle.addEventListener('click', () => (
-        bot.status === 'running'
+        isActiveOrReconnecting
           ? stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral')
           : startBot(bot)
       ));
@@ -4696,18 +5418,18 @@
       edit.type = 'button';
       edit.className = 'button button-outline bot-edit-btn';
       edit.textContent = 'Edit';
-      edit.disabled = bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
+      edit.disabled = isActiveOrReconnecting || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
       edit.addEventListener('click', () => beginEditBot(bot));
       const viewLive = document.createElement('button');
       viewLive.type = 'button';
-      viewLive.className = `button button-outline bot-view-live-btn${bot.status === 'running' ? ' is-live' : ''}`;
+      viewLive.className = `button button-outline bot-view-live-btn${isActiveOrReconnecting ? ' is-live' : ''}`;
       viewLive.textContent = 'View Live';
       viewLive.addEventListener('click', () => openBotLiveMonitor(bot.id));
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'bot-action';
       remove.textContent = 'Remove';
-      remove.disabled = bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
+      remove.disabled = isActiveOrReconnecting || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
       remove.addEventListener('click', () => removeBot(bot.id));
       const count = document.createElement('span');
       count.className = 'trade-count';
@@ -4717,7 +5439,7 @@
       count.textContent = `Run: ${runTrades} / ${bot.maxTrades}${pairNote}${lifetimeNote}`;
       actions.append(toggle, viewLive, edit, remove, count);
       card.append(top, details, actions);
-      if (bot.status !== 'running' && bot.stopDetail) {
+      if (!isActiveOrReconnecting && bot.stopDetail) {
         const stopNote = document.createElement('p');
         const sev = ['error', 'warning', 'success', 'neutral'].includes(bot.stopSeverity) ? bot.stopSeverity : 'neutral';
         stopNote.className = `bot-stop-note is-${sev}`;
@@ -4738,7 +5460,7 @@
     if (state.editingBotId && !editingBot) {
       cancelEditBot();
     }
-    if (editingBot && (editingBot.status === 'running' || editingBot.openPositions > 0 || editingBot.pendingOrders > 0 || editingBot.pairOpening || editingBot.starting)) {
+    if (editingBot && (editingBot.status === 'running' || editingBot.status === 'reconnecting' || editingBot.openPositions > 0 || editingBot.pendingOrders > 0 || editingBot.pairOpening || editingBot.starting)) {
       cancelEditBot();
       return showToast('Stop the bot and wait for open positions to settle before saving changes.', 'error');
     }
@@ -4934,6 +5656,10 @@
       pendingLegs: { A: 0, B: 0 },
       legsOpen: { A: 0, B: 0 },
       pairOpening: false,
+      rollingScanning: false,
+      rollingRetryTimers: {},
+      profitGateSkipCount: 0,
+      rateLimitHits: 0,
       waitingTrigger: false,
       gapLockState: null,
       retryTimer: null,
@@ -4966,6 +5692,16 @@
       window.clearTimeout(bot.retryTimer);
       bot.retryTimer = null;
     }
+    if (bot.rollingRetryTimers && typeof bot.rollingRetryTimers === 'object') {
+      for (const key of Object.keys(bot.rollingRetryTimers)) {
+        if (bot.rollingRetryTimers[key]) {
+          window.clearTimeout(bot.rollingRetryTimers[key]);
+        }
+      }
+      bot.rollingRetryTimers = {};
+    }
+    bot.rollingScanning = false;
+    bot.rateLimitHits = 0;
     bot.waitingTrigger = false;
     bot.gapLockState = null;
   }
@@ -5100,7 +5836,7 @@
   }
 
   async function startBot(bot) {
-    if (bot.status === 'running' || bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0 || bot.starting) return;
+    if (bot.status === 'running' || bot.status === 'reconnecting' || bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0 || bot.starting) return;
     if (!state.connected) return showToast('Connect a Deriv account before starting a bot.', 'error');
     if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity before starting a bot.', 'error');
     if (state.riskLocked) return showToast('The session risk guard has stopped bot trading.', 'error');
@@ -5231,6 +5967,16 @@
         await openSingleBatch(bot, runId);
       }
     } catch (error) {
+      if (isRateLimitError(error) && bot.status === 'running' && bot.runId === runId) {
+        bot.rateLimitHits = (bot.rateLimitHits || 0) + 1;
+        const cooldownMs = Math.min(45000, 15000 * bot.rateLimitHits);
+        const secs = Math.round(cooldownMs / 1000);
+        bot.liveStatusText = `Rate limit cooldown · retrying in ${secs}s…`;
+        logActivity('Rate limit cooldown', `${bot.name} paused ${secs}s for Deriv proposal limit and will resume automatically.`);
+        scheduleBotRetry(bot, runId, cooldownMs);
+        renderBots();
+        return;
+      }
       const msg = (error && error.message) || 'Contract purchase failed.';
       if (bot.status === 'running' && bot.runId === runId) {
         stopBot(bot, `Stopped: ${msg}`, `Stopped: ${msg}`, 'error');
@@ -5284,7 +6030,7 @@
     };
   }
 
-  async function fireParallelBotOrders(bot, runId, plans) {
+  async function fireParallelBotOrders(bot, runId, plans, options = {}) {
     const count = plans.length;
     if (!count) return { confirmed: 0, firstEntrySpot: null };
     if (!state.connected || !state.socket || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
@@ -5316,7 +6062,30 @@
     let firstEntrySpot = null;
 
     try {
-      const quotes = await Promise.all(plans.map((plan) => fetchBotProposal(plan)));
+      const prefetchedQuotes = options && options.prefetchedQuotes;
+      const canReuse = Boolean(prefetchedQuotes && (Date.now() - (prefetchedQuotes.fetchedAt || 0)) < 4000);
+      const usedPrefetch = { A: false, B: false };
+      const quotes = await Promise.all(plans.map((plan) => {
+        const legKey = plan.legKey || plan.leg;
+        const cached = (canReuse && (legKey === 'A' || legKey === 'B') && !usedPrefetch[legKey])
+          ? prefetchedQuotes[legKey]
+          : null;
+        if (
+          cached &&
+          cached.proposalId &&
+          cached.symbol === plan.symbol &&
+          cached.contractType === plan.contractType &&
+          Number(cached.duration) === Number(plan.duration) &&
+          cached.durationUnit === plan.durationUnit &&
+          Number(cached.stake) === Number(plan.stake) &&
+          (cached.barrier || '') === (plan.barrier || '') &&
+          (cached.barrierTwo || '') === (plan.barrierTwo || '')
+        ) {
+          usedPrefetch[legKey] = true;
+          return Promise.resolve(cached);
+        }
+        return fetchBotProposal(plan);
+      }));
 
       if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
         return { confirmed: 0, firstEntrySpot: null };
@@ -5337,11 +6106,30 @@
         }
       }
 
-      const buyResults = await Promise.allSettled(
-        quotes.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
-      );
+      let buyResults;
+      if (quotes.length <= 2) {
+        buyResults = await Promise.allSettled(
+          quotes.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
+        );
+      } else {
+        buyResults = [];
+        for (let i = 0; i < quotes.length; i += 2) {
+          if (!state.connected || !state.socket || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+            break;
+          }
+          const chunk = quotes.slice(i, i + 2);
+          const chunkResults = await Promise.allSettled(
+            chunk.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
+          );
+          buyResults.push(...chunkResults);
+          if (i + 2 < quotes.length) {
+            await sleep(150);
+          }
+        }
+      }
 
       let apiErrorMessage = '';
+      let apiErrorCode = '';
       let marketClosedSymbol = '';
       let uncertainBuy = false;
 
@@ -5439,7 +6227,10 @@
           const buyError = settledResult.reason;
           if (buyError && buyError.isApiError) {
             if (buyError.code === 'MarketIsClosed') marketClosedSymbol = quote.symbol;
-            if (!apiErrorMessage) apiErrorMessage = buyError.message;
+            if (!apiErrorMessage) {
+              apiErrorMessage = buyError.message;
+              apiErrorCode = buyError.code || '';
+            }
           } else {
             uncertainBuy = true;
             if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
@@ -5458,7 +6249,13 @@
         triggerUncertainBuyLock('Paused for safety after an unconfirmed order timeout. Verify open positions and click Acknowledge & unlock.');
         throw new Error(`Purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
       }
-      if (apiErrorMessage) throw new Error(apiErrorMessage);
+      if (apiErrorMessage) {
+        const err = new Error(apiErrorMessage);
+        if (apiErrorCode) err.code = apiErrorCode;
+        throw err;
+      }
+
+      if (confirmed > 0) bot.rateLimitHits = 0;
 
       if ((bot.runTrades || 0) >= bot.maxTrades && bot.status === 'running') {
         const doneCount = bot.runTrades || 0;
@@ -5482,7 +6279,9 @@
     }
   }
 
-  async function ensureProfitableDualLegDuration(bot, stakeA, stakeB, runId) {
+  const SCAN_CACHE_TTL_MS = 120000;
+
+  async function ensureProfitableDualLegDuration(bot, stakeA, stakeB, runId, options = {}) {
     let pair = bot.pairMeta
       ? {
           pairType: bot.pairType,
@@ -5510,22 +6309,30 @@
       }
     }
     const minNetProfitPct = bot.minProfitPct || 0;
+    const scanKey = `${bot.symbol}|${bot.contractType}|${bot.contractTypeB || ''}|${stakeA}|${stakeB}|${bot.durationUnit}|${bot.barrier || bot.higherBarrier || ''}|${bot.higherBarrierTwo || ''}|${bot.lowerBarrier || ''}|${bot.lowerBarrierTwo || ''}|${minNetProfitPct}`;
 
-    if (!bot.autoOptimizeTicks) {
-      const qA = await fetchBotProposal(buildBotLegPlan(bot, 'A', stakeA));
-      if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return false;
-      const qB = await fetchBotProposal(buildBotLegPlan(bot, 'B', stakeB));
-      const payoff = Strategy.evaluateDualLegPayoff({
-        legA: qA,
-        legB: qB,
-        pairType: bot.pairType,
-        minNetProfitPct,
-        currency: state.currency || 'USD'
-      });
-      if (payoff.passesProfitGate) return true;
+    const qA = await fetchBotProposal(buildBotLegPlan(bot, 'A', stakeA));
+    if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return { ok: false };
+    const qB = await fetchBotProposal(buildBotLegPlan(bot, 'B', stakeB));
+    if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return { ok: false };
+    const initialFetchedAt = Date.now();
+    const payoff = Strategy.evaluateDualLegPayoff({
+      legA: qA,
+      legB: qB,
+      pairType: bot.pairType,
+      minNetProfitPct,
+      currency: state.currency || 'USD'
+    });
+    const currentPassed = Boolean(payoff && payoff.passesProfitGate);
+    const cachedScanAt = state.scanCache.get(scanKey) || 0;
+    const scanIsFresh = cachedScanAt > 0 && (Date.now() - cachedScanAt) < SCAN_CACHE_TTL_MS;
+
+    if (currentPassed && (!bot.autoOptimizeTicks || bot.durationUnit !== 't' || scanIsFresh)) {
+      bot.profitGateSkipCount = 0;
+      return { ok: true, prefetchedQuotes: { A: qA, B: qB, fetchedAt: initialFetchedAt } };
     }
 
-    if (bot.durationUnit === 't' && pair) {
+    if (bot.durationUnit === 't' && pair && (!currentPassed || (bot.autoOptimizeTicks && !scanIsFresh))) {
       bot.liveStatusText = 'Scanning profitable ticks…';
       if (state.liveMonitorBotId === bot.id) renderBotLiveMonitor();
       const bounds = getTickBoundsForPair(pair) || { min: 1, max: 10 };
@@ -5543,23 +6350,42 @@
         durations,
         minNetProfitPct,
         shouldAbort: () => !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId
+      }, {
+        skipDuration: bot.duration,
+        maxCandidates: 5,
+        stopOnFirstPassing: true
       });
-      if (!ranked) return false;
+      if (!ranked) return { ok: false };
+      if (state.scanCache.has(scanKey)) state.scanCache.delete(scanKey);
+      state.scanCache.set(scanKey, Date.now());
+      while (state.scanCache.size > 40) {
+        const oldestKey = state.scanCache.keys().next().value;
+        state.scanCache.delete(oldestKey);
+      }
       if (ranked.best) {
+        bot.profitGateSkipCount = 0;
         if (bot.duration !== ranked.best.duration) {
           bot.duration = ranked.best.duration;
           logActivity('Tick duration optimized', `${bot.name} · switched to ${bot.duration}t (+${ranked.best.payoff.minSingleLegRoiPct.toFixed(1)}% ROI).`);
           renderBots();
         }
-        return true;
+        return { ok: true, prefetchedQuotes: { A: ranked.best.legA, B: ranked.best.legB, fetchedAt: Date.now() } };
+      }
+      if (currentPassed) {
+        bot.profitGateSkipCount = 0;
+        return { ok: true, prefetchedQuotes: { A: qA, B: qB, fetchedAt: initialFetchedAt } };
       }
     }
 
-    logActivity('Profit gate hold', `${bot.name} · no duration clears +${minNetProfitPct}% profit gate; retrying in 5s.`);
+    bot.profitGateSkipCount = (bot.profitGateSkipCount || 0) + 1;
+    const retryDelay = Math.min(20000, 5000 * bot.profitGateSkipCount);
+    logActivity('Profit gate hold', `${bot.name} · no duration clears +${minNetProfitPct}% profit gate; retrying in ${Math.round(retryDelay / 1000)}s.`);
     bot.liveStatusText = `Waiting — profit gate (+${minNetProfitPct}%)`;
     if (state.liveMonitorBotId === bot.id) renderBotLiveMonitor();
-    scheduleBotRetry(bot, runId, 5000);
-    return false;
+    if (!options.skipAutoRetry) {
+      scheduleBotRetry(bot, runId, retryDelay);
+    }
+    return { ok: false };
   }
 
   async function openSingleBatch(bot, runId = bot.runId) {
@@ -5585,6 +6411,7 @@
   }
 
   async function openDualLegBatch(bot, runId = bot.runId) {
+    if (bot.pairOpening) return;
     const batchCount = bot.batchCount || 1;
     const totalNeeded = batchCount * 2;
     if ((bot.runTrades || 0) + bot.pendingOrders + totalNeeded > bot.maxTrades) {
@@ -5601,8 +6428,15 @@
       throw new Error(`Global position limit requires ${totalNeeded} free slots for ${batchCount}x dual-leg batch.`);
     }
     const stakes = getBotLegStakes(bot);
-    const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-    if (!gatePassed || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+    bot.pairOpening = true;
+    let gate = null;
+    try {
+      gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
+    } finally {
+      bot.pairOpening = false;
+      if (bot.status !== 'running') renderBots();
+    }
+    if (!gate || !gate.ok || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
       return;
     }
     const plans = [];
@@ -5610,10 +6444,11 @@
       plans.push(buildBotLegPlan(bot, 'A', stakes.legA));
       plans.push(buildBotLegPlan(bot, 'B', stakes.legB));
     }
-    await fireParallelBotOrders(bot, runId, plans);
+    await fireParallelBotOrders(bot, runId, plans, { prefetchedQuotes: gate.prefetchedQuotes });
   }
 
   async function openGapLockCycle(bot, runId = bot.runId) {
+    if (bot.pairOpening) return;
     const batchCount = bot.batchCount || 1;
     const totalNeeded = batchCount * 2;
     if ((bot.runTrades || 0) + bot.pendingOrders + totalNeeded > bot.maxTrades) {
@@ -5630,8 +6465,15 @@
       throw new Error(`Gap-Lock needs ${totalNeeded} free slots (${batchCount}x pair).`);
     }
     const stakes = getBotLegStakes(bot);
-    const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-    if (!gatePassed || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+    bot.pairOpening = true;
+    let gate = null;
+    try {
+      gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
+    } finally {
+      bot.pairOpening = false;
+      if (bot.status !== 'running') renderBots();
+    }
+    if (!gate || !gate.ok || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
       return;
     }
     ensureBotTickStream(bot.symbol);
@@ -5639,7 +6481,7 @@
     for (let i = 0; i < batchCount; i += 1) {
       legAPlans.push(buildBotLegPlan(bot, 'A', stakes.legA));
     }
-    const { confirmed, firstEntrySpot } = await fireParallelBotOrders(bot, runId, legAPlans);
+    const { confirmed, firstEntrySpot } = await fireParallelBotOrders(bot, runId, legAPlans, { prefetchedQuotes: gate.prefetchedQuotes });
     if (!confirmed || bot.status !== 'running' || bot.runId !== runId) return;
 
     const fallbackTick = getLatestChartTick(bot.symbol);
@@ -5722,7 +6564,8 @@
   }
 
   function stopBot(bot, reason, detail = '', severity = 'neutral') {
-    if (!bot || bot.status !== 'running') return;
+    if (!bot || (bot.status !== 'running' && bot.status !== 'reconnecting')) return;
+    state.pausedBotsForReconnect = state.pausedBotsForReconnect.filter((id) => id !== bot.id);
     const reasonText = String(reason || 'Stopped manually');
     const detailText = String(detail || reasonText);
     const sev = ['error', 'warning', 'success', 'neutral'].includes(severity) ? severity : 'neutral';
@@ -5743,8 +6586,9 @@
     const detailText = String(detail || reasonText);
     const sev = ['error', 'warning', 'success', 'neutral'].includes(severity) ? severity : 'warning';
     let stopped = 0;
+    state.pausedBotsForReconnect = [];
     for (const bot of state.bots) {
-      if (bot.status === 'running') {
+      if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
         bot.stopReason = reasonText;
@@ -5764,7 +6608,8 @@
 
   function removeBot(id) {
     const bot = state.bots.find((item) => item.id === id);
-    if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) return;
+    if (!bot || bot.status === 'running' || bot.status === 'reconnecting' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) return;
+    state.pausedBotsForReconnect = state.pausedBotsForReconnect.filter((botId) => botId !== id);
     if (state.editingBotId === id) cancelEditBot();
     if (state.liveMonitorBotId === id) closeBotLiveMonitor();
     clearBotRuntimeState(bot);
@@ -5820,7 +6665,12 @@
     if (!contract.contract_id) return;
     const id = String(contract.contract_id);
     const record = state.contracts.get(id);
-    if (!record) return;
+    if (!record) {
+      if (subscriptionId && state.connected && state.socket && state.socket.readyState === WebSocket.OPEN) {
+        socketRequest({ forget: subscriptionId }).catch(() => {});
+      }
+      return;
+    }
     record.contractId = id;
     if (subscriptionId && record.subscriptionId !== subscriptionId) {
       if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
@@ -6122,10 +6972,37 @@
   }
 
   async function maintainRollingDualLeg(bot, legKey, runId) {
-    if (bot.status !== 'running' || bot.runId !== runId || bot.pairOpening || !legKey) return;
+    if (bot.status !== 'running' || bot.runId !== runId || !legKey) return;
     const batchCount = bot.batchCount || 1;
     const pendingForLeg = bot.pendingLegs[legKey] || 0;
     if ((bot.legsOpen[legKey] || 0) + pendingForLeg >= batchCount) return;
+
+    const scheduleRollingLegRetry = (delayMs) => {
+      if (bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      if (!bot.rollingRetryTimers || typeof bot.rollingRetryTimers !== 'object') {
+        bot.rollingRetryTimers = {};
+      }
+      if (bot.rollingRetryTimers[legKey]) {
+        window.clearTimeout(bot.rollingRetryTimers[legKey]);
+      }
+      bot.rollingRetryTimers[legKey] = window.setTimeout(() => {
+        if (bot.rollingRetryTimers) delete bot.rollingRetryTimers[legKey];
+        if (bot.status === 'running' && bot.runId === runId && !state.riskLocked && state.connected) {
+          maintainRollingDualLeg(bot, legKey, runId);
+        }
+      }, delayMs);
+    };
+
+    if (bot.rollingRetryTimers && bot.rollingRetryTimers[legKey]) {
+      window.clearTimeout(bot.rollingRetryTimers[legKey]);
+      delete bot.rollingRetryTimers[legKey];
+    }
+
+    if (bot.pairOpening || bot.rollingScanning) {
+      scheduleRollingLegRetry(600);
+      return;
+    }
+
     if ((bot.runTrades || 0) + bot.pendingOrders + 1 > bot.maxTrades) {
       const doneCount = bot.runTrades || 0;
       stopBot(
@@ -6152,11 +7029,32 @@
     bot.pendingLegs[legKey] = pendingForLeg + 1;
 
     try {
-      const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-      if (!gatePassed || bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      bot.rollingScanning = true;
+      let gate = null;
+      try {
+        gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId, { skipAutoRetry: true });
+      } finally {
+        bot.rollingScanning = false;
+      }
+      if (bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      if (!gate || !gate.ok) {
+        const retryDelay = Math.min(20000, 5000 * (bot.profitGateSkipCount || 1));
+        scheduleRollingLegRetry(retryDelay);
+        return;
+      }
       const plan = buildBotLegPlan(bot, legKey, targetStake);
-      await fireParallelBotOrders(bot, runId, [plan]);
+      await fireParallelBotOrders(bot, runId, [plan], { prefetchedQuotes: gate.prefetchedQuotes });
     } catch (error) {
+      if (isRateLimitError(error) && bot.status === 'running' && bot.runId === runId) {
+        bot.rateLimitHits = (bot.rateLimitHits || 0) + 1;
+        const cooldownMs = Math.min(45000, 15000 * bot.rateLimitHits);
+        const secs = Math.round(cooldownMs / 1000);
+        bot.liveStatusText = `Rate limit cooldown · retrying in ${secs}s…`;
+        logActivity('Rate limit cooldown', `${bot.name} paused Leg ${legKey} ${secs}s for Deriv rate limit and will resume automatically.`);
+        scheduleRollingLegRetry(cooldownMs);
+        renderBots();
+        return;
+      }
       const msg = (error && error.message) || `Rolling Leg ${legKey} could not be replenished.`;
       stopBot(bot, `Stopped: ${msg}`, `Stopped: ${msg}`, 'error');
       logActivity('Rolling replenishment failed', `${bot.name}: ${msg}`, 'error');
@@ -6170,6 +7068,11 @@
   function handleDisconnect(reason) {
     const openAtDisconnect = state.openPositions;
     if (typeof activeModalClose === 'function') activeModalClose(false);
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
     stopPingTimer();
     closePublicSocket();
     state.connected = false;
@@ -6185,8 +7088,10 @@
       state.dt.quoteTimer = null;
     }
     state.dt.quoteSeq += 1;
+    state.dt.subscribedSymbol = '';
     state.dt.subscriptionId = '';
     state.dt.subscriptionSocket = null;
+    state.scanCache.clear();
     if (state.manualDisconnect) {
       state.riskLocked = false;
       state.riskLockReason = '';
@@ -6212,7 +7117,7 @@
     state.openPositions = 0;
     state.pendingPurchases = 0;
     for (const bot of state.bots) {
-      if (bot.status === 'running') {
+      if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
         if (state.manualDisconnect) {
@@ -6288,9 +7193,148 @@
   function disconnect() {
     state.manualDisconnect = true;
     state.lastAccount = null;
+    clearSavedLastAccount();
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
     stopAllBots('Disconnected manually', 'Stopped manually when disconnecting from Deriv.', 'neutral');
     if (state.socket) state.socket.close();
     else handleDisconnect('Disconnected by user.');
+  }
+
+  function syncRiskControlInputsFromState() {
+    if (els.lossLimit) els.lossLimit.value = String(state.lossLimit);
+    if (els.takeProfitInput) els.takeProfitInput.value = String(state.takeProfit);
+    if (els.trailingStopInput) els.trailingStopInput.value = String(state.trailingStop);
+    if (els.maxConsecLossesInput) els.maxConsecLossesInput.value = String(state.maxConsecutiveLosses);
+    if (els.maxPositionsInput) els.maxPositionsInput.value = String(state.maxPositions);
+    if (els.positionLimit) els.positionLimit.textContent = String(state.maxPositions);
+  }
+
+  function renderRiskSaveStatus(isDirty, savedAt = riskControlsSavedAt) {
+    if (!els.riskSaveStatus) return;
+    if (isDirty) {
+      els.riskSaveStatus.classList.remove('is-saved');
+      els.riskSaveStatus.classList.add('is-dirty');
+      els.riskSaveStatus.textContent = 'Unsaved changes';
+      return;
+    }
+    els.riskSaveStatus.classList.remove('is-dirty');
+    els.riskSaveStatus.classList.add('is-saved');
+    if (Number.isFinite(savedAt) && savedAt > 0) {
+      const timeStr = new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      els.riskSaveStatus.textContent = `Saved · ${timeStr}`;
+    } else {
+      els.riskSaveStatus.textContent = 'Saved';
+    }
+  }
+
+  function markRiskControlsDirty() {
+    renderRiskSaveStatus(true);
+  }
+
+  function loadSavedRiskControls() {
+    try {
+      const raw = window.localStorage.getItem(RISK_CONTROLS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const lossLimit = Number(parsed.lossLimit);
+          if (Number.isFinite(lossLimit) && lossLimit > 0) {
+            state.lossLimit = lossLimit;
+          }
+          const maxPositions = Number(parsed.maxPositions);
+          if (Number.isFinite(maxPositions)) {
+            state.maxPositions = Math.max(1, Math.min(20, Math.floor(maxPositions)));
+          }
+          const takeProfit = Number(parsed.takeProfit);
+          if (Number.isFinite(takeProfit) && takeProfit >= 0) {
+            state.takeProfit = takeProfit;
+          }
+          const trailingStop = Number(parsed.trailingStop);
+          if (Number.isFinite(trailingStop) && trailingStop >= 0) {
+            state.trailingStop = trailingStop;
+          }
+          const maxConsecutiveLosses = Number(parsed.maxConsecutiveLosses);
+          if (Number.isFinite(maxConsecutiveLosses) && maxConsecutiveLosses >= 0) {
+            state.maxConsecutiveLosses = Math.max(0, Math.min(50, Math.floor(maxConsecutiveLosses)));
+          }
+          const savedAt = Number(parsed.savedAt);
+          if (Number.isFinite(savedAt) && savedAt > 0) {
+            riskControlsSavedAt = savedAt;
+          }
+        }
+      }
+    } catch {
+      // Ignore storage access errors or corrupted JSON and keep defaults.
+    }
+    syncRiskControlInputsFromState();
+    renderRiskSaveStatus(false, riskControlsSavedAt);
+  }
+
+  function saveRiskControls({ showFeedback = true } = {}) {
+    const lossVal = Number(els.lossLimit && els.lossLimit.value);
+    if (!Number.isFinite(lossVal) || lossVal <= 0) {
+      if (els.lossLimit) els.lossLimit.value = String(state.lossLimit);
+      showToast('Enter a session loss limit greater than 0 before saving.', 'error');
+      return false;
+    }
+
+    const rawPosText = els.maxPositionsInput ? els.maxPositionsInput.value.trim() : '';
+    const rawPositions = rawPosText !== '' ? Number(rawPosText) : NaN;
+    const clampedPositions = Number.isFinite(rawPositions)
+      ? Math.max(1, Math.min(20, Math.floor(rawPositions)))
+      : state.maxPositions;
+
+    readRiskControlsFromInputs();
+    state.lossLimit = lossVal;
+    state.maxPositions = clampedPositions;
+    syncRiskControlInputsFromState();
+    updateSummary();
+    renderOpenContracts();
+
+    const savedAt = Date.now();
+    const payload = {
+      lossLimit: state.lossLimit,
+      maxPositions: state.maxPositions,
+      takeProfit: state.takeProfit,
+      trailingStop: state.trailingStop,
+      maxConsecutiveLosses: state.maxConsecutiveLosses,
+      savedAt
+    };
+
+    try {
+      window.localStorage.setItem(RISK_CONTROLS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      showToast('Could not save risk controls to browser storage.', 'error');
+      return false;
+    }
+
+    riskControlsSavedAt = savedAt;
+    renderRiskSaveStatus(false, savedAt);
+
+    if (showFeedback) {
+      if (els.saveRiskControlsBtn) {
+        if (riskSaveBtnTimer) window.clearTimeout(riskSaveBtnTimer);
+        els.saveRiskControlsBtn.textContent = 'Saved ✓';
+        riskSaveBtnTimer = window.setTimeout(() => {
+          riskSaveBtnTimer = null;
+          if (els.saveRiskControlsBtn) {
+            els.saveRiskControlsBtn.textContent = 'Save risk controls';
+          }
+        }, 1800);
+      }
+      showToast('Risk controls saved.', 'success');
+      logActivity(
+        'Risk controls saved',
+        `Loss limit ${state.lossLimit}, max positions ${state.maxPositions}${state.takeProfit ? ', take profit ' + state.takeProfit : ''}${state.trailingStop ? ', trailing lock ' + state.trailingStop : ''}${state.maxConsecutiveLosses ? ', max streak ' + state.maxConsecutiveLosses : ''}.`
+      );
+    }
+
+    if (state.connected) checkSessionRiskGuard(true);
+    return true;
   }
 
   function readRiskControlsFromInputs() {
@@ -6363,8 +7407,11 @@
   }
 
   function setPositionLimit(next) {
-    const parsed = Number(next);
-    const value = Number.isFinite(parsed) ? Math.floor(parsed) : state.maxPositions;
+    const raw = typeof next === 'string' ? next.trim() : next;
+    if (raw === '' || raw === null || raw === undefined) return;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return;
+    const value = Math.floor(parsed);
     state.maxPositions = Math.max(1, Math.min(20, value));
     updateSummary();
     renderOpenContracts();
@@ -6929,6 +7976,10 @@
       pendingLegs: { A: 0, B: 0 },
       legsOpen: { A: 0, B: 0 },
       pairOpening: false,
+      rollingScanning: false,
+      rollingRetryTimers: {},
+      profitGateSkipCount: 0,
+      rateLimitHits: 0,
       waitingTrigger: false,
       gapLockState: null,
       retryTimer: null,
@@ -7040,7 +8091,7 @@
   }
 
   async function beginEditBot(bot) {
-    if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) {
+    if (!bot || bot.status === 'running' || bot.status === 'reconnecting' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) {
       return;
     }
     state.editingBotId = bot.id;
@@ -7936,11 +8987,14 @@
     const totalClosed = (bot.wins || 0) + (bot.losses || 0);
     const winRatePct = totalClosed > 0 ? ((bot.wins || 0) / totalClosed) * 100 : 0;
 
+    const isActiveOrReconnecting = bot.status === 'running' || bot.status === 'reconnecting';
     if (els.blmStatusPill) {
-      els.blmStatusPill.className = `blm-status-pill ${bot.status === 'running' ? 'is-running' : 'is-stopped'}`;
+      els.blmStatusPill.className = `blm-status-pill ${isActiveOrReconnecting ? 'is-running' : 'is-stopped'}`;
       els.blmStatusPill.textContent = bot.status === 'running'
         ? 'Running'
-        : (bot.status === 'paused' ? 'Paused' : 'Stopped');
+        : bot.status === 'reconnecting'
+          ? 'Reconnecting…'
+          : (bot.status === 'paused' ? 'Paused' : 'Stopped');
     }
     if (els.blmTitle) els.blmTitle.textContent = bot.name;
     if (els.blmSubtitle) {
@@ -7951,29 +9005,29 @@
     }
 
     if (els.blmToggleBtn) {
-      const settling = bot.status !== 'running' && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
+      const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
       if (settling) {
         els.blmToggleBtn.textContent = 'Settling…';
         els.blmToggleBtn.disabled = true;
-      } else if (bot.status !== 'running' && bot.starting) {
+      } else if (!isActiveOrReconnecting && bot.starting) {
         els.blmToggleBtn.textContent = 'Starting…';
         els.blmToggleBtn.disabled = true;
-      } else if (bot.status === 'running') {
+      } else if (isActiveOrReconnecting) {
         els.blmToggleBtn.textContent = 'Stop bot';
         els.blmToggleBtn.disabled = false;
       } else {
         els.blmToggleBtn.textContent = 'Start bot';
         els.blmToggleBtn.disabled = !state.connected || !state.sessionReady || state.riskLocked || !state.currency;
       }
-      els.blmToggleBtn.classList.toggle('button-danger', bot.status === 'running');
-      els.blmToggleBtn.classList.toggle('button-dark', bot.status !== 'running');
+      els.blmToggleBtn.classList.toggle('button-danger', isActiveOrReconnecting);
+      els.blmToggleBtn.classList.toggle('button-dark', !isActiveOrReconnecting);
     }
 
-    if (bot.status === 'running') {
+    if (isActiveOrReconnecting) {
       if (els.blmLiveBanner) els.blmLiveBanner.className = 'blm-live-banner is-running';
       if (els.blmLiveDot) els.blmLiveDot.className = 'blm-live-dot is-running';
       if (els.blmLiveStatus) {
-        els.blmLiveStatus.textContent = bot.liveStatusText || 'Running — monitoring open positions';
+        els.blmLiveStatus.textContent = bot.liveStatusText || (bot.status === 'reconnecting' ? 'Reconnecting…' : 'Running — monitoring open positions');
       }
       if (els.blmStopDetail) {
         els.blmStopDetail.hidden = true;
@@ -8947,7 +10001,7 @@
       if (!state.liveMonitorBotId) return;
       const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
       if (!bot) return;
-      if (bot.status === 'running') stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral');
+      if (bot.status === 'running' || bot.status === 'reconnecting') stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral');
       else startBot(bot);
       renderBotLiveMonitor();
     });
@@ -9153,20 +10207,42 @@
     });
   }
   els.disconnect.addEventListener('click', disconnect);
-  els.lossLimit.addEventListener('change', updateLossLimit);
+  if (els.lossLimit) {
+    els.lossLimit.addEventListener('input', markRiskControlsDirty);
+    els.lossLimit.addEventListener('change', updateLossLimit);
+  }
   for (const riskEl of [els.takeProfitInput, els.trailingStopInput, els.maxConsecLossesInput]) {
     if (riskEl) {
+      riskEl.addEventListener('input', markRiskControlsDirty);
       riskEl.addEventListener('change', () => {
         readRiskControlsFromInputs();
         if (state.connected) checkSessionRiskGuard(true);
       });
     }
   }
-  $('#position-minus').addEventListener('click', () => setPositionLimit(state.maxPositions - 1));
-  $('#position-plus').addEventListener('click', () => setPositionLimit(state.maxPositions + 1));
+  $('#position-minus').addEventListener('click', () => {
+    setPositionLimit(state.maxPositions - 1);
+    markRiskControlsDirty();
+  });
+  $('#position-plus').addEventListener('click', () => {
+    setPositionLimit(state.maxPositions + 1);
+    markRiskControlsDirty();
+  });
   if (els.maxPositionsInput) {
-    els.maxPositionsInput.addEventListener('input', () => setPositionLimit(els.maxPositionsInput.value));
-    els.maxPositionsInput.addEventListener('change', () => setPositionLimit(els.maxPositionsInput.value));
+    els.maxPositionsInput.addEventListener('input', () => {
+      if (els.maxPositionsInput.value.trim() !== '') {
+        setPositionLimit(els.maxPositionsInput.value);
+      }
+      markRiskControlsDirty();
+    });
+    els.maxPositionsInput.addEventListener('change', () => {
+      setPositionLimit(els.maxPositionsInput.value);
+      els.maxPositionsInput.value = String(state.maxPositions);
+      markRiskControlsDirty();
+    });
+  }
+  if (els.saveRiskControlsBtn) {
+    els.saveRiskControlsBtn.addEventListener('click', () => saveRiskControls({ showFeedback: true }));
   }
   $('#clear-activity-button').addEventListener('click', () => {
     els.activity.replaceChildren();
@@ -9175,17 +10251,31 @@
     empty.textContent = 'Activity will appear here when you connect and run a bot.';
     els.activity.append(empty);
   });
-  window.addEventListener('pageshow', () => {
+  window.addEventListener('pageshow', (event) => {
     resetOAuthLoginButton();
+    if (event && event.persisted) handleBrowserWake();
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') maybeAutoReconnect();
+    if (document.visibilityState === 'visible') handleBrowserWake();
+  });
+  window.addEventListener('focus', () => {
+    handleBrowserWake({ throttleMs: 1500 });
   });
   window.addEventListener('online', () => {
-    maybeAutoReconnect();
+    if (state.reconnectInGrace) {
+      state.reconnectAttempts = 0;
+    }
+    handleBrowserWake();
+  });
+  window.addEventListener('offline', () => {
+    if (state.reconnectInGrace) {
+      cancelReconnectTimer();
+      setConnectionState('connecting', 'Offline · waiting for network…');
+    }
   });
   window.addEventListener('beforeunload', (event) => {
-    if (state.connected && state.bots.some((bot) => bot.status === 'running')) {
+    if ((state.connected || state.reconnectInGrace) &&
+        state.bots.some((bot) => bot.status === 'running' || bot.status === 'reconnecting')) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -9196,6 +10286,7 @@
   updateAdvancedOptionsUI(false);
   syncDTraderOrderTicket(true);
   renderDTraderQuote();
+  loadSavedRiskControls();
   updateSummary();
   renderOpenContracts();
   renderDTraderPositions();

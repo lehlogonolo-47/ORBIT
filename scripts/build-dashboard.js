@@ -10,6 +10,7 @@ const files = [
   'index.html',
   'styles.css',
   'app.js',
+  'heartbeat-worker.js',
   'strategy-engine.js',
   'dtrader-chart.js',
   'execution-drawer.html',

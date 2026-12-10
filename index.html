@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#182026">
   <meta name="description" content="Orbit — Independent third-party Deriv API trading & hedging studio using official Deriv OAuth.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
   <title>Orbit — Deriv Bot Studio</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -812,6 +812,13 @@
               <div><strong>Max streak losses</strong><small>Pause trading after consecutive losing cycles.</small></div>
               <div class="input-with-suffix risk-input"><input id="max-consec-losses-input" type="number" min="0" max="50" step="1" value="0" placeholder="Off" aria-label="Max streak losses"><span>streak</span></div>
             </div>
+          </div>
+          <div class="risk-actions-row">
+            <div class="risk-save-meta">
+              <span class="risk-save-status is-saved" id="risk-save-status" aria-live="polite">Saved</span>
+              <small class="risk-save-hint">Saved risk controls persist on this device across reloads and sessions.</small>
+            </div>
+            <button class="button button-primary button-small" id="save-risk-controls-button" type="button">Save risk controls</button>
           </div>
           <div class="risk-warning"><span aria-hidden="true">!</span> New bot and manual orders stop when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
         </section>

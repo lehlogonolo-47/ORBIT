@@ -10,7 +10,13 @@ module.exports = (req, res) => {
 
   try {
     const session = getSession(req);
-    return sendJson(res, 200, { authenticated: Boolean(session) });
+    if (session) {
+      return sendJson(res, 200, {
+        authenticated: true,
+        expiresAt: session.expiresAt
+      });
+    }
+    return sendJson(res, 200, { authenticated: false });
   } catch (error) {
     if (error && error.code === 'CONFIG_ERROR') {
       return sendJson(res, 503, {
