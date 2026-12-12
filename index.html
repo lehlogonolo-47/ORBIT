@@ -673,16 +673,19 @@
                     <span>Open both sides together</span>
                   </button>
 
-                  <div class="dt-auto-panel">
+                  <div class="dt-auto-panel" aria-label="Manual auto trade settings">
                     <div class="dt-auto-head">
                       <div>
                         <strong>Manual auto trade</strong>
                         <span id="dt-auto-status">Ready</span>
                       </div>
-                      <select id="dt-auto-mode" aria-label="Auto trade mode">
-                        <option value="single">Single</option>
-                        <option value="hedge">Hedge</option>
-                      </select>
+                      <label class="dt-auto-mode-label">
+                        <span>Mode</span>
+                        <select id="dt-auto-mode" aria-label="Auto trade mode">
+                          <option value="single">Single</option>
+                          <option value="hedge">Hedge</option>
+                        </select>
+                      </label>
                     </div>
                     <div class="dt-auto-fields">
                       <label>
@@ -698,7 +701,10 @@
                         <input id="dt-auto-stop-loss" type="number" min="0" step="0.01" value="10" placeholder="Off">
                       </label>
                     </div>
-                    <button class="dt-auto-button" id="dt-auto-button" type="button">Start auto trade</button>
+                    <button class="dt-auto-button" id="dt-auto-button" type="button">
+                      <span>Start auto trade</span>
+                      <small>Runs until complete or a limit is reached</small>
+                    </button>
                   </div>
 
                   <p class="dt-ticket-status" id="dt-quote-status" hidden></p>
