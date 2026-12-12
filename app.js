@@ -314,6 +314,7 @@
     dtEqualsRow: $('#dt-equals-row'),
     dtAllowEquals: $('#dt-allow-equals'),
     dtBuyButton: $('#dt-buy-button'),
+    dtHedgeButton: $('#dt-hedge-button'),
     dtBuyTitle: $('#dt-buy-title'),
     dtBuyPayout: $('#dt-buy-payout'),
     dtQuoteStatus: $('#dt-quote-status'),
@@ -2985,7 +2986,7 @@
     updateDTraderActionButtons();
   }
 
-  function buildDTraderProposalPlan() {
+  function buildDTraderProposalPlan(side = state.dt.activeSide) {
     const symbol = state.dt.symbol;
     const symList = state.dt.symbols.length ? state.dt.symbols : state.symbols;
     const symbolInfo = symList.find((item) => item.symbol === symbol);
@@ -3008,7 +3009,9 @@
 
     let barrier = '';
     if (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch') {
-      barrier = String(state.dt.barrier || '').trim();
+      barrier = side === state.dt.activeSide
+        ? String(state.dt.barrier || '').trim()
+        : getDefaultDtBarrier(pair, state.dt.tradeType, side);
       if (!barrier || !Number.isFinite(Number(barrier))) {
         return { plan: null, error: 'Enter a numeric barrier.' };
       }
@@ -3016,7 +3019,7 @@
       barrier = String(Math.max(0, Math.min(9, Math.floor(Number(state.dt.digit) || 0))));
     }
 
-    const isSideB = state.dt.activeSide === 'B';
+    const isSideB = side === 'B';
     const leg = isSideB ? pair.legB : pair.legA;
     const label = isSideB ? pair.legBLabel : pair.legALabel;
     const symbolName = symbolInfo ? symbolInfo.name : symbol;
@@ -3075,6 +3078,9 @@
     const freeSlots = state.maxPositions - state.openPositions - state.pendingPurchases;
     if (els.dtBuyButton) {
       els.dtBuyButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 1);
+    }
+    if (els.dtHedgeButton) {
+      els.dtHedgeButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 2 && getDTraderActivePair());
     }
   }
 
@@ -3145,7 +3151,52 @@
     );
   }
 
-  async function executeDTraderBuy() {
+  function buildDTraderHedgePlans() {
+    const plans = [];
+    for (const side of ['A', 'B']) {
+      const result = buildDTraderProposalPlan(side);
+      if (result.error || !result.plan) return result;
+      plans.push(result.plan);
+    }
+    return { plans, error: '' };
+  }
+
+  function recordManualDTraderPurchase(quote, bought) {
+    const contractId = String(bought.contract_id);
+    const entryTick = getLatestChartTick(quote.symbol);
+    const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : quote.askPrice;
+    state.contracts.set(contractId, {
+      botId: null,
+      settled: false,
+      trackPnl: true,
+      manual: true,
+      contractType: quote.contractType,
+      symbol: quote.symbol,
+      symbolName: quote.symbolName,
+      stake: buyCost,
+      barrier: quote.barrier,
+      barrierTwo: quote.barrierTwo,
+      entryPrice: Number.isFinite(Number(bought.spot)) ? Number(bought.spot) : (entryTick ? entryTick.quote : null),
+      entryEpoch: entryTick ? entryTick.epoch : Math.floor(Date.now() / 1000),
+      profit: 0,
+      status: 'Open',
+      leg: quote.legKey || null,
+      existing: false,
+      isValidToSell: false,
+      bidPrice: null,
+      currentSpot: null,
+      tickCount: null,
+      pipSize: state.dt.pipSize,
+      subscriptionId: ''
+    });
+    logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(buyCost, state.currency)} · #${contractId}`, 'trade');
+    watchContractWithRetry(contractId, null).catch((watchError) => {
+      logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
+    });
+    return contractId;
+  }
+
+  async function executeDTraderOrders(plans, isHedge = false) {
     if (state.dt.busy) return;
     if (!state.connected || !state.sessionReady) {
       return showToast('Connect a Deriv account in Overview before placing trades.', 'error');
@@ -3155,16 +3206,18 @@
     }
     if (checkSessionRiskGuard(true)) return;
 
-    const { plan, error } = buildDTraderProposalPlan();
-    if (error || !plan) return showToast(error || 'Check trade parameters.', 'error');
+    if (!Array.isArray(plans) || !plans.length) return showToast('Check trade parameters.', 'error');
 
-    if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
+    const requiredSlots = plans.length;
+    if (state.openPositions + state.pendingPurchases + requiredSlots > state.maxPositions) {
       return showToast(`Position limit reached (${state.maxPositions}).`, 'error');
     }
 
     const connection = state.socket;
     const accountType = getAccountType(state.account);
-    const previewQuote = quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null;
+    const previewQuotes = plans.map((plan) => (
+      plan.legKey === state.dt.activeSide && quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null
+    ));
 
     state.dt.busy = true;
     let reservedSlots = 0;
@@ -3174,13 +3227,16 @@
 
     try {
       if (accountType === 'real') {
-        const orderSummary = previewQuote
-          ? `${plan.label}: ${formatMoney(previewQuote.askPrice, state.currency)} stake → ${formatMoney(previewQuote.payout, state.currency)} payout (${formatMoney(previewQuote.profit, state.currency, true)})`
-          : `${plan.label}: ${formatMoney(plan.stake, state.currency)} stake · ${plan.duration}${plan.durationUnit}`;
+        const orderSummary = plans.map((plan, index) => {
+          const quote = previewQuotes[index];
+          return quote
+            ? `${plan.label}: ${formatMoney(quote.askPrice, state.currency)} stake → ${formatMoney(quote.payout, state.currency)} payout`
+            : `${plan.label}: ${formatMoney(plan.stake, state.currency)} stake · ${plan.duration}${plan.durationUnit}`;
+        }).join('\n');
         const accepted = await showConfirmModal({
-          title: 'Place real DTrader order?',
-          message: `Execute manual order on ${plan.symbolName} (REAL)?\n\n${orderSummary}\n\nContracts can lose the full stake.`,
-          confirmLabel: 'Place real order',
+          title: isHedge ? 'Place real manual hedge?' : 'Place real DTrader order?',
+          message: `Execute ${isHedge ? 'a two-contract manual hedge' : 'a manual order'} on ${plans[0].symbolName} (REAL)?\n\n${orderSummary}\n\nContracts can lose the full stake.`,
+          confirmLabel: isHedge ? 'Place real hedge' : 'Place real order',
           danger: true
         });
         if (!accepted) return;
@@ -3190,18 +3246,19 @@
         throw new Error('The Deriv connection changed before the order could be placed.');
       }
       if (state.riskLocked) throw new Error('The session risk guard stopped new trades.');
-      if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
+      if (state.openPositions + state.pendingPurchases + requiredSlots > state.maxPositions) {
         throw new Error('Global open-position limit reached.');
       }
 
-      reservedSlots = 1;
-      state.pendingPurchases += 1;
+      reservedSlots = requiredSlots;
+      state.pendingPurchases += requiredSlots;
       updateSummary();
       updateDTraderActionButtons();
 
       const quoteAgeMs = Date.now() - (state.dt.quoteTimestamp || 0);
-      let activeQuote = previewQuote && quoteAgeMs < 4000 ? previewQuote : null;
-      if (!activeQuote) {
+      const activeQuotes = await Promise.all(plans.map(async (plan, index) => {
+        const previewQuote = previewQuotes[index];
+        if (previewQuote && quoteAgeMs < 4000) return previewQuote;
         const freshQuote = parseProposalQuote(await socketRequest(proposalRequest(plan)), plan);
         if (!state.connected || state.socket !== connection) {
           throw new Error('The Deriv connection changed before the order could be placed.');
@@ -3213,76 +3270,62 @@
           freshQuote.payout < previewQuote.payout * 0.97;
         if (stakeExceeded || payoutDropped) {
           driftAborted = true;
-          state.dt.quote = freshQuote;
-          state.dt.quoteTimestamp = Date.now();
-          renderDTraderQuote();
-          showToast('Live quote drifted (>3%). Order cancelled and quote refreshed.', 'error');
-          logActivity('DTrader quote drifted', `${freshQuote.label} · payout or price drifted before purchase.`, 'error');
-          return;
+          if (plan.legKey === state.dt.activeSide) {
+            state.dt.quote = freshQuote;
+            state.dt.quoteTimestamp = Date.now();
+            renderDTraderQuote();
+          }
+          throw new Error(`Live quote drifted for ${freshQuote.label} (>3%). Order cancelled and quote refreshed.`);
         }
-        activeQuote = freshQuote;
-      }
+        return freshQuote;
+      }));
 
-      let buyResponse;
-      try {
-        buyResponse = await socketRequest({ buy: activeQuote.proposalId, price: activeQuote.askPrice });
-      } catch (buyError) {
+      const buyResults = await Promise.allSettled(activeQuotes.map((quote) => (
+        socketRequest({ buy: quote.proposalId, price: quote.askPrice })
+      )));
+      const contractIds = [];
+      let uncertainBuy = false;
+      let apiErrorMessage = '';
+      for (let index = 0; index < buyResults.length; index += 1) {
+        const result = buyResults[index];
+        const quote = activeQuotes[index];
+        if (result.status === 'fulfilled') {
+          const bought = result.value && result.value.buy;
+          if (!bought || !bought.contract_id) {
+            uncertainBuy = true;
+            continue;
+          }
+          contractIds.push(recordManualDTraderPurchase(quote, bought));
+          state.openPositions += 1;
+          continue;
+        }
+        const buyError = result.reason;
         if (buyError && buyError.isApiError) {
-          if (buyError.code === 'MarketIsClosed') handleMarketClosedError(activeQuote.symbol);
-          throw buyError;
+          if (buyError.code === 'MarketIsClosed') handleMarketClosedError(quote.symbol);
+          if (!apiErrorMessage) apiErrorMessage = buyError.message;
+        } else {
+          uncertainBuy = true;
+          if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
         }
-        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
-        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${(buyError && buyError.message) || ''}`);
-      }
-
-      const bought = buyResponse && buyResponse.buy;
-      if (!bought || !bought.contract_id) {
-        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
-        throw new Error('Manual purchase outcome is uncertain; check your Deriv positions before resuming.');
       }
 
       reservedSlots = 0;
-      state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
-      state.openPositions += 1;
+      state.pendingPurchases = Math.max(0, state.pendingPurchases - requiredSlots);
 
-      const contractId = String(bought.contract_id);
-      const entryTick = getLatestChartTick(activeQuote.symbol);
-      const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : activeQuote.askPrice;
-      state.contracts.set(contractId, {
-        botId: null,
-        settled: false,
-        trackPnl: true,
-        manual: true,
-        contractType: activeQuote.contractType,
-        symbol: activeQuote.symbol,
-        symbolName: activeQuote.symbolName,
-        stake: buyCost,
-        barrier: activeQuote.barrier,
-        barrierTwo: activeQuote.barrierTwo,
-        entryPrice: Number.isFinite(Number(bought.spot)) ? Number(bought.spot) : (entryTick ? entryTick.quote : null),
-        entryEpoch: entryTick ? entryTick.epoch : Math.floor(Date.now() / 1000),
-        profit: 0,
-        status: 'Open',
-        leg: null,
-        existing: false,
-        isValidToSell: false,
-        bidPrice: null,
-        currentSpot: null,
-        tickCount: null,
-        pipSize: state.dt.pipSize,
-        subscriptionId: ''
-      });
-
-      logActivity('Manual contract purchased', `${activeQuote.label} · ${activeQuote.symbolName} · ${formatMoney(buyCost, state.currency)} · #${contractId}`, 'trade');
-      watchContractWithRetry(contractId, null).catch((watchError) => {
-        logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
-      });
+      if (uncertainBuy) {
+        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
+      }
+      if (apiErrorMessage) throw new Error(apiErrorMessage);
 
       renderOpenContracts();
       renderDTraderPositions();
       syncDTraderChartOverlays();
       updateSummary();
-      showToast(`${activeQuote.label} contract #${contractId} opened.`, 'success');
+      showToast(isHedge
+        ? `Manual hedge opened: ${contractIds.map((id) => `#${id}`).join(' + ')}.`
+        : `${activeQuotes[0].label} contract #${contractIds[0]} opened.`,
+        'success');
     } catch (err) {
       showToast(err.message, 'error');
       logActivity('Manual trade failed', err.message, 'error');
@@ -3299,6 +3342,18 @@
         if (!driftAborted) scheduleDTraderQuote();
       }
     }
+  }
+
+  async function executeDTraderBuy() {
+    const { plan, error } = buildDTraderProposalPlan();
+    if (error || !plan) return showToast(error || 'Check trade parameters.', 'error');
+    await executeDTraderOrders([plan], false);
+  }
+
+  async function executeDTraderHedge() {
+    const result = buildDTraderHedgePlans();
+    if (result.error || !result.plans) return showToast(result.error || 'Check trade parameters.', 'error');
+    await executeDTraderOrders(result.plans, true);
   }
 
   async function sellContractEarly(contractId, buttonEl = null) {
@@ -6075,6 +6130,7 @@
   }
 
   if (els.dtBuyButton) els.dtBuyButton.addEventListener('click', executeDTraderBuy);
+  if (els.dtHedgeButton) els.dtHedgeButton.addEventListener('click', executeDTraderHedge);
   els.disconnect.addEventListener('click', disconnect);
   els.lossLimit.addEventListener('change', updateLossLimit);
   for (const riskEl of [els.takeProfitInput, els.trailingStopInput, els.maxConsecLossesInput]) {

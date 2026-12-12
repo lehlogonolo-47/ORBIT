@@ -1568,6 +1568,26 @@ canvas[data-cursor="ns-resize"] { cursor: ns-resize; }
 }
 .dt-buy-cta.is-side-b:hover:not(:disabled) { background: var(--dt-red-hover); }
 
+.dt-hedge-cta {
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 15px;
+  border: 1px solid var(--dt-border-strong);
+  border-radius: 999px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: var(--dt-card);
+  color: var(--dt-text);
+  transition: border-color .15s, background .15s, transform .12s;
+}
+.dt-hedge-cta:hover:not(:disabled) { border-color: var(--dt-amber); background: var(--dt-elevated); transform: translateY(-1px); }
+.dt-hedge-cta:disabled { opacity: .48; cursor: not-allowed; }
+.dt-hedge-cta strong { font-size: 12px; }
+.dt-hedge-cta span { color: var(--dt-text-muted); font-size: 9px; }
+
 .dt-ticket-status {
   margin: 0;
   padding: 2px 4px;
