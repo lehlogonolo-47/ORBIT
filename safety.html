@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Trading risk, account safety and responsible-use information for Orbit.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
   <title>Trading Safety | Orbit</title>
   <link rel="stylesheet" href="trust.css">
 </head>
@@ -26,7 +27,7 @@
     </section>
     <section>
       <h2>Security</h2>
-      <p>Do not share a Personal Access Token or authorization code. Always verify that the address begins with the official Orbit domain before signing in, and use a trusted device.</p>
+      <p>Authentication uses official Deriv OAuth on <code>auth.deriv.com</code>. Do not share an OAuth authorization code or session link. Always verify the browser address before authorizing access, and use a trusted device.</p>
     </section>
     <a class="back-link" href="/">← Return to Orbit</a>
   </main>

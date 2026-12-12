@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  const API_BASE = 'https://api.derivws.com';
   const MAX_ACTIVITY = 50;
   const SUPPORTED_CONTRACT_TYPES = new Set([
     'CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER',
@@ -29,6 +28,8 @@
     PUT: 'Fall',
     CALLE: 'Rise · Equal',
     PUTE: 'Fall · Equal',
+    HIGHER: 'Higher',
+    LOWER: 'Lower',
     DIGITMATCH: 'Digit Match',
     DIGITDIFF: 'Digit Differs',
     DIGITOVER: 'Digit Over',
@@ -41,6 +42,7 @@
     EXPIRYRANGEE: 'Expiry Range · Equal',
     EXPIRYMISS: 'Expiry Outside Range',
     EXPIRYMISSE: 'Expiry Outside Range · Equal',
+    RANGE: 'Range',
     ASIANU: 'Asian Up',
     ASIAND: 'Asian Down',
     RESETCALL: 'Reset Rise',
@@ -56,7 +58,8 @@
   const PAGE_TITLES = {
     overview: 'Overview',
     bots: 'Bot Trades',
-    'manual-trades': 'Manual Trades'
+    'manual-trades': 'Manual Trades',
+    history: 'Trades History'
   };
   const DURATION_FACTORS = { t: 1, s: 1, m: 60, h: 3600, d: 86400 };
   const CURRENCY_DECIMALS = {
@@ -72,19 +75,24 @@
     UST: 2,
     JPY: 0
   };
-  const PAT_SESSION_KEYS = {
-    appId: 'orbit_pat_app_id',
-    token: 'orbit_pat_token',
-    accountId: 'orbit_pat_account_id'
-  };
   const PRESET_STORAGE_KEY = 'orbit_bot_presets_v1';
+  const LAST_ACCOUNT_STORAGE_KEY = 'orbit_last_account_v1';
+  const RISK_CONTROLS_STORAGE_KEY = 'orbit_risk_controls_v1';
+  const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 25000];
   const Strategy = window.OrbitStrategy;
+  const LogSaver = window.OrbitLogSaver || null;
+  let riskSaveBtnTimer = null;
+  let riskControlsSavedAt = 0;
+  let sessionRestorePromise = null;
 
   const state = {
-    appId: '',
-    token: '',
     authMode: '',
     oauthCallbackAttempted: false,
+    oauthInitInFlight: false,
+    sessionRestoreInFlight: false,
+    lastWakeCheckAt: 0,
+    sessionExpiresAt: 0,
+    sessionExpiryWarned: false,
     accounts: [],
     account: null,
     lastAccount: null,
@@ -92,7 +100,19 @@
     socket: null,
     publicSocket: null,
     publicPending: new Map(),
+    publicPingTimer: null,
     pingTimer: null,
+    pingWorker: null,
+    pingFailureCount: 0,
+    lastSocketActivityAt: 0,
+    reconnectTimer: null,
+    reconnectAttempts: 0,
+    reconnectInGrace: false,
+    pausedBotsForReconnect: [],
+    reconnectContractMeta: new Map(),
+    rateLimitUntil: 0,
+    consecutiveRateLimits: 0,
+    scanCache: new Map(),
     requestSequence: 0,
     pending: new Map(),
     bots: [],
@@ -113,6 +133,8 @@
     takeProfit: 0,
     trailingStop: 0,
     maxConsecutiveLosses: 0,
+    minStakeLimit: 0,
+    maxStakeLimit: 0,
     connected: false,
     connecting: false,
     reconnecting: false,
@@ -124,7 +146,27 @@
     manualDisconnect: false,
     scanRequestSequence: 0,
     botTickStreams: new Map(),
+    recentSettledContracts: [],
+    closedTradeHistory: new Map(),
+    historySynced: false,
+    historyLoading: false,
+    historyFilters: { tab: 'all', source: 'all', result: 'all', period: 'all' },
+    liveMonitorBotId: null,
+    detailTradeId: null,
+    blmFullscreen: false,
+    blmCollapsed: false,
+    blmSavingLog: false,
+    blmChartTab: 'price',
+    blmFeedSymbol: '',
+    blmFeedSubId: '',
+    blmFeedSocket: null,
+    blmFeedSeq: 0,
+    blmLastPrice: null,
+    blmPipSize: 2,
+    activePage: 'overview',
     presets: [],
+    editingBotId: null,
+    botLibraryCategory: 'all',
     dt: {
       symbol: '1HZ100V',
       symbols: [],
@@ -142,6 +184,7 @@
       granularity: 0,
       indicators: { sma: false, ema: false, bb: false, rsi: false },
       theme: 'dark',
+      subscribedSymbol: '',
       subscriptionId: '',
       subscriptionSocket: null,
       feedSeq: 0,
@@ -155,23 +198,16 @@
       pipSize: 2,
       ticks: [],
       busy: false,
-      initialized: false
+      initialized: false,
+      focusedContractId: null
     }
   };
 
   const $ = (selector) => document.querySelector(selector);
   const els = {
-    form: $('#credentials-form'),
-    appId: $('#app-id'),
-    token: $('#api-token'),
-    toggleTokenVisibility: $('#toggle-token-visibility'),
-    loadAccounts: $('#load-accounts-button'),
-    rememberToken: $('#remember-token'),
-    forgetSavedCredentials: $('#forget-saved-credentials'),
     oauthConnectBlock: $('#oauth-connect-block'),
     oauthLogin: $('#oauth-login-button'),
     oauthHint: $('#oauth-hint'),
-    patFallback: $('#pat-fallback'),
     oauthLogout: $('#oauth-logout-button'),
     accountPick: $('#account-pick'),
     accountSelect: $('#account-select'),
@@ -206,6 +242,14 @@
     botsHeadingCount: $('#bots-heading-count'),
     botList: $('#bot-list'),
     botEmpty: $('#bot-empty'),
+    botLibrary: $('#bot-library'),
+    botLibraryFilters: $('#bot-library-filters'),
+    botLibraryGrid: $('#bot-library-grid'),
+    botBuilder: $('#bot-builder'),
+    botEditBanner: $('#bot-edit-banner'),
+    botEditLabel: $('#bot-edit-label'),
+    cancelBotEditButton: $('#cancel-bot-edit-button'),
+    createBotButton: $('#create-bot-button'),
     presetBar: $('#preset-bar'),
     presetSelect: $('#preset-select'),
     loadPreset: $('#load-preset-button'),
@@ -265,6 +309,8 @@
     stakeStepsWrap: $('#stake-steps-wrap'),
     stakeStepsLabel: $('#stake-steps-label'),
     stakeStepsInput: $('#stake-steps-input'),
+    botMinStakeInput: $('#bot-min-stake-input'),
+    botMaxStakeInput: $('#bot-max-stake-input'),
     manualTradesSection: $('#manual-trades-section'),
     dtraderWorkspace: $('#dtrader-workspace'),
     dtMarketTrigger: $('#dt-market-trigger'),
@@ -294,6 +340,19 @@
     dtZoomReset: $('#dt-zoom-reset'),
     dtZoomIn: $('#dt-zoom-in'),
     dtChartOverlay: $('#dt-chart-overlay'),
+    dtContractCard: $('#dt-contract-card'),
+    dtCcStatus: $('#dt-cc-status'),
+    dtCcTitle: $('#dt-cc-title'),
+    dtCcProgressText: $('#dt-cc-progress-text'),
+    dtCcDismiss: $('#dt-cc-dismiss'),
+    dtCcProgress: $('#dt-cc-progress'),
+    dtCcStake: $('#dt-cc-stake'),
+    dtCcPayout: $('#dt-cc-payout'),
+    dtCcEntry: $('#dt-cc-entry'),
+    dtCcBarrier: $('#dt-cc-barrier'),
+    dtCcPnlLabel: $('#dt-cc-pnl-label'),
+    dtCcPnl: $('#dt-cc-pnl'),
+    dtCcSellBtn: $('#dt-cc-sell-btn'),
     dtOrderTicket: $('#dt-order-ticket'),
     dtSideToggle: $('#dt-side-toggle'),
     dtSideA: $('#dt-side-a'),
@@ -314,7 +373,6 @@
     dtEqualsRow: $('#dt-equals-row'),
     dtAllowEquals: $('#dt-allow-equals'),
     dtBuyButton: $('#dt-buy-button'),
-    dtHedgeButton: $('#dt-hedge-button'),
     dtBuyTitle: $('#dt-buy-title'),
     dtBuyPayout: $('#dt-buy-payout'),
     dtQuoteStatus: $('#dt-quote-status'),
@@ -333,31 +391,124 @@
     takeProfitInput: $('#take-profit-input'),
     trailingStopInput: $('#trailing-stop-input'),
     maxConsecLossesInput: $('#max-consec-losses-input'),
+    minStakeLimitInput: $('#min-stake-limit-input'),
+    maxStakeLimitInput: $('#max-stake-limit-input'),
     riskCurrencyPrefix: $('#risk-currency-prefix'),
     positionMinus: $('#position-minus'),
     positionPlus: $('#position-plus'),
     positionLimit: $('#position-limit-value'),
     maxPositionsInput: $('#max-positions-input'),
+    saveRiskControlsBtn: $('#save-risk-controls-button'),
+    riskSaveStatus: $('#risk-save-status'),
     activity: $('#activity-list'),
-    toastRegion: $('#toast-region')
+    toastRegion: $('#toast-region'),
+    historySection: $('#history-section'),
+    histRefreshButton: $('#hist-refresh-button'),
+    histExportCsv: $('#hist-export-csv'),
+    histBalance: $('#hist-balance'),
+    histFloatingPnl: $('#hist-floating-pnl'),
+    histRealizedPnl: $('#hist-realized-pnl'),
+    histWinRate: $('#hist-win-rate'),
+    histWlSub: $('#hist-wl-sub'),
+    histProfitFactor: $('#hist-profit-factor'),
+    histVolumeSub: $('#hist-volume-sub'),
+    histSubtabs: $('#hist-subtabs'),
+    histTabAll: $('#hist-tab-all'),
+    histAllCount: $('#hist-all-count'),
+    histTabLive: $('#hist-tab-live'),
+    histLiveCount: $('#hist-live-count'),
+    histTabClosed: $('#hist-tab-closed'),
+    histClosedCount: $('#hist-closed-count'),
+    histSourceFilter: $('#hist-source-filter'),
+    histResultFilter: $('#hist-result-filter'),
+    histPeriodFilter: $('#hist-period-filter'),
+    histTable: $('#hist-table'),
+    histTableBody: $('#hist-table-body'),
+    histTableFoot: $('#hist-table-foot'),
+    histFootSummary: $('#hist-foot-summary'),
+    histFootStake: $('#hist-foot-stake'),
+    histFootPayout: $('#hist-foot-payout'),
+    histFootGross: $('#hist-foot-gross'),
+    histFootNet: $('#hist-foot-net'),
+    histEmpty: $('#hist-empty'),
+    botLiveModal: $('#bot-live-modal'),
+    blmStatusPill: $('#blm-status-pill'),
+    blmTitle: $('#blm-title'),
+    blmSubtitle: $('#blm-subtitle'),
+    blmCollapseBtn: $('#blm-collapse-btn'),
+    blmFullscreenBtn: $('#blm-fullscreen-btn'),
+    blmToggleBtn: $('#blm-toggle-btn'),
+    blmCloseBtn: $('#blm-close-btn'),
+    blmLiveBanner: $('#blm-live-banner'),
+    blmLiveDot: $('#blm-live-dot'),
+    blmLiveStatus: $('#blm-live-status'),
+    blmStopDetail: $('#blm-stop-detail'),
+    blmUnlockBtn: $('#blm-unlock-btn'),
+    blmNetPnl: $('#blm-net-pnl'),
+    blmFloatingPnl: $('#blm-floating-pnl'),
+    blmTradesText: $('#blm-trades-text'),
+    blmTradesProgress: $('#blm-trades-progress'),
+    blmWinRate: $('#blm-win-rate'),
+    blmStakeInfo: $('#blm-stake-info'),
+    blmLogBar: $('#blm-log-bar'),
+    blmFolderLabel: $('#blm-folder-label'),
+    blmLogFormat: $('#blm-log-format'),
+    blmFolderBtn: $('#blm-folder-btn'),
+    blmSaveLogBtn: $('#blm-save-log-btn'),
+    blmPeakInfo: $('#blm-peak-info'),
+    blmChartTabs: $('#blm-chart-tabs'),
+    blmTabPrice: $('#blm-tab-price'),
+    blmTabEquity: $('#blm-tab-equity'),
+    blmLivePrice: $('#blm-live-price'),
+    blmPriceStage: $('#blm-price-stage'),
+    blmPriceCanvas: $('#blm-price-canvas'),
+    blmZoomOut: $('#blm-zoom-out'),
+    blmZoomReset: $('#blm-zoom-reset'),
+    blmZoomIn: $('#blm-zoom-in'),
+    blmPriceOverlay: $('#blm-price-overlay'),
+    blmEquityStage: $('#blm-equity-stage'),
+    blmEquityCanvas: $('#blm-equity-canvas'),
+    blmOpenCount: $('#blm-open-count'),
+    blmOpenList: $('#blm-open-list'),
+    blmClosedCount: $('#blm-closed-count'),
+    blmClosedBody: $('#blm-closed-body'),
+    blmClosedEmpty: $('#blm-closed-empty'),
+    blmCollapsedBar: $('#blm-collapsed-bar'),
+    blmMiniStatusPill: $('#blm-mini-status-pill'),
+    blmMiniTitle: $('#blm-mini-title'),
+    blmMiniPnl: $('#blm-mini-pnl'),
+    blmMiniTrades: $('#blm-mini-trades'),
+    blmExpandBtn: $('#blm-expand-btn'),
+    blmMiniToggleBtn: $('#blm-mini-toggle-btn'),
+    blmMiniCloseBtn: $('#blm-mini-close-btn'),
+    tradeDetailModal: $('#trade-detail-modal'),
+    tdmStatusPill: $('#tdm-status-pill'),
+    tdmTitle: $('#tdm-title'),
+    tdmSubtitle: $('#tdm-subtitle'),
+    tdmCloseBtn: $('#tdm-close-btn'),
+    tdmProfitStrip: $('#tdm-profit-strip'),
+    tdmProfit: $('#tdm-profit'),
+    tdmRoiText: $('#tdm-roi-text'),
+    tdmSourceBadge: $('#tdm-source-badge'),
+    tdmId: $('#tdm-id'),
+    tdmDuration: $('#tdm-duration'),
+    tdmStake: $('#tdm-stake'),
+    tdmPayout: $('#tdm-payout'),
+    tdmEntry: $('#tdm-entry'),
+    tdmBarrier: $('#tdm-barrier'),
+    tdmExit: $('#tdm-exit'),
+    tdmTimes: $('#tdm-times'),
+    tdmTicksBox: $('#tdm-ticks-box'),
+    tdmTicksMeta: $('#tdm-ticks-meta'),
+    tdmTickCanvas: $('#tdm-tick-canvas'),
+    tdmTickList: $('#tdm-tick-list'),
+    tdmLongcode: $('#tdm-longcode')
   };
 
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
   let activeModalClose = null;
   let publicSocketPromise = null;
   let connectPromptOpen = false;
-
-  function sanitizeCredentialInput(value) {
-    return String(value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  }
-
-  function setTokenVisibility(visible) {
-    if (!els.token || !els.toggleTokenVisibility) return;
-    els.token.type = visible ? 'text' : 'password';
-    els.toggleTokenVisibility.textContent = visible ? 'Hide' : 'Show';
-    els.toggleTokenVisibility.setAttribute('aria-label', visible ? 'Hide token' : 'Show token');
-    els.toggleTokenVisibility.setAttribute('aria-pressed', visible ? 'true' : 'false');
-  }
 
   function showConfirmModal({ title = 'Confirm action', message = '', confirmLabel = 'Continue', danger = false } = {}) {
     if (!els.confirmModal) return Promise.resolve(false);
@@ -464,34 +615,6 @@
     window.setTimeout(() => toast.remove(), 5500);
   }
 
-  function clearSavedPat() {
-    for (const key of Object.values(PAT_SESSION_KEYS)) sessionStorage.removeItem(key);
-  }
-
-  function savePatCredentials(appId, token) {
-    if (!els.rememberToken.checked) {
-      clearSavedPat();
-      els.forgetSavedCredentials.hidden = true;
-      return;
-    }
-    sessionStorage.setItem(PAT_SESSION_KEYS.appId, appId);
-    sessionStorage.setItem(PAT_SESSION_KEYS.token, token);
-    els.forgetSavedCredentials.hidden = false;
-  }
-
-  async function restorePatSession() {
-    const appId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-    const token = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
-    if (!appId || !token || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId) || !/^[\x21-\x7E]+$/.test(token)) return;
-
-    els.appId.value = appId;
-    els.token.value = token;
-    els.rememberToken.checked = true;
-    els.forgetSavedCredentials.hidden = false;
-    if (els.patFallback) els.patFallback.open = true;
-    await handleLoadAccounts({ preventDefault() {} }, true);
-  }
-
   function logActivity(type, detail, tone = 'info') {
     const empty = els.activity.querySelector('.activity-empty');
     if (empty) empty.remove();
@@ -515,12 +638,29 @@
     while (els.activity.children.length > MAX_ACTIVITY) els.activity.lastElementChild.remove();
   }
 
+  function getSessionRiskLockDetail() {
+    const curr = state.currency || 'USD';
+    if (state.riskLockReason === 'loss_limit') {
+      return `Session loss limit reached (${formatMoney(state.sessionPnl, curr)} / -${formatMoney(Math.abs(state.lossLimit), curr)}). Raise your Loss Limit in Risk Controls or unlock to resume.`;
+    }
+    if (state.riskLockReason === 'take_profit') {
+      return `Session take-profit target hit (${formatMoney(state.sessionPnl, curr, true)}). Profits locked!`;
+    }
+    if (state.riskLockReason === 'trailing_stop') {
+      return `Trailing profit lock triggered from peak ${formatMoney(state.peakSessionPnl, curr, true)}.`;
+    }
+    if (state.riskLockReason === 'consecutive_losses') {
+      return `Reached max consecutive losses (${state.consecutiveLosses} in a row).`;
+    }
+    return 'Paused for safety after an unconfirmed order timeout. Verify open positions and click Acknowledge & unlock.';
+  }
+
   function renderRiskLockBanner() {
     if (!els.riskLockBanner) return;
     els.riskLockBanner.hidden = !state.riskLocked;
     if (!state.riskLocked) return;
     if (state.riskLockReason === 'loss_limit') {
-      els.riskLockMessage.textContent = `Session loss limit reached (${formatMoney(state.sessionPnl, state.currency)}). Increase the session loss limit in Risk controls before unlocking.`;
+      els.riskLockMessage.textContent = getSessionRiskLockDetail();
     } else if (state.riskLockReason === 'take_profit') {
       els.riskLockMessage.textContent = `Take-profit target reached (${formatMoney(state.sessionPnl, state.currency, true)}). Raise or clear Take profit before unlocking.`;
     } else if (state.riskLockReason === 'trailing_stop') {
@@ -528,7 +668,7 @@
     } else if (state.riskLockReason === 'consecutive_losses') {
       els.riskLockMessage.textContent = `Max consecutive losses reached (${state.consecutiveLosses}/${state.maxConsecutiveLosses}). Acknowledge to reset streak counter and unlock.`;
     } else {
-      els.riskLockMessage.textContent = 'Trading paused because a purchase outcome could not be confirmed. Verify open positions in Deriv before unlocking.';
+      els.riskLockMessage.textContent = getSessionRiskLockDetail();
     }
   }
 
@@ -579,7 +719,7 @@
       kind === 'connecting' ? 'connected' : '';
     els.connectionDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
     els.sideStatusDot.className = `status-dot ${kind === 'real' || kind === 'demo' ? 'connected' : kind}`;
-    els.disconnect.hidden = !state.connected && !state.connecting;
+    els.disconnect.hidden = !state.connected && !state.connecting && !state.reconnectInGrace;
     els.riskDot.className = `status-dot ${state.riskLocked ? 'error' : state.connected ? 'connected' : ''}`;
     const lockLabel = state.riskLockReason === 'loss_limit' ? 'Loss limit reached · bots stopped' :
       state.riskLockReason === 'take_profit' ? 'Take-profit target reached · bots stopped' :
@@ -606,6 +746,47 @@
     return account.account_id || account.id || account.loginid || '';
   }
 
+  function loadSavedLastAccount() {
+    try {
+      const raw = localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const accountId = typeof parsed.accountId === 'string' ? parsed.accountId.trim() : '';
+      if (!accountId) return null;
+      return {
+        accountId,
+        type: parsed.type === 'demo' || parsed.type === 'real' ? parsed.type : '',
+        savedAt: Number(parsed.savedAt) || 0
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLastConnectedAccount(account) {
+    if (!account || typeof account !== 'object') return;
+    const accountId = getAccountId(account);
+    if (!accountId) return;
+    try {
+      localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify({
+        accountId,
+        type: getAccountType(account),
+        savedAt: Date.now()
+      }));
+    } catch {
+      // Ignore storage errors (e.g. private browsing)
+    }
+  }
+
+  function clearSavedLastAccount() {
+    try {
+      localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   function getAccountsFromResponse(payload) {
     const data = payload && payload.data;
     const accounts = (data && (data.accounts || data)) || (payload && payload.accounts);
@@ -614,120 +795,43 @@
     return [];
   }
 
-  async function apiRequest(path, token, appId, options = {}) {
+  async function apiRequest(path) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      let requestUrl = `${API_BASE}${path}`;
+      if (state.authMode !== 'oauth') {
+        throw new Error('Please connect via official Deriv OAuth first.');
+      }
+      let requestUrl;
       let requestOptions;
-      if (state.authMode === 'oauth') {
-        const accountMatch = path.match(/^\/trading\/v1\/options\/accounts\/([^/]+)\/otp$/);
-        if (path === '/trading/v1/options/accounts') {
-          requestUrl = '/api/deriv/accounts';
-          requestOptions = { method: 'GET', credentials: 'same-origin' };
-        } else if (accountMatch) {
-          requestUrl = '/api/deriv/otp';
-          requestOptions = {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accountId: decodeURIComponent(accountMatch[1]) })
-          };
-        } else {
-          throw new Error('This Deriv request is not available for OAuth sign-in.');
-        }
-      } else {
+      const accountMatch = path.match(/^\/trading\/v1\/options\/accounts\/([^/]+)\/otp$/);
+      if (path === '/trading/v1/options/accounts') {
+        requestUrl = '/api/deriv/accounts';
+        requestOptions = { method: 'GET', credentials: 'same-origin' };
+      } else if (accountMatch) {
+        requestUrl = '/api/deriv/otp';
         requestOptions = {
-          ...options,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Deriv-App-ID': appId,
-            ...(options.headers || {})
-          }
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId: decodeURIComponent(accountMatch[1]) })
         };
+      } else {
+        throw new Error('This Deriv request is not available for OAuth sign-in.');
       }
       const response = await fetch(requestUrl, { ...requestOptions, signal: controller.signal });
-      const service = requestUrl.startsWith('/api/') ? 'Orbit’s server API' : 'Deriv';
-      const payload = await readJsonResponse(response, `${service} returned a response that was not valid JSON`);
+      const payload = await readJsonResponse(response, 'Orbit’s server API returned a response that was not valid JSON');
       if (!response.ok) {
         const rawErr = payload && payload.error;
         const detail = (typeof rawErr === 'string' ? rawErr : rawErr?.message) ||
           (payload && payload.errors && payload.errors[0] && payload.errors[0].message);
-        if (state.authMode !== 'oauth' && response.status === 401 && /invalid application/i.test(detail || '')) {
-          const err = new Error('Deriv rejected this App ID as an invalid application. Enter the App ID registered for your Deriv application, not its name or OAuth client ID.');
-          err.status = response.status;
-          throw err;
-        }
-        const err = new Error(detail || `${service} request failed (${response.status}).`);
+        const err = new Error(detail || `Orbit’s server API request failed (${response.status}).`);
         err.status = response.status;
         throw err;
       }
       return payload;
     } finally {
       window.clearTimeout(timeout);
-    }
-  }
-
-  async function handleLoadAccounts(event, restored = false) {
-    event.preventDefault();
-    const appId = sanitizeCredentialInput(els.appId.value);
-    const rawToken = sanitizeCredentialInput(els.token.value);
-    const token = rawToken.replace(/^bearer\s+/i, '');
-    els.appId.value = appId;
-    if (!appId || appId.length > 128 || !/^[\x21-\x7E]+$/.test(appId)) {
-      showToast('Enter the App ID for your registered Deriv application (letters, numbers, or symbols; no spaces or hidden characters).', 'error');
-      els.appId.focus();
-      return;
-    }
-    if (!token) {
-      showToast('Enter a Deriv Personal Access Token with trade scope.', 'error');
-      els.token.focus();
-      return;
-    }
-    if (!/^[\x21-\x7E]+$/.test(token)) {
-      showToast('The Personal Access Token contains invalid or whitespace characters. Paste only the token.', 'error');
-      els.token.focus();
-      return;
-    }
-
-    const previousAuthMode = state.authMode;
-    state.authMode = 'pat';
-    els.loadAccounts.disabled = true;
-    els.loadAccounts.textContent = 'Loading accounts…';
-    try {
-      const payload = await apiRequest('/trading/v1/options/accounts', token, appId);
-      const accounts = getAccountsFromResponse(payload)
-        .filter((account) => getAccountId(account))
-        .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
-      if (!accounts.length) throw new Error('No Options accounts were returned for this token. Check its trade scope and account access.');
-
-      state.appId = appId;
-      state.token = token;
-      populateAccountPicker(accounts);
-      try {
-        savePatCredentials(appId, token);
-      } catch {
-        els.forgetSavedCredentials.hidden = true;
-        showToast('Accounts loaded, but this browser could not save the token for this tab.', 'error');
-      }
-      els.token.value = '';
-      setTokenVisibility(false);
-      const savedAccountId = sessionStorage.getItem(PAT_SESSION_KEYS.accountId);
-      if (savedAccountId && state.accounts.some((account) => getAccountId(account) === savedAccountId)) {
-        els.accountSelect.value = savedAccountId;
-      }
-      showToast(restored ? 'Saved tab session restored. Choose your account to reconnect.' :
-        `${accounts.length} account${accounts.length === 1 ? '' : 's'} loaded. Choose an account to connect.`, 'success');
-      logActivity(restored ? 'Tab session restored' : 'Accounts loaded',
-        `${accounts.length} Deriv account${accounts.length === 1 ? '' : 's'} available.`);
-    } catch (error) {
-      if (previousAuthMode !== 'pat') state.authMode = previousAuthMode;
-      const message = error.name === 'AbortError' ? 'Deriv account request timed out. Check your connection and try again.' : error.message;
-      showToast(message, 'error');
-      logActivity('Account request failed', message, 'error');
-    } finally {
-      els.loadAccounts.disabled = false;
-      els.loadAccounts.innerHTML = 'Load my accounts <span aria-hidden="true">→</span>';
     }
   }
 
@@ -749,39 +853,30 @@
     if (els.oauthLogout) els.oauthLogout.hidden = state.authMode !== 'oauth';
   }
 
-  function forgetPatSession() {
-    try {
-      clearSavedPat();
-    } catch {
-      showToast('This browser could not clear the saved tab credentials. Close this tab to end its session.', 'error');
-      return;
-    }
-    state.appId = '';
-    state.token = '';
-    if (state.authMode === 'pat') state.authMode = '';
-    state.accounts = [];
-    state.lastAccount = null;
-    els.appId.value = '';
-    els.token.value = '';
-    setTokenVisibility(false);
-    els.rememberToken.checked = false;
-    els.accountPick.hidden = true;
-    els.forgetSavedCredentials.hidden = true;
-    showToast('Saved App ID and token cleared from this tab.', 'success');
-  }
-
   function resetOAuthLoginButton() {
     if (!els.oauthLogin) return;
     els.oauthLogin.classList.remove('loading', 'disabled');
     els.oauthLogin.removeAttribute('aria-disabled');
-    els.oauthLogin.style.pointerEvents = '';
-    els.oauthLogin.innerHTML = 'Continue with Deriv <span aria-hidden="true">→</span>';
+    els.oauthLogin.innerHTML = 'Connect on auth.deriv.com <span aria-hidden="true">→</span>';
+  }
+
+  function cancelReconnectTimer() {
+    if (state.reconnectTimer) {
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
   }
 
   function resetExpiredOAuthSession() {
+    clearSavedLastAccount();
     state.authMode = '';
-    state.appId = '';
-    state.token = '';
+    state.sessionExpiresAt = 0;
+    state.sessionExpiryWarned = false;
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
     state.accounts = [];
     state.lastAccount = null;
     els.accountSelect.replaceChildren();
@@ -789,6 +884,20 @@
     els.connectionForm.hidden = false;
     if (els.oauthLogout) els.oauthLogout.hidden = true;
     resetOAuthLoginButton();
+  }
+
+  async function syncOAuthSessionMeta() {
+    try {
+      const response = await fetch('/api/oauth/session', { credentials: 'same-origin' });
+      if (!response.ok) return;
+      const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
+      if (payload && payload.authenticated && Number.isFinite(Number(payload.expiresAt))) {
+        state.sessionExpiresAt = Number(payload.expiresAt);
+        state.sessionExpiryWarned = false;
+      }
+    } catch {
+      // Ignore transient session metadata errors
+    }
   }
 
   function formatOAuthDiagnosticsHint(diagnostics) {
@@ -813,7 +922,7 @@
     const previousMode = state.authMode;
     state.authMode = 'oauth';
     try {
-      const payload = await apiRequest('/trading/v1/options/accounts', '', '');
+      const payload = await apiRequest('/trading/v1/options/accounts');
       const accounts = getAccountsFromResponse(payload)
         .filter((account) => getAccountId(account))
         .sort((a, b) => getAccountType(a) === getAccountType(b) ? 0 : getAccountType(a) === 'demo' ? -1 : 1);
@@ -821,17 +930,6 @@
         throw new Error('No Options accounts were returned. Confirm that your Deriv authorization includes trade access.');
       }
 
-      state.appId = '';
-      state.token = '';
-      try {
-        clearSavedPat();
-      } catch {
-        // Ignore storage clear errors
-      }
-      els.token.value = '';
-      setTokenVisibility(false);
-      els.forgetSavedCredentials.hidden = true;
-      els.rememberToken.checked = false;
       populateAccountPicker(accounts);
       els.connectionForm.hidden = true;
       if (els.oauthLogout) els.oauthLogout.hidden = false;
@@ -844,133 +942,200 @@
   }
 
   async function initializeOAuth() {
-    const callbackUrl = new URL(window.location.href);
-    const oauthErrorParam = callbackUrl.searchParams.get('oauth_error');
-    const errorParam = callbackUrl.searchParams.get('error');
-    const errorDescription = callbackUrl.searchParams.get('error_description');
-    const code = callbackUrl.searchParams.get('code');
-    const returnedState = callbackUrl.searchParams.get('state');
+    state.oauthInitInFlight = true;
+    try {
+      const callbackUrl = new URL(window.location.href);
+      const oauthErrorParam = callbackUrl.searchParams.get('oauth_error');
+      const errorParam = callbackUrl.searchParams.get('error');
+      const errorDescription = callbackUrl.searchParams.get('error_description');
+      const code = callbackUrl.searchParams.get('code');
+      const returnedState = callbackUrl.searchParams.get('state');
 
-    const stripQuery = () => {
-      callbackUrl.search = '';
-      window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
-    };
+      const stripQuery = () => {
+        callbackUrl.search = '';
+        window.history.replaceState(null, '', `${callbackUrl.pathname}${callbackUrl.hash}`);
+      };
 
-    if (oauthErrorParam) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      if (els.patFallback) els.patFallback.open = true;
-      if (oauthErrorParam === 'not_configured') {
-        let diagDetail = 'missing or invalid OAuth environment variables';
-        try {
-          const cfgResp = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-          const cfg = await readJsonResponse(cfgResp, 'OAuth configuration could not be read.');
-          if (cfg && cfg.diagnostics) {
-            diagDetail = formatOAuthDiagnosticsHint(cfg.diagnostics);
+      if (oauthErrorParam) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        if (oauthErrorParam === 'not_configured') {
+          let diagDetail = 'missing or invalid OAuth environment variables';
+          try {
+            const cfgResp = await fetch('/api/oauth/config', { credentials: 'same-origin' });
+            const cfg = await readJsonResponse(cfgResp, 'OAuth configuration could not be read.');
+            if (cfg && cfg.diagnostics) {
+              diagDetail = formatOAuthDiagnosticsHint(cfg.diagnostics);
+            }
+          } catch {
+            // Use fallback detail
           }
-        } catch {
-          // Use fallback detail
+          if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${diagDetail}.`;
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          showToast('Deriv OAuth sign-in is not configured on this server.', 'error');
+        } else {
+          showToast('Deriv OAuth sign-in could not be started. Please try again.', 'error');
         }
-        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${diagDetail}. Use Personal Access Token below for now.`;
-        if (els.oauthLogin) els.oauthLogin.hidden = true;
-        showToast('Deriv OAuth sign-in is not configured on this server. Use a Personal Access Token below.', 'error');
-      } else {
-        showToast('Deriv OAuth sign-in could not be started. Try again or use a Personal Access Token below.', 'error');
+        return;
       }
-      return;
-    }
 
-    if (errorParam) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      const message = errorDescription
-        ? `Deriv sign-in failed: ${errorDescription}`
-        : 'Deriv sign-in was cancelled or denied.';
-      showToast(message, 'error');
-      logActivity('Sign-in cancelled', message, 'error');
-      return;
-    }
-
-    if (code) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      try {
-        const response = await fetch('/api/oauth/exchange', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, state: returnedState || '' })
-        });
-        const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
-        if (!response.ok) {
-          if (payload && payload.code === 'pkce_missing' && els.patFallback) {
-            els.patFallback.open = true;
-          }
-          throw new Error((payload && payload.error) || 'Could not complete Deriv sign-in.');
-        }
-        await loadOAuthAccounts();
-        showToast('Signed in with Deriv. Choose an account to connect.', 'success');
-        logActivity('Signed in', 'Deriv OAuth sign-in completed.');
-      } catch (error) {
-        const message = error.message || 'Could not complete Deriv sign-in.';
+      if (errorParam) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        const message = errorDescription
+          ? `Deriv authorization failed: ${errorDescription}`
+          : 'Deriv authorization was cancelled or denied.';
         showToast(message, 'error');
-        logActivity('Sign-in failed', message, 'error');
+        logActivity('Authorization cancelled', message, 'error');
+        return;
       }
-      return;
-    }
 
-    if (returnedState) {
-      state.oauthCallbackAttempted = true;
-      stripQuery();
-      showToast('Deriv sign-in did not return an authorization code. Please try again.', 'error');
-      return;
-    }
+      if (code) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        try {
+          const response = await fetch('/api/oauth/exchange', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, state: returnedState || '' })
+          });
+          const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
+          if (!response.ok) {
+            throw new Error((payload && payload.error) || 'Could not complete Deriv OAuth authorization.');
+          }
+          const accounts = await loadOAuthAccounts();
+          syncOAuthSessionMeta().catch(() => {});
+          const saved = loadSavedLastAccount();
+          const matchedSaved = saved && accounts.find((account) => getAccountId(account) === saved.accountId);
+          if (matchedSaved) {
+            els.accountSelect.value = saved.accountId;
+            state.lastAccount = matchedSaved;
+            showToast('Authorized via Deriv OAuth. Reconnecting your account…', 'success');
+            logActivity('Authorized', 'Deriv OAuth authorization completed.');
+            await autoReconnectSavedAccount(accounts);
+          } else {
+            showToast('Authorized via Deriv OAuth. Choose an account to connect.', 'success');
+            logActivity('Authorized', 'Deriv OAuth authorization completed.');
+          }
+        } catch (error) {
+          const message = error.message || 'Could not complete Deriv OAuth authorization.';
+          showToast(message, 'error');
+          logActivity('Authorization failed', message, 'error');
+        }
+        return;
+      }
 
-    try {
-      const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
-      let config = null;
+      if (returnedState) {
+        state.oauthCallbackAttempted = true;
+        stripQuery();
+        showToast('Deriv OAuth did not return an authorization code. Please try again.', 'error');
+        return;
+      }
+
       try {
-        config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
+        const configResponse = await fetch('/api/oauth/config', { credentials: 'same-origin' });
+        let config = null;
+        try {
+          config = await readJsonResponse(configResponse, 'OAuth configuration could not be read.');
+        } catch {
+          // Non-JSON response (e.g., 404 HTML page from static server)
+        }
+        if (configResponse.status === 503) {
+          const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
+          if (els.oauthHint) els.oauthHint.textContent = `Deriv OAuth is waiting on Vercel setting: ${detail}.`;
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          return;
+        }
+        if (!configResponse.ok || !config || !config.enabled) {
+          if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
+          if (els.oauthLogin) els.oauthLogin.hidden = true;
+          return;
+        }
+        if (els.oauthLogin) {
+          els.oauthLogin.hidden = false;
+          els.oauthLogin.href = config.startUrl || '/api/oauth/start';
+          resetOAuthLoginButton();
+        }
+        if (els.oauthHint) {
+          els.oauthHint.textContent = 'You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.';
+        }
       } catch {
-        // Non-JSON response (e.g., 404 HTML page from static server)
-      }
-      if (configResponse.status === 503) {
-        const detail = formatOAuthDiagnosticsHint(config && config.diagnostics);
-        if (els.oauthHint) els.oauthHint.textContent = `1-click Deriv OAuth is waiting on Vercel setting: ${detail}. Use Personal Access Token below for now.`;
+        if (els.oauthHint) els.oauthHint.textContent = 'Deriv OAuth requires the hosted Vercel deployment.';
         if (els.oauthLogin) els.oauthLogin.hidden = true;
-        if (els.patFallback) els.patFallback.open = true;
         return;
       }
-      if (!configResponse.ok || !config || !config.enabled) {
-        if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
-        if (els.oauthLogin) els.oauthLogin.hidden = true;
-        if (els.patFallback) els.patFallback.open = true;
-        return;
-      }
-      if (els.oauthLogin) {
-        els.oauthLogin.hidden = false;
-        els.oauthLogin.href = config.startUrl || '/api/oauth/start';
-        resetOAuthLoginButton();
-      }
-      if (els.patFallback) els.patFallback.open = false;
-      if (els.oauthHint) {
-        els.oauthHint.textContent = 'Sign in on Deriv’s secure website to load and connect your demo or real accounts in one click.';
-      }
-    } catch {
-      if (els.oauthHint) els.oauthHint.textContent = 'OAuth sign-in requires the hosted Vercel deployment. Use a Personal Access Token below.';
-      if (els.oauthLogin) els.oauthLogin.hidden = true;
-      if (els.patFallback) els.patFallback.open = true;
-      return;
-    }
 
-    try {
-      const sessionResponse = await fetch('/api/oauth/session', { credentials: 'same-origin' });
-      if (!sessionResponse.ok) return;
-      const payload = await readJsonResponse(sessionResponse, 'The OAuth service returned an unexpected response.');
-      if (payload && payload.authenticated) await loadOAuthAccounts();
-    } catch {
-      // Ignore transient session checks on startup
+      state.sessionRestoreInFlight = true;
+      try {
+        const restored = await restoreOAuthSessionWithRetry(3);
+        if (restored.authenticated && restored.accounts && restored.accounts.length) {
+          await autoReconnectSavedAccount(restored.accounts);
+        }
+      } finally {
+        state.sessionRestoreInFlight = false;
+      }
+    } finally {
+      state.oauthInitInFlight = false;
     }
+  }
+
+  async function restoreOAuthSessionWithRetry(maxAttempts = 3) {
+    if (sessionRestorePromise) return sessionRestorePromise;
+    const retryDelaysMs = [800, 1600];
+    sessionRestorePromise = (async () => {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          const sessionResponse = await fetch('/api/oauth/session', { credentials: 'same-origin' });
+          if (sessionResponse.status >= 500) {
+            throw new Error(`OAuth session check failed (${sessionResponse.status}).`);
+          }
+          if (!sessionResponse.ok) {
+            return { authenticated: false };
+          }
+          const payload = await readJsonResponse(sessionResponse, 'The OAuth service returned an unexpected response.');
+          if (!payload || !payload.authenticated) {
+            return { authenticated: false };
+          }
+          state.sessionExpiresAt = Number(payload.expiresAt) || 0;
+          state.sessionExpiryWarned = false;
+          const accounts = await loadOAuthAccounts();
+          return { authenticated: true, accounts };
+        } catch (error) {
+          if (error && error.status === 401) {
+            resetExpiredOAuthSession();
+            return { authenticated: false };
+          }
+          if (error && error.status && error.status < 500) {
+            return { authenticated: false };
+          }
+          if (attempt >= maxAttempts - 1) {
+            return { authenticated: false };
+          }
+          const delayMs = retryDelaysMs[attempt] || retryDelaysMs[retryDelaysMs.length - 1];
+          await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+        }
+      }
+      return { authenticated: false };
+    })();
+    try {
+      return await sessionRestorePromise;
+    } finally {
+      sessionRestorePromise = null;
+    }
+  }
+
+  async function autoReconnectSavedAccount(accounts) {
+    const saved = loadSavedLastAccount();
+    if (!saved || !saved.accountId || !Array.isArray(accounts) || !accounts.length) {
+      return false;
+    }
+    const matchedAccount = accounts.find((account) => getAccountId(account) === saved.accountId);
+    if (!matchedAccount) return false;
+    els.accountSelect.value = saved.accountId;
+    state.lastAccount = matchedAccount;
+    await connectAccount({ skipRealConfirm: true, autoResume: true });
+    return true;
   }
 
   async function signOutOAuth() {
@@ -981,9 +1146,15 @@
       });
       const payload = await readJsonResponse(response, 'The OAuth service returned an unexpected response.');
       if (!response.ok) throw new Error((payload && payload.error) || 'Could not sign out.');
+      clearSavedLastAccount();
       state.authMode = '';
-      state.appId = '';
-      state.token = '';
+      state.sessionExpiresAt = 0;
+      state.sessionExpiryWarned = false;
+      cancelReconnectTimer();
+      state.reconnectInGrace = false;
+      state.reconnectAttempts = 0;
+      state.pausedBotsForReconnect = [];
+      state.reconnectContractMeta.clear();
       state.accounts = [];
       state.lastAccount = null;
       els.accountSelect.replaceChildren();
@@ -991,7 +1162,7 @@
       els.connectionForm.hidden = false;
       if (els.oauthLogout) els.oauthLogout.hidden = true;
       setConnectionState('idle', 'Not connected');
-      showToast('Signed out of Deriv.', 'success');
+      showToast('Signed out of Deriv OAuth session.', 'success');
       logActivity('Signed out', 'Deriv OAuth session ended.');
     } catch (error) {
       showToast(error.message || 'Could not sign out.', 'error');
@@ -1000,15 +1171,6 @@
 
   function selectedAccount() {
     return state.accounts.find((account) => getAccountId(account) === els.accountSelect.value) || null;
-  }
-
-  function rememberSelectedAccount() {
-    if (state.authMode !== 'pat' || !els.rememberToken.checked || !els.accountSelect.value) return;
-    try {
-      sessionStorage.setItem(PAT_SESSION_KEYS.accountId, els.accountSelect.value);
-    } catch {
-      showToast('Could not remember the selected account for this tab.', 'error');
-    }
   }
 
   function socketRequest(payload, timeoutMs = 12000) {
@@ -1041,17 +1203,86 @@
       window.clearInterval(state.pingTimer);
       state.pingTimer = null;
     }
+    if (state.pingWorker) {
+      try {
+        state.pingWorker.postMessage({ type: 'stop' });
+        state.pingWorker.terminate();
+      } catch {
+        // Ignore worker cleanup errors
+      }
+      state.pingWorker = null;
+    }
   }
 
   function startPingTimer(socket) {
     stopPingTimer();
-    state.pingTimer = window.setInterval(() => {
+    state.pingFailureCount = 0;
+    state.lastSocketActivityAt = Date.now();
+
+    const sendHeartbeat = () => {
       if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) {
         stopPingTimer();
         return;
       }
-      socketRequest({ ping: 1 }).catch(() => {});
-    }, 25000);
+      if (state.sessionExpiresAt > 0 && !state.sessionExpiryWarned) {
+        const remainingMs = state.sessionExpiresAt - Date.now();
+        if (remainingMs > 0 && remainingMs <= 10 * 60 * 1000) {
+          state.sessionExpiryWarned = true;
+          showToast('Your Deriv authorization expires in under 10 minutes. Finish active bots and sign in again soon.', '');
+          logActivity('Session expiring soon', 'Deriv OAuth authorization expires in under 10 minutes. Finish active bots and sign in again soon.', 'error');
+        }
+      }
+      if (state.lastSocketActivityAt > 0 && (Date.now() - state.lastSocketActivityAt) > 65000) {
+        logActivity('Connection went silent', 'Connection went silent — reconnecting…', 'error');
+        try { socket.close(4000, 'Heartbeat stale'); } catch {}
+        return;
+      }
+      socketRequest({ ping: 1 }, 8000)
+        .then(() => {
+          if (state.socket === socket) {
+            state.pingFailureCount = 0;
+            state.lastSocketActivityAt = Date.now();
+          }
+        })
+        .catch(() => {
+          if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+          state.pingFailureCount += 1;
+          if (state.pingFailureCount >= 2) {
+            logActivity('Connection unresponsive', 'Heartbeat timed out — reconnecting automatically…', 'error');
+            try { socket.close(4000, 'Heartbeat timeout'); } catch {}
+          }
+        });
+    };
+
+    const startFallbackInterval = () => {
+      if (state.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      if (!state.pingTimer) {
+        state.pingTimer = window.setInterval(sendHeartbeat, 20000);
+      }
+    };
+
+    if (typeof Worker !== 'undefined') {
+      try {
+        const worker = new Worker('./heartbeat-worker.js');
+        state.pingWorker = worker;
+        worker.onmessage = (event) => {
+          if (state.pingWorker !== worker) return;
+          if (event.data && event.data.type === 'tick') sendHeartbeat();
+        };
+        worker.onerror = () => {
+          if (state.pingWorker === worker) {
+            try { worker.terminate(); } catch {}
+            state.pingWorker = null;
+          }
+          startFallbackInterval();
+        };
+        worker.postMessage({ type: 'start', intervalMs: 20000 });
+        return;
+      } catch {
+        state.pingWorker = null;
+      }
+    }
+    startFallbackInterval();
   }
 
   function clearPending(error) {
@@ -1059,13 +1290,31 @@
     state.pending.clear();
   }
 
+  function isRateLimitError(error) {
+    return Boolean(error && (error.code === 'RateLimit' || /rate\s*limit/i.test(String(error.message || ''))));
+  }
+
   function parseSocketMessage(event) {
+    state.lastSocketActivityAt = Date.now();
+    state.pingFailureCount = 0;
     let message;
     try {
       message = JSON.parse(event.data);
     } catch {
       logActivity('Invalid response', 'Deriv sent a response that could not be read.', 'error');
       return;
+    }
+
+    if (message.error) {
+      if (isRateLimitError(message.error)) {
+        state.consecutiveRateLimits = (state.consecutiveRateLimits || 0) + 1;
+        state.rateLimitUntil = Math.max(
+          state.rateLimitUntil || 0,
+          Date.now() + Math.min(25000, 6000 * state.consecutiveRateLimits)
+        );
+      }
+    } else if (message.msg_type === 'proposal' || message.msg_type === 'buy') {
+      state.consecutiveRateLimits = 0;
     }
 
     const handledByPending = Boolean(message.req_id && state.pending.has(message.req_id));
@@ -1093,7 +1342,10 @@
     if ((message.msg_type === 'tick' && message.tick) || (message.msg_type === 'ohlc' && message.ohlc)) {
       handleDTraderFeedMessage(message);
     }
-    if (message.msg_type === 'tick' && message.tick) handlePriceTick(message.tick);
+    if (message.msg_type === 'tick' && message.tick) {
+      handlePriceTick(message.tick);
+      handleBotLiveChartTick(message.tick);
+    }
   }
 
   function getSymbolTicks(symbol) {
@@ -1109,11 +1361,120 @@
     return ticks.length ? ticks[ticks.length - 1] : null;
   }
 
+  function toFiniteNum(val) {
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function toBoolFlag(val) {
+    return val === 1 || val === true || val === '1';
+  }
+
+  function isAllowEqualsType(contractType) {
+    const ct = String(contractType || '').toUpperCase();
+    return ct === 'CALLE' || ct === 'PUTE';
+  }
+
+  function getContractShade(contractType, entryPrice, barrierVal, highBarrierVal, lowBarrierVal) {
+    const ct = String(contractType || '').toUpperCase();
+    if (ct === 'CALL' || ct === 'CALLE' || ct === 'HIGHER') return 'ABOVE';
+    if (ct === 'PUT' || ct === 'PUTE' || ct === 'LOWER') return 'BELOW';
+    if (ct === 'ONETOUCH') {
+      const b = toFiniteNum(barrierVal);
+      const e = toFiniteNum(entryPrice);
+      if (b !== null && e !== null) {
+        if (b > e) return 'ABOVE';
+        if (b < e) return 'BELOW';
+      }
+      return 'NONE';
+    }
+    if (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE') return 'BETWEEN';
+    if (ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN') return 'OUTSIDE';
+    if (/^DIGIT/.test(ct) || ct === 'NOTOUCH') return 'NONE';
+    return 'NONE';
+  }
+
+  function formatCountdownClock(seconds) {
+    const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+    return hrs > 0 ? `${String(hrs).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function normalizeContractStatus(record) {
+    const raw = String((record && record.status) || 'open').toLowerCase();
+    if (raw === 'won' || raw === 'lost' || raw === 'sold') return raw;
+    if (record && record.settled) {
+      const p = toFiniteNum(record.profit);
+      if (p !== null) return p >= 0 ? 'won' : 'lost';
+      return 'sold';
+    }
+    return 'open';
+  }
+
+  function getContractProgress(record, nowEpoch = Math.floor(Date.now() / 1000)) {
+    const tickCount = toFiniteNum(record && record.tickCount);
+    if (tickCount !== null && tickCount > 0) {
+      const totalTicks = Math.max(1, Math.round(tickCount));
+      const streamLen = Array.isArray(record.tickStream) ? record.tickStream.length : 0;
+      const elapsed = record.settled
+        ? totalTicks
+        : Math.min(totalTicks, streamLen > 0 ? Math.max(0, streamLen - 1) : 0);
+      return {
+        pct: Math.max(0, Math.min(100, (elapsed / totalTicks) * 100)),
+        text: `${elapsed} / ${totalTicks} ticks`
+      };
+    }
+    const dateExpiry = toFiniteNum(record && (record.dateExpiry ?? record.expiry));
+    if (dateExpiry !== null && dateExpiry > 0) {
+      if (record && record.settled) {
+        return { pct: 100, text: 'Settled' };
+      }
+      const dateStart = toFiniteNum(record && record.dateStart);
+      const entryEpoch = toFiniteNum(record && record.entryEpoch);
+      const startSec = (dateStart !== null && dateStart > 0)
+        ? dateStart
+        : ((entryEpoch !== null && entryEpoch > 0) ? entryEpoch : nowEpoch);
+      const totalSec = Math.max(1, dateExpiry - startSec);
+      const remainingSec = Math.max(0, Math.ceil(dateExpiry - nowEpoch));
+      const pct = Math.max(0, Math.min(100, ((nowEpoch - startSec) / totalSec) * 100));
+      return { pct, text: formatCountdownClock(remainingSec) };
+    }
+    return {
+      pct: record && record.settled ? 100 : 0,
+      text: record && record.settled ? 'Settled' : 'Open'
+    };
+  }
+
+  function pruneRecentSettledContracts(now = Date.now()) {
+    if (!state.recentSettledContracts.length) return false;
+    const prevLen = state.recentSettledContracts.length;
+    state.recentSettledContracts = state.recentSettledContracts.filter(
+      (item) => item && Number.isFinite(item.expiresAt) && item.expiresAt > now
+    );
+    return state.recentSettledContracts.length !== prevLen;
+  }
+
+  function hasActiveDtContract(symbol = state.dt.symbol) {
+    for (const [, record] of state.contracts) {
+      if (!record.settled && record.symbol === symbol) return true;
+    }
+    return false;
+  }
+
   function chartBarrierPrice(entryPrice, barrier) {
-    const valueText = String(barrier || '').trim();
+    const valueText = String(barrier ?? '').trim();
     const value = Number(valueText);
     if (!valueText || !Number.isFinite(value)) return null;
-    return /^[+-]/.test(valueText) ? entryPrice + value : value;
+    if (/^[+-]/.test(valueText)) {
+      return Number.isFinite(entryPrice) ? entryPrice + value : null;
+    }
+    return value;
   }
 
   function handlePriceTick(tick) {
@@ -1238,18 +1599,39 @@
       })
     : null;
 
+  const botLiveChart = els.blmPriceCanvas && window.OrbitDTraderChart
+    ? new window.OrbitDTraderChart(els.blmPriceCanvas, {
+        theme: 'dark',
+        chartType: 'area',
+        granularity: 0,
+        pipSize: 1
+      })
+    : null;
+
   function updateDTraderClock() {
-    if (!els.dtGmtClock && !els.dtGmtDate) return;
     const now = new Date();
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const dd = String(now.getUTCDate()).padStart(2, '0');
-    const mon = months[now.getUTCMonth()];
-    const yyyy = now.getUTCFullYear();
-    const hh = String(now.getUTCHours()).padStart(2, '0');
-    const mm = String(now.getUTCMinutes()).padStart(2, '0');
-    const ss = String(now.getUTCSeconds()).padStart(2, '0');
-    if (els.dtGmtDate) els.dtGmtDate.textContent = `${dd} ${mon} ${yyyy}`;
-    if (els.dtGmtClock) els.dtGmtClock.textContent = `${hh}:${mm}:${ss} GMT`;
+    if (els.dtGmtClock || els.dtGmtDate) {
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const dd = String(now.getUTCDate()).padStart(2, '0');
+      const mon = months[now.getUTCMonth()];
+      const yyyy = now.getUTCFullYear();
+      const hh = String(now.getUTCHours()).padStart(2, '0');
+      const mm = String(now.getUTCMinutes()).padStart(2, '0');
+      const ss = String(now.getUTCSeconds()).padStart(2, '0');
+      if (els.dtGmtDate) els.dtGmtDate.textContent = `${dd} ${mon} ${yyyy}`;
+      if (els.dtGmtClock) els.dtGmtClock.textContent = `${hh}:${mm}:${ss} GMT`;
+    }
+    const pruned = pruneRecentSettledContracts(now.getTime());
+    const hasActiveForSymbol = hasActiveDtContract(state.dt.symbol);
+    const hasAnyOpen = state.contracts.size > 0;
+    if (pruned || hasActiveForSymbol || hasAnyOpen) {
+      if (pruned || hasActiveForSymbol) syncDTraderChartOverlays();
+      renderDTraderContractCard();
+      renderDTraderPositions();
+    }
+    if (hasAnyOpen || state.activePage === 'history' || state.liveMonitorBotId) {
+      refreshLiveTelemetryViews();
+    }
   }
   updateDTraderClock();
   window.setInterval(updateDTraderClock, 1000);
@@ -1495,56 +1877,294 @@
 
   function syncDTraderChartOverlays() {
     if (!dtraderChart) return;
+    pruneRecentSettledContracts();
     const symbol = state.dt.symbol;
     const spot = state.dt.lastPrice;
     const barriers = [];
 
+    const activeRecords = [];
     for (const [id, record] of state.contracts) {
-      if (record.settled || record.symbol !== symbol || /^DIGIT/.test(record.contractType || '') ||
-          !Number.isFinite(record.entryPrice)) continue;
-      for (const [index, rawBarrier] of [record.barrier, record.barrierTwo].entries()) {
-        const val = chartBarrierPrice(record.entryPrice, rawBarrier);
-        if (val !== null) {
-          barriers.push({
-            value: val,
-            label: `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Open'} #${id}${index ? ' · B2' : ''}`,
-            kind: 'active'
-          });
-        }
+      if (!record.settled && record.symbol === symbol) {
+        activeRecords.push({ id: String(id), record });
       }
     }
 
-    if (Number.isFinite(spot) && (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch')) {
+    const settledRecords = state.recentSettledContracts
+      .filter((item) => item && item.symbol === symbol)
+      .map((item) => ({ id: String(item.contractId), record: item }));
+
+    if (activeRecords.length === 0 && Number.isFinite(spot) &&
+        (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch')) {
       const barrierPrice = chartBarrierPrice(spot, state.dt.barrier);
       if (barrierPrice !== null) {
         const pip = Number.isInteger(state.dt.pipSize) ? state.dt.pipSize : 2;
+        const previewShade = state.dt.tradeType === 'higher_lower'
+          ? (state.dt.activeSide === 'A' ? 'ABOVE' : 'BELOW')
+          : (state.dt.activeSide === 'A'
+              ? (barrierPrice > spot ? 'ABOVE' : (barrierPrice < spot ? 'BELOW' : 'NONE'))
+              : 'NONE');
         barriers.push({
           value: barrierPrice,
           label: barrierPrice.toFixed(pip),
-          kind: 'configured'
+          kind: 'configured',
+          shade: previewShade
         });
       }
     }
 
-    const contracts = [];
-    for (const [id, record] of state.contracts) {
-      if (record.settled || record.symbol !== symbol) continue;
-      const ct = String(record.contractType || '').toUpperCase();
-      const direction = /CALL|HIGHER|ONETOUCH|OVER|EVEN|MATCH|UP/i.test(ct) ? 'CALL' : 'PUT';
-      const barrierVal = (!/^DIGIT/.test(ct) && Number.isFinite(record.entryPrice))
-        ? chartBarrierPrice(record.entryPrice, record.barrier)
-        : null;
-      contracts.push({
-        entryPrice: record.entryPrice,
-        entryEpoch: record.entryEpoch,
-        barrier: barrierVal,
-        profit: record.profit,
-        direction,
-        label: `${CONTRACT_NAMES[ct] || ct || 'Trade'} #${id}`
-      });
-    }
+    const computeItm = window.OrbitDTraderChart && typeof window.OrbitDTraderChart.computeContractITM === 'function'
+      ? window.OrbitDTraderChart.computeContractITM
+      : null;
+
+    const contracts = [
+      ...settledRecords.map((item) => buildChartOverlayContract(item, spot, computeItm)),
+      ...activeRecords.map((item) => buildChartOverlayContract(item, spot, computeItm))
+    ];
 
     dtraderChart.setOverlays({ barriers: barriers.slice(0, 10), contracts });
+  }
+
+  function buildChartOverlayContract({ id, record }, spot, computeItm) {
+    const ct = String(record.contractType || '').toUpperCase();
+    const direction = /CALL|HIGHER|ONETOUCH|OVER|EVEN|MATCH|UP/i.test(ct) ? 'CALL' : 'PUT';
+    const entryPrice = toFiniteNum(record.entryPrice);
+    const refPrice = entryPrice !== null ? entryPrice : (Number.isFinite(spot) ? spot : null);
+    const isDigit = /^DIGIT/.test(ct);
+    const barrierVal = !isDigit ? chartBarrierPrice(refPrice, record.barrier) : null;
+    let highBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.highBarrier) : null;
+    let lowBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.lowBarrier ?? record.barrierTwo) : null;
+    if (highBarrierVal === null && barrierVal !== null && lowBarrierVal !== null &&
+        (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE' ||
+         ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN')) {
+      highBarrierVal = Math.max(barrierVal, lowBarrierVal);
+      lowBarrierVal = Math.min(barrierVal, lowBarrierVal);
+    }
+    const shade = getContractShade(ct, refPrice, barrierVal, highBarrierVal, lowBarrierVal);
+    const status = normalizeContractStatus(record);
+    const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+    const currentSpot = toFiniteNum(record.currentSpot) ?? (!settled && Number.isFinite(spot) ? spot : null);
+    const liveSpot = settled
+      ? (toFiniteNum(record.exitPrice) ?? currentSpot)
+      : (Number.isFinite(spot) ? spot : currentSpot);
+
+    const overlayContract = {
+      contractId: id,
+      contractType: ct,
+      label: `${record.label || CONTRACT_NAMES[ct] || ct || 'Trade'} #${id}`,
+      direction,
+      shade,
+      allowEquals: isAllowEqualsType(ct),
+      dateStart: toFiniteNum(record.dateStart),
+      dateExpiry: toFiniteNum(record.dateExpiry ?? record.expiry),
+      entryEpoch: toFiniteNum(record.entryEpoch),
+      entryPrice,
+      exitEpoch: toFiniteNum(record.exitEpoch),
+      exitPrice: toFiniteNum(record.exitPrice),
+      barrier: barrierVal,
+      highBarrier: highBarrierVal,
+      lowBarrier: lowBarrierVal,
+      tickCount: toFiniteNum(record.tickCount),
+      tickStream: Array.isArray(record.tickStream) ? record.tickStream : [],
+      currentSpot,
+      profit: toFiniteNum(record.profit),
+      payout: toFiniteNum(record.payout),
+      buyPrice: toFiniteNum(record.buyPrice ?? record.stake),
+      status,
+      settled,
+      isWinning: null
+    };
+    overlayContract.isWinning = computeItm ? computeItm(overlayContract, liveSpot) : null;
+    return overlayContract;
+  }
+
+  function syncBotLiveChartOverlays(bot) {
+    if (!botLiveChart || !bot) return;
+    pruneRecentSettledContracts();
+    const symbol = bot.symbol || state.blmFeedSymbol;
+    const spot = Number.isFinite(state.blmLastPrice)
+      ? state.blmLastPrice
+      : (symbol === state.dt.symbol ? state.dt.lastPrice : null);
+    const computeItm = window.OrbitDTraderChart && typeof window.OrbitDTraderChart.computeContractITM === 'function'
+      ? window.OrbitDTraderChart.computeContractITM
+      : null;
+
+    const activeRecords = [];
+    for (const [id, record] of state.contracts) {
+      if (!record || record.settled || record.botId !== bot.id) continue;
+      if (symbol && record.symbol && record.symbol !== symbol) continue;
+      activeRecords.push({ id: String(id), record });
+    }
+    const settledRecords = state.recentSettledContracts
+      .filter((item) => item && item.botId === bot.id && (!symbol || !item.symbol || item.symbol === symbol))
+      .map((item) => ({ id: String(item.contractId), record: item }));
+
+    const contracts = [
+      ...settledRecords.map((item) => buildChartOverlayContract(item, spot, computeItm)),
+      ...activeRecords.map((item) => buildChartOverlayContract(item, spot, computeItm))
+    ];
+    botLiveChart.setOverlays({ barriers: [], contracts });
+  }
+
+  function handleBotLiveChartTick(tick) {
+    if (!tick || !state.liveMonitorBotId || !els.botLiveModal || els.botLiveModal.hidden) return;
+    if (!state.blmFeedSymbol || (tick.symbol && tick.symbol !== state.blmFeedSymbol)) return;
+    const quote = Number(tick.quote);
+    const epoch = Number.isFinite(Number(tick.epoch)) ? Number(tick.epoch) : Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(quote)) return;
+    const detectedPip = detectDtPipSize([String(tick.quote)], tick.pip_size);
+    if (detectedPip > state.blmPipSize) {
+      state.blmPipSize = detectedPip;
+      if (botLiveChart) botLiveChart.setPipSize(detectedPip);
+    }
+    state.blmLastPrice = quote;
+    if (botLiveChart) botLiveChart.pushTick({ epoch, quote });
+    if (els.blmPriceOverlay && !els.blmPriceOverlay.hidden) els.blmPriceOverlay.hidden = true;
+    if (els.blmLivePrice) els.blmLivePrice.textContent = formatDtPrice(quote, state.blmPipSize);
+    const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+    if (bot) syncBotLiveChartOverlays(bot);
+  }
+
+  function forgetBotLiveChartFeed() {
+    const subId = state.blmFeedSubId;
+    const sock = state.blmFeedSocket;
+    state.blmFeedSubId = '';
+    state.blmFeedSocket = null;
+    if (!subId || !sock || sock.readyState !== WebSocket.OPEN) return;
+    if (subId === state.dt.subscriptionId && sock === state.dt.subscriptionSocket) return;
+    for (const entry of state.botTickStreams.values()) {
+      if (entry && entry.subscriptionId === subId && sock === state.socket) return;
+    }
+    try {
+      if (sock === state.socket && state.connected) {
+        socketRequest({ forget: subId }).catch(() => {});
+      } else {
+        sock.send(JSON.stringify({ forget: subId, req_id: ++state.requestSequence }));
+      }
+    } catch {
+      // Ignore forget errors on stale socket
+    }
+  }
+
+  async function subscribeBotLiveChartFeed(symbol) {
+    const seq = ++state.blmFeedSeq;
+    forgetBotLiveChartFeed();
+    state.blmFeedSymbol = symbol || '';
+    state.blmLastPrice = null;
+
+    if (!symbol || !botLiveChart) {
+      if (els.blmLivePrice) els.blmLivePrice.textContent = '—';
+      if (els.blmPriceOverlay) {
+        els.blmPriceOverlay.hidden = false;
+        els.blmPriceOverlay.textContent = 'No market selected for this bot.';
+      }
+      return;
+    }
+
+    let seeded = false;
+    if (state.dt.symbol === symbol && state.dt.granularity === 0 && dtraderChart &&
+        Array.isArray(dtraderChart.data) && dtraderChart.data.length > 0) {
+      const seedData = dtraderChart.data
+        .filter((pt) => pt && Number.isFinite(Number(pt.epoch)) && Number.isFinite(Number(pt.quote)))
+        .map((pt) => ({ epoch: Number(pt.epoch), quote: Number(pt.quote) }));
+      if (seedData.length > 0) {
+        seeded = true;
+        state.blmPipSize = state.dt.pipSize || 2;
+        state.blmLastPrice = seedData[seedData.length - 1].quote;
+        botLiveChart.setPipSize(state.blmPipSize);
+        botLiveChart.setSeries({ mode: 'ticks', data: seedData, granularity: 0 });
+        if (els.blmPriceOverlay) els.blmPriceOverlay.hidden = true;
+        if (els.blmLivePrice) els.blmLivePrice.textContent = formatDtPrice(state.blmLastPrice, state.blmPipSize);
+        const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+        if (bot) syncBotLiveChartOverlays(bot);
+      }
+    }
+
+    if (!seeded) {
+      if (els.blmLivePrice) els.blmLivePrice.textContent = '—';
+      if (els.blmPriceOverlay) {
+        els.blmPriceOverlay.hidden = false;
+        els.blmPriceOverlay.textContent = `Loading live market chart for ${symbol}…`;
+      }
+    }
+
+    try {
+      const usePrivate = state.connected && state.socket && state.socket.readyState === WebSocket.OPEN;
+      const activeSocket = usePrivate ? state.socket : await ensurePublicSocket();
+      if (seq !== state.blmFeedSeq || state.blmFeedSymbol !== symbol) return;
+
+      const dtAlreadyOnSocket = state.dt.symbol === symbol && state.dt.granularity === 0 &&
+        Boolean(state.dt.subscriptionId) && state.dt.subscriptionSocket === activeSocket;
+      const botStream = usePrivate ? state.botTickStreams.get(symbol) : null;
+      const botAlreadyOnSocket = Boolean(botStream && botStream.subscriptionId && activeSocket === state.socket);
+
+      if (seeded && dtAlreadyOnSocket) {
+        return;
+      }
+
+      const wantSubscribe = !dtAlreadyOnSocket && !botAlreadyOnSocket;
+      const basePayload = { ticks_history: symbol, count: 150, end: 'latest', style: 'ticks' };
+      const sendReq = (p) => (usePrivate ? socketRequest(p) : publicRequest(p));
+
+      let response;
+      try {
+        response = await sendReq(wantSubscribe ? { ...basePayload, subscribe: 1 } : basePayload);
+      } catch (err) {
+        if (wantSubscribe && /already\s*subscribed/i.test(String((err && (err.code || err.message)) || ''))) {
+          response = await sendReq(basePayload);
+        } else {
+          throw err;
+        }
+      }
+
+      if (seq !== state.blmFeedSeq || state.blmFeedSymbol !== symbol || !state.liveMonitorBotId) {
+        const staleSub = response && response.subscription && response.subscription.id;
+        if (staleSub && activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+          try {
+            activeSocket.send(JSON.stringify({ forget: staleSub, req_id: ++state.requestSequence }));
+          } catch { /* ignore */ }
+        }
+        return;
+      }
+
+      const subId = response && response.subscription && response.subscription.id;
+      if (subId) {
+        state.blmFeedSubId = subId;
+        state.blmFeedSocket = activeSocket;
+      }
+
+      const history = response && response.history;
+      const times = Array.isArray(history && history.times) ? history.times : [];
+      const prices = Array.isArray(history && history.prices) ? history.prices : [];
+      const data = [];
+      for (let i = 0; i < Math.min(times.length, prices.length); i += 1) {
+        const epoch = Number(times[i]);
+        const quote = Number(prices[i]);
+        if (Number.isFinite(epoch) && Number.isFinite(quote)) {
+          data.push({ epoch, quote });
+        }
+      }
+      state.blmPipSize = detectDtPipSize(prices, response && response.pip_size);
+      if (data.length > 0) {
+        state.blmLastPrice = data[data.length - 1].quote;
+        botLiveChart.setPipSize(state.blmPipSize);
+        botLiveChart.setSeries({ mode: 'ticks', data, granularity: 0 });
+        if (els.blmLivePrice) els.blmLivePrice.textContent = formatDtPrice(state.blmLastPrice, state.blmPipSize);
+      }
+      if (els.blmPriceOverlay) {
+        els.blmPriceOverlay.hidden = data.length > 0;
+        if (!els.blmPriceOverlay.hidden) {
+          els.blmPriceOverlay.textContent = `Waiting for live ticks on ${symbol}…`;
+        }
+      }
+      const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+      if (bot) syncBotLiveChartOverlays(bot);
+    } catch (error) {
+      if (seq !== state.blmFeedSeq) return;
+      if (!seeded && els.blmPriceOverlay) {
+        els.blmPriceOverlay.hidden = false;
+        els.blmPriceOverlay.textContent = `Live chart unavailable: ${error.message}`;
+      }
+    }
   }
 
   function shouldSyncOverlaysOnTick() {
@@ -1553,10 +2173,9 @@
       return true;
     }
     const symbol = state.dt.symbol;
-    for (const [, record] of state.contracts) {
-      if (!record.settled && record.symbol === symbol) return true;
-    }
-    return false;
+    if (hasActiveDtContract(symbol)) return true;
+    pruneRecentSettledContracts();
+    return state.recentSettledContracts.some((item) => item && item.symbol === symbol);
   }
 
   function handleDTraderFeedMessage(message) {
@@ -1577,7 +2196,13 @@
           dtraderChart.pushTick({ epoch, quote });
           updateDTraderPriceDisplay();
           if (!dtraderChart._hoverPos) renderDtCrosshairHud(null);
-          if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+          if (shouldSyncOverlaysOnTick()) {
+            syncDTraderChartOverlays();
+            if (hasActiveDtContract(state.dt.symbol)) {
+              renderDTraderContractCard();
+              renderDTraderPositions();
+            }
+          }
         }
         return;
       }
@@ -1597,7 +2222,13 @@
       if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
       updateDTraderPriceDisplay();
       if (!dtraderChart || !dtraderChart._hoverPos) renderDtCrosshairHud(null);
-      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+      if (shouldSyncOverlaysOnTick()) {
+        syncDTraderChartOverlays();
+        if (hasActiveDtContract(state.dt.symbol)) {
+          renderDTraderContractCard();
+          renderDTraderPositions();
+        }
+      }
     } else if (message.msg_type === 'ohlc' && message.ohlc) {
       const ohlc = message.ohlc;
       if (ohlc.symbol && ohlc.symbol !== state.dt.symbol) return;
@@ -1626,16 +2257,23 @@
       if (els.dtChartOverlay && !els.dtChartOverlay.hidden) els.dtChartOverlay.hidden = true;
       updateDTraderPriceDisplay();
       if (!dtraderChart || !dtraderChart._hoverPos) renderDtCrosshairHud(null);
-      if (shouldSyncOverlaysOnTick()) syncDTraderChartOverlays();
+      if (shouldSyncOverlaysOnTick()) {
+        syncDTraderChartOverlays();
+        if (hasActiveDtContract(state.dt.symbol)) {
+          renderDTraderContractCard();
+          renderDTraderPositions();
+        }
+      }
     }
   }
 
-  async function forgetDTraderSubscription() {
+  async function forgetDTraderSubscription(overrideSymbol = '') {
     const prevId = state.dt.subscriptionId;
     const prevSock = state.dt.subscriptionSocket;
-    const prevSymbol = state.dt.symbol;
+    const prevSymbol = overrideSymbol || state.dt.subscribedSymbol || state.dt.symbol;
     state.dt.subscriptionId = '';
     state.dt.subscriptionSocket = null;
+    state.dt.subscribedSymbol = '';
     if (!prevId || !prevSock || prevSock.readyState !== WebSocket.OPEN) return;
     const payload = { forget: prevId, req_id: ++state.requestSequence };
     try {
@@ -1687,7 +2325,7 @@
       const activeSocket = usePrivate ? state.socket : await ensurePublicSocket();
       if (seq !== state.dt.feedSeq) return;
 
-      // Avoid AlreadySubscribed if botTickStreams already subscribed on private socket
+      // Avoid AlreadySubscribed if botTickStreams or live monitor already subscribed on private socket
       if (usePrivate && granularity === 0) {
         const botStream = state.botTickStreams.get(symbol);
         if (botStream && botStream.subscriptionId) {
@@ -1696,15 +2334,34 @@
           await socketRequest({ forget: botSubId }).catch(() => {});
           if (seq !== state.dt.feedSeq) return;
         }
+        if (state.blmFeedSubId && state.blmFeedSymbol === symbol && state.blmFeedSocket === state.socket) {
+          const blmSubId = state.blmFeedSubId;
+          state.blmFeedSubId = '';
+          state.blmFeedSocket = null;
+          await socketRequest({ forget: blmSubId }).catch(() => {});
+          if (seq !== state.dt.feedSeq) return;
+        }
       }
 
-      const payload = granularity === 0
-        ? { ticks_history: symbol, count: 200, end: 'latest', style: 'ticks', subscribe: 1 }
-        : { ticks_history: symbol, count: 150, end: 'latest', style: 'candles', granularity, subscribe: 1 };
+      const basePayload = granularity === 0
+        ? { ticks_history: symbol, count: 200, end: 'latest', style: 'ticks' }
+        : { ticks_history: symbol, count: 150, end: 'latest', style: 'candles', granularity };
+      const payload = { ...basePayload, subscribe: 1 };
 
-      const response = usePrivate
-        ? await socketRequest(payload)
-        : await publicRequest(payload);
+      let response;
+      try {
+        response = usePrivate
+          ? await socketRequest(payload)
+          : await publicRequest(payload);
+      } catch (subErr) {
+        const isAlreadySub = Boolean(
+          subErr && (subErr.code === 'AlreadySubscribed' || /already\s*subscribed/i.test(subErr.message || ''))
+        );
+        if (!isAlreadySub) throw subErr;
+        response = usePrivate
+          ? await socketRequest(basePayload)
+          : await publicRequest(basePayload);
+      }
 
       if (seq !== state.dt.feedSeq) {
         const staleSub = response && response.subscription && response.subscription.id;
@@ -1719,6 +2376,7 @@
       const subId = response && response.subscription && response.subscription.id;
       state.dt.subscriptionId = subId || '';
       state.dt.subscriptionSocket = activeSocket;
+      state.dt.subscribedSymbol = subId ? symbol : '';
 
       if (granularity === 0) {
         const history = response && response.history;
@@ -1801,8 +2459,12 @@
   async function selectDTraderMarket(symbol) {
     if (!symbol) return;
     state.dt.symbol = symbol;
+    state.dt.focusedContractId = null;
     renderDTraderMarketList();
     updateDTraderTopbar();
+    syncDTraderChartOverlays();
+    renderDTraderContractCard();
+    renderDTraderPositions();
     await Promise.all([
       loadDTraderContracts(symbol),
       subscribeDTraderFeed()
@@ -1855,40 +2517,26 @@
     }
     scheduleDTraderQuote();
     renderDTraderPositions();
+    renderDTraderContractCard();
   }
 
   function accountCurrency(account) {
     return account && (account.currency || account.account_currency) || '';
   }
 
-  function recoverPatCredentialsFromSession() {
-    if (state.authMode === 'oauth') return true;
-    if (state.token && state.appId) return true;
-    try {
-      const savedAppId = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.appId));
-      const savedToken = sanitizeCredentialInput(sessionStorage.getItem(PAT_SESSION_KEYS.token)).replace(/^bearer\s+/i, '');
-      if (savedAppId && savedToken) {
-        state.appId = savedAppId;
-        state.token = savedToken;
-        return true;
-      }
-    } catch {
-      // Ignore sessionStorage read failures
-    }
-    return false;
-  }
-
   async function connectAccount(options = {}) {
     const preserveSessionRisk = Boolean(options && options.preserveSessionRisk === true);
+    const skipRealConfirm = Boolean(options && options.skipRealConfirm === true);
+    const autoResume = Boolean(options && options.autoResume === true);
+    const silentErrors = Boolean(options && options.silentErrors === true);
     if (state.connecting || state.connected || connectPromptOpen) return;
-    rememberSelectedAccount();
     const account = selectedAccount();
     if (!account) {
       showToast('Choose a Deriv account first.', 'error');
       return;
     }
     const type = getAccountType(account);
-    if (type === 'real') {
+    if (type === 'real' && !skipRealConfirm) {
       connectPromptOpen = true;
       els.connect.disabled = true;
       let accepted = false;
@@ -1905,8 +2553,8 @@
       }
       if (!accepted || state.connecting || state.connected) return;
     }
-    if (state.authMode !== 'oauth' && !recoverPatCredentialsFromSession()) {
-      showToast('Load your saved accounts before connecting. If your token expired, enter it again.', 'error');
+    if (state.authMode !== 'oauth') {
+      showToast('Authorize via official Deriv OAuth before connecting an account.', 'error');
       return;
     }
 
@@ -1919,7 +2567,7 @@
     els.connect.textContent = 'Connecting…';
     try {
       const accountId = encodeURIComponent(getAccountId(account));
-      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`, state.token, state.appId, { method: 'POST' });
+      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`);
       const url = result && result.data && result.data.url;
       if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
         throw new Error('Deriv returned an unexpected WebSocket URL. No connection was opened.');
@@ -1927,61 +2575,331 @@
       await openSocket(url, type, { preserveSessionRisk });
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv connection request timed out. Try again.' : error.message;
-      if (state.authMode === 'oauth' && error && error.status === 401) {
+      const isUnauthorized = Boolean(state.authMode === 'oauth' && error && error.status === 401);
+      if (isUnauthorized) {
         resetExpiredOAuthSession();
       }
-      showToast(message, 'error');
+      if (!silentErrors || isUnauthorized) {
+        showToast(message, 'error');
+      }
       logActivity('Connection failed', message, 'error');
       state.connecting = false;
       state.account = null;
-      setConnectionState('error', state.authMode ? 'Connection failed' : 'Not connected');
+      if (autoResume && state.authMode === 'oauth' && !state.manualDisconnect && !isUnauthorized) {
+        state.reconnectInGrace = true;
+        scheduleAutoReconnect(false);
+      } else {
+        setConnectionState('error', state.authMode ? 'Connection failed' : 'Not connected');
+      }
     } finally {
       els.connect.disabled = false;
       els.connect.innerHTML = 'Connect account <span aria-hidden="true">→</span>';
     }
   }
 
-  async function maybeAutoReconnect() {
-    if (state.reconnecting || state.connecting || state.manualDisconnect) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const targetAccount = state.account || state.lastAccount;
-    if (!targetAccount) return;
-    if (state.socket && state.socket.readyState === WebSocket.OPEN && state.connected) return;
-    if (state.authMode !== 'oauth' && !recoverPatCredentialsFromSession()) return;
+  function scheduleAutoReconnect(resetAttempts = false) {
+    if (state.manualDisconnect || state.authMode !== 'oauth' || !(state.account || state.lastAccount)) {
+      return;
+    }
+    if (resetAttempts) {
+      state.reconnectAttempts = 0;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      cancelReconnectTimer();
+      setConnectionState('connecting', 'Offline · waiting for network…');
+      return;
+    }
+    if (state.reconnectAttempts >= RECONNECT_DELAYS_MS.length) {
+      cancelReconnectTimer();
+      state.reconnectInGrace = false;
+      state.pausedBotsForReconnect = [];
+      state.reconnectContractMeta.clear();
+      handleDisconnect('Could not reconnect to Deriv after multiple attempts. Bots were stopped.');
+      showToast('Connection to Deriv was lost. Click Connect account to resume.', 'error');
+      return;
+    }
+    const baseDelay = RECONNECT_DELAYS_MS[state.reconnectAttempts];
+    const jitter = Math.floor(Math.random() * 350);
+    setConnectionState('connecting', `Reconnecting… (${state.reconnectAttempts + 1}/${RECONNECT_DELAYS_MS.length})`);
+    cancelReconnectTimer();
+    state.reconnectTimer = window.setTimeout(() => {
+      state.reconnectTimer = null;
+      maybeAutoReconnect();
+    }, baseDelay + jitter);
+  }
 
+  function beginGracefulReconnect(closeCode = 0, closeReason = '') {
+    stopPingTimer();
+    state.lastAccount = state.account || state.lastAccount;
+    for (const bot of state.bots) {
+      if (bot.status === 'running') {
+        if (!state.pausedBotsForReconnect.includes(bot.id)) {
+          state.pausedBotsForReconnect.push(bot.id);
+        }
+        bot.runId = (bot.runId || 0) + 1;
+        clearBotRuntimeState(bot);
+        bot.status = 'reconnecting';
+        bot.liveStatusText = 'Reconnecting…';
+        bot.pendingOrders = 0;
+        bot.pendingLegs = { A: 0, B: 0 };
+        bot.pairOpening = false;
+        bot.starting = false;
+      }
+    }
+    for (const [id, rec] of state.contracts.entries()) {
+      if (rec && !rec.settled) {
+        state.reconnectContractMeta.set(String(id), {
+          botId: rec.botId || null,
+          leg: rec.leg || null,
+          legLabel: rec.legLabel || '',
+          stake: rec.stake,
+          contractType: rec.contractType || '',
+          symbol: rec.symbol || '',
+          trackPnl: Boolean(rec.trackPnl),
+          cycleId: rec.cycleId || null,
+          runNumber: rec.runNumber ?? null
+        });
+      }
+    }
+    const wasInGrace = state.reconnectInGrace;
+    state.connected = false;
+    state.connecting = false;
+    state.sessionReady = false;
+    state.socket = null;
+    state.reconnectInGrace = true;
+    state.pendingPurchases = 0;
+    state.botTickStreams.clear();
+    state.scanCache.clear();
+    state.dt.subscribedSymbol = '';
+    state.dt.subscriptionId = '';
+    state.dt.subscriptionSocket = null;
+    state.blmFeedSubId = '';
+    state.blmFeedSocket = null;
+    els.connectedSummary.hidden = false;
+    els.accountPick.hidden = true;
+    els.connectionForm.hidden = true;
+    const detail = closeCode ? ` (code ${closeCode}${closeReason ? `: ${closeReason}` : ''})` : '';
+    logActivity('Connection interrupted', `Deriv WebSocket dropped${detail}. Reconnecting automatically…`, 'error');
+    setConnectionState('connecting', 'Reconnecting…');
+    if (els.disconnect) els.disconnect.hidden = false;
+    renderBots();
+    updateSummary();
+    scheduleAutoReconnect(!wasInGrace);
+  }
+
+  function resumePausedBotsAfterReconnect() {
+    const idsToResume = state.pausedBotsForReconnect.slice();
+    state.pausedBotsForReconnect = [];
+    if (!idsToResume.length) return 0;
+
+    if (state.riskLocked || !state.connected || !state.sessionReady) {
+      for (const id of idsToResume) {
+        const bot = state.bots.find((b) => b.id === id);
+        if (!bot || bot.status !== 'reconnecting') continue;
+        bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
+        bot.stopReason = state.riskLocked ? 'Paused by safety lock' : 'Connection closed';
+        bot.stopDetail = state.riskLocked
+          ? 'Bot was not auto-resumed because an order was unconfirmed during disconnect. Verify positions and unlock first.'
+          : 'Could not resume bot after reconnect.';
+        bot.stopSeverity = 'warning';
+        bot.liveStatusText = bot.stopReason;
+      }
+      renderBots();
+      updateSummary();
+      return 0;
+    }
+
+    let resumed = 0;
+    const riskBlocked = checkSessionRiskGuard(false);
+    for (const id of idsToResume) {
+      const bot = state.bots.find((b) => b.id === id);
+      if (!bot || bot.status !== 'reconnecting') continue;
+
+      const marketInfo = state.symbols.find((s) => s.symbol === bot.symbol);
+      const marketClosed = marketInfo && marketInfo.exchangeOpen === false;
+      const maxTradesReached = Boolean(bot.maxTrades && (bot.runTrades || 0) >= bot.maxTrades);
+
+      if (riskBlocked || state.riskLocked || marketClosed || maxTradesReached) {
+        bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
+        if (riskBlocked || state.riskLocked) {
+          bot.stopReason = bot.stopReason || 'Risk limit reached';
+          bot.stopDetail = bot.stopDetail || 'Bot was not auto-resumed because a session risk guard was triggered.';
+          bot.stopSeverity = bot.stopSeverity || 'warning';
+        } else if (marketClosed) {
+          bot.stopReason = 'Market closed';
+          bot.stopDetail = `Bot was not auto-resumed because ${bot.symbolName || bot.symbol} is currently closed.`;
+          bot.stopSeverity = 'warning';
+        } else {
+          const doneCount = bot.runTrades || 0;
+          bot.stopReason = `Completed ${doneCount} / ${bot.maxTrades} trades`;
+          bot.stopDetail = `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`;
+          bot.stopSeverity = 'success';
+        }
+        bot.liveStatusText = bot.stopReason;
+        continue;
+      }
+
+      bot.status = 'running';
+      bot.stopReason = '';
+      bot.stopDetail = '';
+      bot.stopSeverity = 'neutral';
+      bot.liveStatusText = 'Running';
+      bot.runId = (bot.runId || 0) + 1;
+      if (bot.entryTrigger !== 'immediate' || bot.hedgeCycle === 'gap_lock') {
+        ensureBotTickStream(bot.symbol);
+      }
+      if (bot.openPositions === 0 && bot.pendingOrders === 0) {
+        launchBotCycle(bot, bot.runId);
+      } else if (bot.tradeMode === 'hedge' && bot.hedgeCycle === 'rolling') {
+        const batchCount = bot.batchCount || 1;
+        if ((bot.legsOpen.A || 0) < batchCount) maintainRollingDualLeg(bot, 'A', bot.runId);
+        if ((bot.legsOpen.B || 0) < batchCount) maintainRollingDualLeg(bot, 'B', bot.runId);
+      }
+      resumed += 1;
+    }
+    renderBots();
+    updateSummary();
+    return resumed;
+  }
+
+  async function maybeAutoReconnect() {
+    if (state.reconnecting || state.connecting || state.manualDisconnect || connectPromptOpen) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    let targetAccount = state.account || state.lastAccount;
+    if (!targetAccount && state.authMode === 'oauth' && state.accounts.length) {
+      const saved = loadSavedLastAccount();
+      if (saved && saved.accountId) {
+        targetAccount = state.accounts.find((account) => getAccountId(account) === saved.accountId) || null;
+        if (targetAccount) {
+          state.lastAccount = targetAccount;
+          els.accountSelect.value = saved.accountId;
+        }
+      }
+    }
+    if (!targetAccount) return;
+    if (state.authMode !== 'oauth') return;
+
+    const sock = state.socket;
+    if (sock && sock.readyState === WebSocket.OPEN && state.connected) {
+      socketRequest({ ping: 1 }, 6000).catch(() => {
+        if (state.socket === sock && state.connected) {
+          try { sock.close(4000, 'Resume check failed'); } catch {}
+        }
+      });
+      return;
+    }
+
+    if (state.connected) {
+      beginGracefulReconnect(1006, 'Connection interrupted while inactive');
+      return;
+    }
+
+    cancelReconnectTimer();
     const targetAccountId = getAccountId(targetAccount);
     const preserveSessionRisk = Boolean(state.connectedAccountId && targetAccountId === state.connectedAccountId);
 
-    if (state.connected) {
-      handleDisconnect('Connection interrupted while inactive.');
-    }
+    state.reconnectAttempts += 1;
+    const statusLabel = state.reconnectInGrace
+      ? `Reconnecting… (${Math.min(state.reconnectAttempts, RECONNECT_DELAYS_MS.length)}/${RECONNECT_DELAYS_MS.length})`
+      : 'Reconnecting…';
 
     state.reconnecting = true;
     state.account = targetAccount;
     state.connecting = true;
-    setConnectionState('connecting', 'Reconnecting…');
+    setConnectionState('connecting', statusLabel);
     try {
       const accountId = encodeURIComponent(targetAccountId);
-      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`, state.token, state.appId, { method: 'POST' });
+      const result = await apiRequest(`/trading/v1/options/accounts/${accountId}/otp`);
       const url = result && result.data && result.data.url;
       if (!url || !url.startsWith('wss://api.derivws.com/trading/v1/options/ws/')) {
         throw new Error('Deriv returned an unexpected WebSocket URL while reconnecting.');
       }
+      if (state.manualDisconnect) {
+        state.connecting = false;
+        return;
+      }
       await openSocket(url, getAccountType(targetAccount), { preserveSessionRisk });
-      logActivity('Reconnected', `Restored connection for ${targetAccountId}.`);
-      showToast('Deriv connection restored.', 'success');
+      if (state.manualDisconnect) {
+        if (state.socket) {
+          try { state.socket.close(); } catch {}
+        }
+        handleDisconnect('Disconnected by user.');
+        return;
+      }
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      cancelReconnectTimer();
+      state.reconnectAttempts = 0;
+      state.reconnectInGrace = false;
+      const resumed = resumePausedBotsAfterReconnect();
+      state.reconnectContractMeta.clear();
+      if (state.sessionReady) {
+        logActivity('Reconnected', `Restored connection for ${targetAccountId}.${resumed > 0 ? ` Resumed ${resumed} bot${resumed === 1 ? '' : 's'}.` : ''}`);
+        showToast(
+          resumed > 0
+            ? `Deriv connection restored. Resumed ${resumed} bot${resumed === 1 ? '' : 's'}.`
+            : 'Deriv connection restored.',
+          'success'
+        );
+      }
     } catch (error) {
       const message = error.name === 'AbortError' ? 'Deriv reconnection timed out.' : error.message;
-      if (state.authMode === 'oauth' && error && error.status === 401) {
-        resetExpiredOAuthSession();
-        showToast(message, 'error');
-      }
-      logActivity('Reconnect failed', message, 'error');
       state.connecting = false;
-      state.account = null;
-      setConnectionState('error', state.authMode ? 'Reconnect failed' : 'Not connected');
+      if (state.authMode === 'oauth' && error && error.status === 401) {
+        cancelReconnectTimer();
+        state.reconnectInGrace = false;
+        state.pausedBotsForReconnect = [];
+        state.reconnectContractMeta.clear();
+        handleDisconnect('Your Deriv authorization expired. Please sign in again.');
+        resetExpiredOAuthSession();
+        showToast('Your Deriv authorization expired. Please sign in again on auth.deriv.com.', 'error');
+      } else {
+        logActivity('Reconnect attempt failed', message, 'error');
+        if (state.reconnectInGrace) {
+          state.account = targetAccount;
+          scheduleAutoReconnect(false);
+        } else {
+          state.account = null;
+          setConnectionState('error', state.authMode ? 'Reconnect failed' : 'Not connected');
+        }
+      }
     } finally {
       state.reconnecting = false;
+    }
+  }
+
+  async function handleBrowserWake({ throttleMs = 0 } = {}) {
+    if (state.manualDisconnect) return;
+    const now = Date.now();
+    if (throttleMs > 0 && now - state.lastWakeCheckAt < throttleMs) return;
+    state.lastWakeCheckAt = now;
+
+    if (state.connected || state.reconnectInGrace || state.lastAccount) {
+      await maybeAutoReconnect();
+      return;
+    }
+
+    if (state.oauthInitInFlight || state.sessionRestoreInFlight || connectPromptOpen) return;
+
+    if (!state.connecting && !state.reconnecting && !state.authMode && loadSavedLastAccount()) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      state.sessionRestoreInFlight = true;
+      try {
+        const restored = await restoreOAuthSessionWithRetry(2);
+        if (restored.authenticated && restored.accounts && restored.accounts.length) {
+          await autoReconnectSavedAccount(restored.accounts);
+        }
+      } finally {
+        state.sessionRestoreInFlight = false;
+      }
+      return;
+    }
+
+    if (state.authMode === 'oauth' && !state.connected && !state.connecting && !state.reconnecting && !state.manualDisconnect && loadSavedLastAccount()) {
+      await autoReconnectSavedAccount(state.accounts);
     }
   }
 
@@ -2018,6 +2936,9 @@
           state.consecutiveLosses = 0;
         }
         state.connectedAccountId = accountId;
+        if (state.authMode === 'oauth' && state.account && !state.manualDisconnect) {
+          saveLastConnectedAccount(state.account);
+        }
         renderRiskLockBanner();
         state.openPositions = 0;
         state.currency = accountCurrency(state.account);
@@ -2027,12 +2948,10 @@
         $('#connected-account-name').textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account connected`;
         $('#connected-account-detail').textContent = `${accountId}${state.currency ? ` · ${state.currency}` : ''}`;
         els.accountLabel.textContent = `${accountType === 'demo' ? 'Demo' : 'Real'} account · ${accountId}`;
-        els.lossLimit.value = String(state.lossLimit);
+        syncRiskControlInputsFromState();
         updateCurrencyLabels();
         setConnectionState(accountType, 'Connected');
         logActivity('Connected', `${accountType === 'demo' ? 'Demo' : 'Real'} account ${accountId}.`);
-        els.token.value = '';
-        setTokenVisibility(false);
         startPingTimer(socket);
         try {
           await initializeSession();
@@ -2052,11 +2971,13 @@
           reject(new Error('Could not establish the Deriv WebSocket. Check your App ID, account access, and connection.'));
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         window.clearTimeout(timeout);
         if (state.socket !== socket) return;
         stopPingTimer();
         clearPending(new Error('Deriv connection closed.'));
+        const closeCode = event && typeof event.code === 'number' ? event.code : 0;
+        const closeReason = event && event.reason ? String(event.reason) : '';
         if (state.connecting && !state.connected) {
           if (!settled) {
             settled = true;
@@ -2064,7 +2985,15 @@
           }
           return;
         }
-        if (state.connected) handleDisconnect(state.manualDisconnect ? 'Disconnected by user.' : 'Connection closed. Bots were stopped.');
+        if (state.connected) {
+          if (state.manualDisconnect) {
+            handleDisconnect('Disconnected by user.');
+          } else if (state.authMode === 'oauth' && (state.account || state.lastAccount)) {
+            beginGracefulReconnect(closeCode, closeReason);
+          } else {
+            handleDisconnect('Connection closed. Bots were stopped.');
+          }
+        }
       };
     });
   }
@@ -2124,34 +3053,84 @@
       if (state.socket !== connection || !state.connected) return;
       const contracts = portfolioResponse.portfolio && portfolioResponse.portfolio.contracts;
       if (!Array.isArray(contracts)) throw new Error('Deriv returned an unexpected portfolio response.');
+      const portfolioIds = new Set(
+        contracts.filter((c) => c && c.contract_id).map((c) => String(c.contract_id))
+      );
+      for (const [existingId, existingRec] of state.contracts.entries()) {
+        if (existingRec && !existingRec.settled && !portfolioIds.has(existingId)) {
+          state.contracts.delete(existingId);
+        }
+      }
+      for (const bot of state.bots) {
+        bot.openPositions = 0;
+        bot.legsOpen = { A: 0, B: 0 };
+      }
       state.openPositions = 0;
+      const watchTargets = [];
       for (const contract of contracts) {
         if (!contract.contract_id) continue;
         const id = String(contract.contract_id);
-        if (!state.contracts.has(id)) {
+        const meta = state.reconnectContractMeta.get(id);
+        const existing = state.contracts.get(id);
+        if (meta) {
           state.contracts.set(id, {
-            botId: null,
+            ...(existing || {}),
+            botId: meta.botId,
+            leg: meta.leg,
+            legLabel: meta.legLabel,
+            trackPnl: meta.trackPnl,
+            cycleId: meta.cycleId,
+            runNumber: meta.runNumber ?? (existing && existing.runNumber) ?? null,
             settled: false,
-            trackPnl: false,
-            contractType: contract.contract_type || 'Contract',
-            symbol: contract.underlying || contract.underlying_symbol || '',
-            symbolName: contract.underlying || contract.underlying_symbol || 'Existing position',
-            stake: Number(contract.buy_price) || 0,
-            profit: Number(contract.profit) || 0,
-            status: contract.status || 'Open',
-            existing: true
+            contractType: contract.contract_type || (existing && existing.contractType) || meta.contractType || 'Contract',
+            symbol: contract.underlying || contract.underlying_symbol || (existing && existing.symbol) || meta.symbol || '',
+            symbolName: contract.underlying || contract.underlying_symbol || (existing && existing.symbolName) || meta.symbol || 'Existing position',
+            stake: Number(contract.buy_price) || (existing && existing.stake) || meta.stake || 0,
+            profit: Number(contract.profit) || (existing && existing.profit) || 0,
+            status: contract.status || (existing && existing.status) || 'Open',
+            existing: !meta.trackPnl,
+            subscriptionId: ''
           });
           state.openPositions += 1;
+          if (meta.botId) {
+            const ownerBot = state.bots.find((b) => b.id === meta.botId);
+            if (ownerBot) {
+              ownerBot.openPositions += 1;
+              if (meta.leg === 'A' || meta.leg === 'B') {
+                ownerBot.legsOpen[meta.leg] = (ownerBot.legsOpen[meta.leg] || 0) + 1;
+              }
+            }
+          }
+          watchTargets.push({ contractId: contract.contract_id, botId: meta.botId });
+        } else if (!existing || !existing.settled) {
+          if (!existing) {
+            state.contracts.set(id, {
+              botId: null,
+              settled: false,
+              trackPnl: false,
+              contractType: contract.contract_type || 'Contract',
+              symbol: contract.underlying || contract.underlying_symbol || '',
+              symbolName: contract.underlying || contract.underlying_symbol || 'Existing position',
+              stake: Number(contract.buy_price) || 0,
+              profit: Number(contract.profit) || 0,
+              status: contract.status || 'Open',
+              existing: true,
+              subscriptionId: ''
+            });
+          } else {
+            existing.subscriptionId = '';
+          }
+          state.openPositions += 1;
+          watchTargets.push({ contractId: contract.contract_id, botId: existing && existing.botId ? existing.botId : null });
         }
       }
-      for (const contract of contracts) {
+      for (const target of watchTargets) {
         if (state.socket !== connection || !state.connected) return;
-        if (!contract.contract_id) continue;
         try {
-          await watchContract(contract.contract_id, null);
+          await watchContract(target.contractId, target.botId);
         } catch (error) {
           if (state.socket !== connection || !state.connected) return;
-          logActivity('Position sync warning', `Contract #${contract.contract_id}: ${error.message}`, 'error');
+          logActivity('Position sync warning', `Contract #${target.contractId}: ${error.message}`, 'error');
         }
       }
       if (state.socket !== connection || !state.connected) return;
@@ -2197,7 +3176,12 @@
       subscribeDTraderFeed();
       loadDTraderContracts(state.dt.symbol);
     }
+    if (state.liveMonitorBotId) {
+      const blmBot = state.bots.find((b) => b.id === state.liveMonitorBotId);
+      if (blmBot) subscribeBotLiveChartFeed(blmBot.symbol);
+    }
     scheduleDTraderQuote();
+    syncDerivProfitTable(true).catch(() => {});
   }
 
   function friendlyLabel(value) {
@@ -2208,7 +3192,26 @@
     return requestPublicData({ active_symbols: 'brief' }, 'active_symbols');
   }
 
+  function stopPublicPingTimer() {
+    if (state.publicPingTimer) {
+      window.clearInterval(state.publicPingTimer);
+      state.publicPingTimer = null;
+    }
+  }
+
+  function startPublicPingTimer(sock) {
+    stopPublicPingTimer();
+    state.publicPingTimer = window.setInterval(() => {
+      if (state.publicSocket !== sock || sock.readyState !== WebSocket.OPEN) {
+        stopPublicPingTimer();
+        return;
+      }
+      publicRequest({ ping: 1 }, 8000).catch(() => {});
+    }, 45000);
+  }
+
   function closePublicSocket(reason = 'Public market-data connection closed.') {
+    stopPublicPingTimer();
     if (state.publicSocket) {
       const sock = state.publicSocket;
       state.publicSocket = null;
@@ -2263,6 +3266,7 @@
         settled = true;
         window.clearTimeout(timeout);
         if (state.publicSocket === socket && socket.readyState === WebSocket.OPEN) {
+          startPublicPingTimer(socket);
           resolve(socket);
         } else {
           try { socket.close(); } catch { /* ignore */ }
@@ -2301,6 +3305,9 @@
         if ((response.msg_type === 'tick' && response.tick) || (response.msg_type === 'ohlc' && response.ohlc)) {
           handleDTraderFeedMessage(response);
         }
+        if (response.msg_type === 'tick' && response.tick) {
+          handleBotLiveChartTick(response.tick);
+        }
       };
 
       socket.onerror = () => {
@@ -2318,6 +3325,7 @@
       socket.onclose = () => {
         window.clearTimeout(timeout);
         if (state.publicSocket === socket) {
+          stopPublicPingTimer();
           state.publicSocket = null;
           publicSocketPromise = null;
         }
@@ -2447,6 +3455,19 @@
     updateTradeTypeFields(true);
   }
 
+  function isRiseFallContract(metadata, targetType) {
+    if (!metadata || metadata.contract_type !== targetType) return false;
+    if (metadata.contract_category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') return false;
+    if (metadata.contract_category === 'callput') return true;
+    return !(Number(metadata.barriers) > 0) || String(metadata.barrier || '') === '+0.0' || Number(metadata.barrier) === 0;
+  }
+
+  function isHigherLowerContract(metadata, targetType) {
+    if (!metadata || metadata.contract_type !== targetType) return false;
+    if (metadata.contract_category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') return true;
+    return metadata.contract_category !== 'callput' && Number(metadata.barriers) > 0 && String(metadata.barrier || '') !== '+0.0';
+  }
+
   function getDualLegPairOptions(pairType = 'rise_fall') {
     const supportedOptions = state.marketContracts.filter((item) => item.supported);
     const normalized = String(pairType || 'rise_fall').toLowerCase();
@@ -2469,21 +3490,22 @@
     };
 
     if (normalized === 'rise_fall') {
-      const isRise = (m) => m.contract_type === 'CALL' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-      const isFall = (m) => m.contract_type === 'PUT' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-      for (const legA of supportedOptions.filter(isRise)) {
-        const legB = supportedOptions.find((m) => isFall(m) && m.expiry_type === legA.expiry_type);
+      for (const legA of supportedOptions.filter((m) => isRiseFallContract(m, 'CALL'))) {
+        const legB = supportedOptions.find((m) => isRiseFallContract(m, 'PUT') && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Rise', 'Fall');
+      }
+    } else if (normalized === 'rise_fall_equal') {
+      for (const legA of supportedOptions.filter((m) => m.contract_type === 'CALLE')) {
+        const legB = supportedOptions.find((m) => m.contract_type === 'PUTE' && m.expiry_type === legA.expiry_type);
+        addPair(legA, legB, 'Rise · Equal', 'Fall · Equal');
       }
     } else if (normalized === 'higher_lower') {
       for (const legA of supportedOptions.filter((m) => m.contract_type === 'HIGHER')) {
         const legB = supportedOptions.find((m) => m.contract_type === 'LOWER' && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Higher', 'Lower');
       }
-      const isHlCall = (m) => m.contract_type === 'CALL' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      const isHlPut = (m) => m.contract_type === 'PUT' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      for (const legA of supportedOptions.filter(isHlCall)) {
-        const legB = supportedOptions.find((m) => isHlPut(m) && m.expiry_type === legA.expiry_type);
+      for (const legA of supportedOptions.filter((m) => isHigherLowerContract(m, 'CALL'))) {
+        const legB = supportedOptions.find((m) => isHigherLowerContract(m, 'PUT') && m.expiry_type === legA.expiry_type);
         addPair(legA, legB, 'Higher', 'Lower');
       }
     } else if (normalized === 'even_odd') {
@@ -2611,11 +3633,12 @@
   function contractBarrierCount(metadata) {
     if (!metadata) return 0;
     const category = metadata.contract_category;
+    const cType = metadata.contract_type;
+    if (['callput', 'callputequal', 'updown', 'asian', 'reset', 'run', 'turbos'].includes(category)) return 0;
+    if (cType === 'CALLE' || cType === 'PUTE' || cType === 'DIGITEVEN' || cType === 'DIGITODD') return 0;
     if (category === 'higherlower' || metadata.barrier_category === 'euro_non_atm') {
       return Math.max(1, Number(metadata.barriers) || 1);
     }
-    if (['callput', 'updown', 'asian', 'reset', 'run', 'turbos'].includes(category)) return 0;
-    if (metadata.contract_type === 'DIGITEVEN' || metadata.contract_type === 'DIGITODD') return 0;
     return Math.max(0, Number(metadata.barriers) || 0);
   }
 
@@ -2727,6 +3750,77 @@
     };
   }
 
+  const PROPOSAL_PACE_MS = 650;
+  const PROPOSAL_WINDOW_MS = 60000;
+  const PROPOSAL_WINDOW_MAX = 22;
+  let proposalQueueChain = Promise.resolve();
+  let lastProposalSentAt = 0;
+  const proposalSendTimestamps = [];
+
+  async function requestProposalWithRetry(plan, retries = 2) {
+    const req = proposalRequest(plan);
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+        throw new Error('Deriv connection is not open.');
+      }
+      let release;
+      const prev = proposalQueueChain;
+      proposalQueueChain = new Promise((resolve) => {
+        release = resolve;
+      });
+      await prev;
+      try {
+        if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+          throw new Error('Deriv connection is not open.');
+        }
+        const now = Date.now();
+        while (proposalSendTimestamps.length && proposalSendTimestamps[0] <= now - PROPOSAL_WINDOW_MS) {
+          proposalSendTimestamps.shift();
+        }
+        let waitUntil = Math.max(lastProposalSentAt + PROPOSAL_PACE_MS, state.rateLimitUntil || 0);
+        if (proposalSendTimestamps.length >= PROPOSAL_WINDOW_MAX) {
+          waitUntil = Math.max(waitUntil, proposalSendTimestamps[0] + PROPOSAL_WINDOW_MS + 150);
+        }
+        const waitMs = waitUntil - now;
+        if (waitMs > 0) {
+          await sleep(waitMs);
+        }
+        if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+          throw new Error('Deriv connection is not open.');
+        }
+        const sentAt = Date.now();
+        while (proposalSendTimestamps.length && proposalSendTimestamps[0] <= sentAt - PROPOSAL_WINDOW_MS) {
+          proposalSendTimestamps.shift();
+        }
+        proposalSendTimestamps.push(sentAt);
+        lastProposalSentAt = sentAt;
+      } finally {
+        release();
+      }
+      try {
+        return await socketRequest(req);
+      } catch (error) {
+        if (isRateLimitError(error)) {
+          state.rateLimitUntil = Math.max(state.rateLimitUntil || 0, Date.now() + 6000 * (attempt + 1));
+          if (attempt < retries) {
+            await sleep(4000 * (attempt + 1));
+            if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+              throw new Error('Deriv connection is not open.');
+            }
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
+    throw new Error('Deriv proposal request failed after retry.');
+  }
+
+  async function fetchBotProposal(plan) {
+    const response = await requestProposalWithRetry(plan, 2);
+    return parseProposalQuote(response, plan);
+  }
+
   const DTRADER_TRADE_SPECS = {
     higher_lower: { label: 'Higher / Lower', legALabel: 'Higher', legBLabel: 'Lower' },
     rise_fall: { label: 'Rise / Fall', legALabel: 'Rise', legBLabel: 'Fall' },
@@ -2755,10 +3849,8 @@
         }
       }
       if (!pairs.length) {
-        const isRise = (m) => m.contract_type === 'CALL' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-        const isFall = (m) => m.contract_type === 'PUT' && m.contract_category !== 'higherlower' && m.barrier_category !== 'euro_non_atm' && !(Number(m.barriers) > 0);
-        for (const a of list.filter(isRise)) {
-          const b = list.find((m) => isFall(m) && m.expiry_type === a.expiry_type);
+        for (const a of list.filter((m) => isRiseFallContract(m, 'CALL'))) {
+          const b = list.find((m) => isRiseFallContract(m, 'PUT') && m.expiry_type === a.expiry_type);
           pushPair(a, b, 'Rise', 'Fall');
         }
       }
@@ -2767,10 +3859,8 @@
         const b = list.find((m) => m.contract_type === 'LOWER' && m.expiry_type === a.expiry_type);
         pushPair(a, b, 'Higher', 'Lower');
       }
-      const isHlCall = (m) => m.contract_type === 'CALL' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      const isHlPut = (m) => m.contract_type === 'PUT' && (m.contract_category === 'higherlower' || m.barrier_category === 'euro_non_atm' || Number(m.barriers) > 0);
-      for (const a of list.filter(isHlCall)) {
-        const b = list.find((m) => isHlPut(m) && m.expiry_type === a.expiry_type);
+      for (const a of list.filter((m) => isHigherLowerContract(m, 'CALL'))) {
+        const b = list.find((m) => isHigherLowerContract(m, 'PUT') && m.expiry_type === a.expiry_type);
         pushPair(a, b, 'Higher', 'Lower');
       }
     } else if (tradeType === 'even_odd') {
@@ -2986,7 +4076,7 @@
     updateDTraderActionButtons();
   }
 
-  function buildDTraderProposalPlan(side = state.dt.activeSide) {
+  function buildDTraderProposalPlan() {
     const symbol = state.dt.symbol;
     const symList = state.dt.symbols.length ? state.dt.symbols : state.symbols;
     const symbolInfo = symList.find((item) => item.symbol === symbol);
@@ -3009,9 +4099,7 @@
 
     let barrier = '';
     if (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch') {
-      barrier = side === state.dt.activeSide
-        ? String(state.dt.barrier || '').trim()
-        : getDefaultDtBarrier(pair, state.dt.tradeType, side);
+      barrier = String(state.dt.barrier || '').trim();
       if (!barrier || !Number.isFinite(Number(barrier))) {
         return { plan: null, error: 'Enter a numeric barrier.' };
       }
@@ -3019,7 +4107,7 @@
       barrier = String(Math.max(0, Math.min(9, Math.floor(Number(state.dt.digit) || 0))));
     }
 
-    const isSideB = side === 'B';
+    const isSideB = state.dt.activeSide === 'B';
     const leg = isSideB ? pair.legB : pair.legA;
     const label = isSideB ? pair.legBLabel : pair.legALabel;
     const symbolName = symbolInfo ? symbolInfo.name : symbol;
@@ -3079,9 +4167,6 @@
     if (els.dtBuyButton) {
       els.dtBuyButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 1);
     }
-    if (els.dtHedgeButton) {
-      els.dtHedgeButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 2 && getDTraderActivePair());
-    }
   }
 
   async function refreshDTraderQuote(seq) {
@@ -3104,7 +4189,7 @@
 
     setDtQuoteStatus('');
     try {
-      const response = await socketRequest(proposalRequest(plan));
+      const response = await requestProposalWithRetry(plan, 1);
       if (seq !== state.dt.quoteSeq || !state.connected) return;
       const quote = parseProposalQuote(response, plan);
       state.dt.quote = quote;
@@ -3151,52 +4236,7 @@
     );
   }
 
-  function buildDTraderHedgePlans() {
-    const plans = [];
-    for (const side of ['A', 'B']) {
-      const result = buildDTraderProposalPlan(side);
-      if (result.error || !result.plan) return result;
-      plans.push(result.plan);
-    }
-    return { plans, error: '' };
-  }
-
-  function recordManualDTraderPurchase(quote, bought) {
-    const contractId = String(bought.contract_id);
-    const entryTick = getLatestChartTick(quote.symbol);
-    const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : quote.askPrice;
-    state.contracts.set(contractId, {
-      botId: null,
-      settled: false,
-      trackPnl: true,
-      manual: true,
-      contractType: quote.contractType,
-      symbol: quote.symbol,
-      symbolName: quote.symbolName,
-      stake: buyCost,
-      barrier: quote.barrier,
-      barrierTwo: quote.barrierTwo,
-      entryPrice: Number.isFinite(Number(bought.spot)) ? Number(bought.spot) : (entryTick ? entryTick.quote : null),
-      entryEpoch: entryTick ? entryTick.epoch : Math.floor(Date.now() / 1000),
-      profit: 0,
-      status: 'Open',
-      leg: quote.legKey || null,
-      existing: false,
-      isValidToSell: false,
-      bidPrice: null,
-      currentSpot: null,
-      tickCount: null,
-      pipSize: state.dt.pipSize,
-      subscriptionId: ''
-    });
-    logActivity('Manual contract purchased', `${quote.label} · ${quote.symbolName} · ${formatMoney(buyCost, state.currency)} · #${contractId}`, 'trade');
-    watchContractWithRetry(contractId, null).catch((watchError) => {
-      logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
-    });
-    return contractId;
-  }
-
-  async function executeDTraderOrders(plans, isHedge = false) {
+  async function executeDTraderBuy() {
     if (state.dt.busy) return;
     if (!state.connected || !state.sessionReady) {
       return showToast('Connect a Deriv account in Overview before placing trades.', 'error');
@@ -3206,18 +4246,27 @@
     }
     if (checkSessionRiskGuard(true)) return;
 
-    if (!Array.isArray(plans) || !plans.length) return showToast('Check trade parameters.', 'error');
+    const { plan, error } = buildDTraderProposalPlan();
+    if (error || !plan) return showToast(error || 'Check trade parameters.', 'error');
 
-    const requiredSlots = plans.length;
-    if (state.openPositions + state.pendingPurchases + requiredSlots > state.maxPositions) {
+    const stakeRange = getEffectiveStakeRange(null);
+    if (stakeRange.conflict) {
+      return showToast('Stake range conflict in Risk Controls: minimum stake exceeds maximum stake.', 'error');
+    }
+    if (stakeRange.hasCustomMin && plan.stake < stakeRange.minStake - 1e-9) {
+      return showToast(`Stake is below your Risk Controls minimum (${formatMoney(stakeRange.minStake, stakeRange.currency)}).`, 'error');
+    }
+    if (stakeRange.hasMax && plan.stake > stakeRange.maxStake + 1e-9) {
+      return showToast(`Stake exceeds your Risk Controls maximum (${formatMoney(stakeRange.maxStake, stakeRange.currency)}).`, 'error');
+    }
+
+    if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
       return showToast(`Position limit reached (${state.maxPositions}).`, 'error');
     }
 
     const connection = state.socket;
     const accountType = getAccountType(state.account);
-    const previewQuotes = plans.map((plan) => (
-      plan.legKey === state.dt.activeSide && quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null
-    ));
+    const previewQuote = quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null;
 
     state.dt.busy = true;
     let reservedSlots = 0;
@@ -3227,16 +4276,13 @@
 
     try {
       if (accountType === 'real') {
-        const orderSummary = plans.map((plan, index) => {
-          const quote = previewQuotes[index];
-          return quote
-            ? `${plan.label}: ${formatMoney(quote.askPrice, state.currency)} stake → ${formatMoney(quote.payout, state.currency)} payout`
-            : `${plan.label}: ${formatMoney(plan.stake, state.currency)} stake · ${plan.duration}${plan.durationUnit}`;
-        }).join('\n');
+        const orderSummary = previewQuote
+          ? `${plan.label}: ${formatMoney(previewQuote.askPrice, state.currency)} stake → ${formatMoney(previewQuote.payout, state.currency)} payout (${formatMoney(previewQuote.profit, state.currency, true)})`
+          : `${plan.label}: ${formatMoney(plan.stake, state.currency)} stake · ${plan.duration}${plan.durationUnit}`;
         const accepted = await showConfirmModal({
-          title: isHedge ? 'Place real manual hedge?' : 'Place real DTrader order?',
-          message: `Execute ${isHedge ? 'a two-contract manual hedge' : 'a manual order'} on ${plans[0].symbolName} (REAL)?\n\n${orderSummary}\n\nContracts can lose the full stake.`,
-          confirmLabel: isHedge ? 'Place real hedge' : 'Place real order',
+          title: 'Place real DTrader order?',
+          message: `Execute manual order on ${plan.symbolName} (REAL)?\n\n${orderSummary}\n\nContracts can lose the full stake.`,
+          confirmLabel: 'Place real order',
           danger: true
         });
         if (!accepted) return;
@@ -3246,20 +4292,19 @@
         throw new Error('The Deriv connection changed before the order could be placed.');
       }
       if (state.riskLocked) throw new Error('The session risk guard stopped new trades.');
-      if (state.openPositions + state.pendingPurchases + requiredSlots > state.maxPositions) {
+      if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
         throw new Error('Global open-position limit reached.');
       }
 
-      reservedSlots = requiredSlots;
-      state.pendingPurchases += requiredSlots;
+      reservedSlots = 1;
+      state.pendingPurchases += 1;
       updateSummary();
       updateDTraderActionButtons();
 
       const quoteAgeMs = Date.now() - (state.dt.quoteTimestamp || 0);
-      const activeQuotes = await Promise.all(plans.map(async (plan, index) => {
-        const previewQuote = previewQuotes[index];
-        if (previewQuote && quoteAgeMs < 4000) return previewQuote;
-        const freshQuote = parseProposalQuote(await socketRequest(proposalRequest(plan)), plan);
+      let activeQuote = previewQuote && quoteAgeMs < 4000 ? previewQuote : null;
+      if (!activeQuote) {
+        const freshQuote = parseProposalQuote(await requestProposalWithRetry(plan, 1), plan);
         if (!state.connected || state.socket !== connection) {
           throw new Error('The Deriv connection changed before the order could be placed.');
         }
@@ -3270,62 +4315,110 @@
           freshQuote.payout < previewQuote.payout * 0.97;
         if (stakeExceeded || payoutDropped) {
           driftAborted = true;
-          if (plan.legKey === state.dt.activeSide) {
-            state.dt.quote = freshQuote;
-            state.dt.quoteTimestamp = Date.now();
-            renderDTraderQuote();
-          }
-          throw new Error(`Live quote drifted for ${freshQuote.label} (>3%). Order cancelled and quote refreshed.`);
+          state.dt.quote = freshQuote;
+          state.dt.quoteTimestamp = Date.now();
+          renderDTraderQuote();
+          showToast('Live quote drifted (>3%). Order cancelled and quote refreshed.', 'error');
+          logActivity('DTrader quote drifted', `${freshQuote.label} · payout or price drifted before purchase.`, 'error');
+          return;
         }
-        return freshQuote;
-      }));
+        activeQuote = freshQuote;
+      }
 
-      const buyResults = await Promise.allSettled(activeQuotes.map((quote) => (
-        socketRequest({ buy: quote.proposalId, price: quote.askPrice })
-      )));
-      const contractIds = [];
-      let uncertainBuy = false;
-      let apiErrorMessage = '';
-      for (let index = 0; index < buyResults.length; index += 1) {
-        const result = buyResults[index];
-        const quote = activeQuotes[index];
-        if (result.status === 'fulfilled') {
-          const bought = result.value && result.value.buy;
-          if (!bought || !bought.contract_id) {
-            uncertainBuy = true;
-            continue;
-          }
-          contractIds.push(recordManualDTraderPurchase(quote, bought));
-          state.openPositions += 1;
-          continue;
-        }
-        const buyError = result.reason;
+      state.dt.quote = null;
+      state.dt.quoteTimestamp = 0;
+      let buyResponse;
+      try {
+        buyResponse = await socketRequest({ buy: activeQuote.proposalId, price: activeQuote.askPrice });
+      } catch (buyError) {
         if (buyError && buyError.isApiError) {
-          if (buyError.code === 'MarketIsClosed') handleMarketClosedError(quote.symbol);
-          if (!apiErrorMessage) apiErrorMessage = buyError.message;
-        } else {
-          uncertainBuy = true;
-          if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
+          if (buyError.code === 'MarketIsClosed') handleMarketClosedError(activeQuote.symbol);
+          throw buyError;
         }
+        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${(buyError && buyError.message) || ''}`);
+      }
+
+      const bought = buyResponse && buyResponse.buy;
+      if (!bought || !bought.contract_id) {
+        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        throw new Error('Manual purchase outcome is uncertain; check your Deriv positions before resuming.');
       }
 
       reservedSlots = 0;
-      state.pendingPurchases = Math.max(0, state.pendingPurchases - requiredSlots);
+      state.pendingPurchases = Math.max(0, state.pendingPurchases - 1);
+      state.openPositions += 1;
 
-      if (uncertainBuy) {
-        triggerUncertainBuyLock('A manual purchase could not be confirmed. Verify open positions in Deriv before resuming.');
-        throw new Error(`Manual purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
-      }
-      if (apiErrorMessage) throw new Error(apiErrorMessage);
+      const contractId = String(bought.contract_id);
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const durSec = activeQuote.durationUnit === 's'
+        ? activeQuote.duration
+        : (activeQuote.durationUnit === 'm' ? activeQuote.duration * 60 : null);
+      const estimatedExpiry = durSec ? nowEpoch + durSec : null;
+      const buyCost = Number.isFinite(Number(bought.buy_price)) ? Number(bought.buy_price) : activeQuote.askPrice;
+      const payoutVal = toFiniteNum(bought.payout) ?? toFiniteNum(activeQuote.payout);
+
+      state.recentSettledContracts = state.recentSettledContracts.filter(
+        (item) => item && item.symbol !== activeQuote.symbol
+      );
+      state.dt.focusedContractId = contractId;
+
+      state.contracts.set(contractId, {
+        contractId,
+        botId: null,
+        settled: false,
+        trackPnl: true,
+        manual: true,
+        isManual: true,
+        label: activeQuote.label,
+        contractType: activeQuote.contractType,
+        symbol: activeQuote.symbol,
+        symbolName: activeQuote.symbolName,
+        stake: buyCost,
+        buyPrice: buyCost,
+        payout: payoutVal,
+        barrier: activeQuote.barrier,
+        barrierTwo: activeQuote.barrierTwo,
+        highBarrier: null,
+        lowBarrier: null,
+        dateStart: nowEpoch,
+        dateExpiry: estimatedExpiry,
+        expiry: estimatedExpiry,
+        entryPrice: null,
+        entryEpoch: null,
+        exitPrice: null,
+        exitEpoch: null,
+        tickCount: activeQuote.durationUnit === 't' ? activeQuote.duration : null,
+        duration: activeQuote.duration ?? null,
+        durationUnit: activeQuote.durationUnit || '',
+        longcode: bought.longcode ? String(bought.longcode) : '',
+        tickStream: [],
+        profit: 0,
+        status: 'open',
+        isSold: false,
+        isExpired: false,
+        leg: null,
+        existing: false,
+        isValidToSell: false,
+        bidPrice: null,
+        currentSpot: null,
+        currentSpotTime: null,
+        pipSize: state.dt.pipSize,
+        subscriptionId: ''
+      });
+
+      logActivity('Manual contract purchased', `${activeQuote.label} · ${activeQuote.symbolName} · ${formatMoney(buyCost, state.currency)} · #${contractId}`, 'trade');
+      watchContractWithRetry(contractId, null).catch((watchError) => {
+        logActivity('Position update unavailable', `Contract #${contractId}: ${watchError.message}. Check it in Deriv.`, 'error');
+      });
 
       renderOpenContracts();
       renderDTraderPositions();
       syncDTraderChartOverlays();
+      renderDTraderContractCard();
       updateSummary();
-      showToast(isHedge
-        ? `Manual hedge opened: ${contractIds.map((id) => `#${id}`).join(' + ')}.`
-        : `${activeQuotes[0].label} contract #${contractIds[0]} opened.`,
-        'success');
+      refreshLiveTelemetryViews();
+      showToast(`${activeQuote.label} contract #${contractId} opened.`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
       logActivity('Manual trade failed', err.message, 'error');
@@ -3338,22 +4431,12 @@
         updateSummary();
         renderOpenContracts();
         renderDTraderPositions();
+        renderDTraderContractCard();
         updateDTraderActionButtons();
+        refreshLiveTelemetryViews();
         if (!driftAborted) scheduleDTraderQuote();
       }
     }
-  }
-
-  async function executeDTraderBuy() {
-    const { plan, error } = buildDTraderProposalPlan();
-    if (error || !plan) return showToast(error || 'Check trade parameters.', 'error');
-    await executeDTraderOrders([plan], false);
-  }
-
-  async function executeDTraderHedge() {
-    const result = buildDTraderHedgePlans();
-    if (result.error || !result.plans) return showToast(result.error || 'Check trade parameters.', 'error');
-    await executeDTraderOrders(result.plans, true);
   }
 
   async function sellContractEarly(contractId, buttonEl = null) {
@@ -3363,6 +4446,8 @@
     const id = String(contractId);
     const record = state.contracts.get(id);
     if (!record || record.settled) return;
+    if (record.selling) return;
+    record.selling = true;
     if (buttonEl) {
       buttonEl.disabled = true;
       buttonEl.textContent = 'Selling…';
@@ -3376,27 +4461,185 @@
       logActivity('Contract sold early', `#${id} · Sold at ${soldFor}`, 'trade');
       showToast(`Sold contract #${id} at ${soldFor}.`, 'success');
     } catch (error) {
+      record.selling = false;
       showToast(`Early sell failed: ${error.message}`, 'error');
       logActivity('Early sell failed', `#${id}: ${error.message}`, 'error');
       if (buttonEl && !record.settled) {
         buttonEl.disabled = false;
         buttonEl.textContent = record.bidPrice != null
-          ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
+          ? `Sell ${formatMoney(record.bidPrice, state.currency)}`
           : 'Sell';
+      }
+    }
+  }
+
+  function renderDTraderContractCard() {
+    if (!els.dtContractCard) return;
+    pruneRecentSettledContracts();
+    const symbol = state.dt.symbol;
+
+    const openForSymbol = [];
+    for (const [id, record] of state.contracts) {
+      if (!record.settled && record.symbol === symbol && !record.cardDismissed) {
+        openForSymbol.push({ id: String(id), record });
+      }
+    }
+    const settledForSymbol = state.recentSettledContracts
+      .filter((item) => item && item.symbol === symbol)
+      .map((item) => ({ id: String(item.contractId), record: item }));
+
+    let target = null;
+    const focusedId = state.dt.focusedContractId ? String(state.dt.focusedContractId) : '';
+    if (openForSymbol.length) {
+      target = (focusedId && openForSymbol.find((c) => c.id === focusedId))
+        || openForSymbol[openForSymbol.length - 1];
+    } else if (settledForSymbol.length) {
+      target = (focusedId && settledForSymbol.find((c) => c.id === focusedId))
+        || settledForSymbol[0];
+    }
+
+    if (!target) {
+      els.dtContractCard.hidden = true;
+      els.dtContractCard.classList.remove('is-winning', 'is-losing', 'is-won', 'is-lost');
+      delete els.dtContractCard.dataset.contractId;
+      delete els.dtContractCard.dataset.settled;
+      return;
+    }
+
+    const { id, record } = target;
+    const ct = String(record.contractType || '').toUpperCase();
+    const status = normalizeContractStatus(record);
+    const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+    const pip = Number.isInteger(record.pipSize) ? record.pipSize : state.dt.pipSize;
+    const entryPrice = toFiniteNum(record.entryPrice);
+    const refPrice = entryPrice !== null ? entryPrice : toFiniteNum(state.dt.lastPrice);
+    const isDigit = /^DIGIT/.test(ct);
+    const barrierVal = !isDigit ? chartBarrierPrice(refPrice, record.barrier) : null;
+    let highBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.highBarrier) : null;
+    let lowBarrierVal = !isDigit ? chartBarrierPrice(refPrice, record.lowBarrier ?? record.barrierTwo) : null;
+    if (highBarrierVal === null && barrierVal !== null && lowBarrierVal !== null &&
+        (ct === 'EXPIRYRANGE' || ct === 'EXPIRYRANGEE' || ct === 'RANGE' ||
+         ct === 'EXPIRYMISS' || ct === 'EXPIRYMISSE' || ct === 'UPORDOWN')) {
+      highBarrierVal = Math.max(barrierVal, lowBarrierVal);
+      lowBarrierVal = Math.min(barrierVal, lowBarrierVal);
+    }
+    const shade = getContractShade(ct, refPrice, barrierVal, highBarrierVal, lowBarrierVal);
+    const liveSpot = settled
+      ? (toFiniteNum(record.exitPrice) ?? toFiniteNum(record.currentSpot))
+      : (toFiniteNum(state.dt.lastPrice) ?? toFiniteNum(record.currentSpot));
+    const computeItm = window.OrbitDTraderChart && typeof window.OrbitDTraderChart.computeContractITM === 'function'
+      ? window.OrbitDTraderChart.computeContractITM
+      : null;
+    const profitNum = toFiniteNum(record.profit);
+    const isWinning = computeItm
+      ? computeItm({
+          contractType: ct,
+          shade,
+          allowEquals: isAllowEqualsType(ct),
+          barrier: barrierVal,
+          highBarrier: highBarrierVal,
+          lowBarrier: lowBarrierVal,
+          entryPrice,
+          currentSpot: liveSpot,
+          profit: profitNum,
+          status,
+          settled
+        }, liveSpot)
+      : (profitNum !== null ? profitNum >= 0 : null);
+
+    els.dtContractCard.hidden = false;
+    els.dtContractCard.dataset.contractId = id;
+    els.dtContractCard.dataset.settled = settled ? '1' : '0';
+    els.dtContractCard.classList.remove('is-winning', 'is-losing', 'is-won', 'is-lost');
+
+    if (settled) {
+      const won = status === 'won' || (status !== 'lost' && (isWinning === true || (profitNum !== null && profitNum >= 0)));
+      els.dtContractCard.classList.add(won ? 'is-won' : 'is-lost');
+      if (els.dtCcStatus) {
+        els.dtCcStatus.textContent = status === 'sold' ? 'Sold' : (won ? 'Won' : 'Lost');
+      }
+    } else {
+      if (isWinning === true) els.dtContractCard.classList.add('is-winning');
+      else if (isWinning === false) els.dtContractCard.classList.add('is-losing');
+      if (els.dtCcStatus) {
+        els.dtCcStatus.textContent = isWinning === true ? 'Winning' : (isWinning === false ? 'Losing' : 'Open');
+      }
+    }
+
+    if (els.dtCcTitle) {
+      els.dtCcTitle.textContent = record.label || CONTRACT_NAMES[ct] || ct || 'Contract';
+    }
+
+    const progress = getContractProgress(record);
+    if (els.dtCcProgressText) els.dtCcProgressText.textContent = progress.text;
+    if (els.dtCcProgress) {
+      els.dtCcProgress.max = 100;
+      els.dtCcProgress.value = progress.pct;
+    }
+
+    const curr = state.currency || 'USD';
+    const stakeVal = toFiniteNum(record.buyPrice ?? record.stake);
+    const payoutVal = toFiniteNum(record.payout);
+    if (els.dtCcStake) els.dtCcStake.textContent = stakeVal !== null ? formatMoney(stakeVal, curr) : '—';
+    if (els.dtCcPayout) els.dtCcPayout.textContent = payoutVal !== null ? formatMoney(payoutVal, curr) : '—';
+    if (els.dtCcEntry) els.dtCcEntry.textContent = entryPrice !== null ? formatDtPrice(entryPrice, pip) : '—';
+    if (els.dtCcBarrier) {
+      if (highBarrierVal !== null && lowBarrierVal !== null) {
+        els.dtCcBarrier.textContent = `${formatDtPrice(lowBarrierVal, pip)}–${formatDtPrice(highBarrierVal, pip)}`;
+      } else if (barrierVal !== null) {
+        els.dtCcBarrier.textContent = formatDtPrice(barrierVal, pip);
+      } else if (isDigit && record.barrier !== undefined && record.barrier !== null && record.barrier !== '') {
+        els.dtCcBarrier.textContent = `Digit ${record.barrier}`;
+      } else if (entryPrice !== null) {
+        els.dtCcBarrier.textContent = formatDtPrice(entryPrice, pip);
+      } else {
+        els.dtCcBarrier.textContent = '—';
+      }
+    }
+
+    if (els.dtCcPnlLabel) {
+      els.dtCcPnlLabel.textContent = settled ? 'Final P&L' : 'Indicative P&L';
+    }
+    if (els.dtCcPnl) {
+      els.dtCcPnl.classList.remove('positive', 'negative');
+      if (profitNum !== null) {
+        els.dtCcPnl.textContent = formatMoney(profitNum, curr, true);
+        els.dtCcPnl.classList.add(profitNum >= 0 ? 'positive' : 'negative');
+      } else {
+        els.dtCcPnl.textContent = '—';
+      }
+    }
+
+    if (els.dtCcSellBtn) {
+      const canSell = !settled && Boolean(record.isValidToSell);
+      els.dtCcSellBtn.hidden = !canSell;
+      if (canSell) {
+        if (record.selling) {
+          els.dtCcSellBtn.disabled = true;
+          els.dtCcSellBtn.textContent = 'Selling…';
+        } else {
+          els.dtCcSellBtn.disabled = false;
+          const bid = toFiniteNum(record.bidPrice);
+          els.dtCcSellBtn.textContent = bid !== null ? `Sell ${formatMoney(bid, curr)}` : 'Sell';
+        }
       }
     }
   }
 
   function renderDTraderPositions() {
     if (!els.dtPositionsList || !els.dtPositionsCount) return;
-    const records = [...state.contracts.entries()]
+    pruneRecentSettledContracts();
+    const openRecords = [...state.contracts.entries()]
       .filter(([, record]) => !record.settled)
-      .map(([id, record]) => ({ id, record }));
+      .map(([id, record]) => ({ id: String(id), record }));
+    const settledRecords = state.recentSettledContracts
+      .map((record) => ({ id: String(record.contractId), record }));
+    const records = [...openRecords, ...settledRecords];
 
     if (els.dtPositionsStrip) {
       els.dtPositionsStrip.hidden = records.length === 0;
     }
-    els.dtPositionsCount.textContent = String(records.length);
+    els.dtPositionsCount.textContent = String(openRecords.length);
     if (els.dtSessionPnl) {
       els.dtSessionPnl.classList.remove('is-profit', 'is-loss');
       if (state.connected) {
@@ -3411,36 +4654,68 @@
     els.dtPositionsList.replaceChildren();
     if (!records.length) return;
 
+    const nowEpoch = Math.floor(Date.now() / 1000);
     for (const { id, record } of records) {
       const card = document.createElement('article');
       card.className = 'dt-position-card';
 
+      const status = normalizeContractStatus(record);
+      const settled = Boolean(record.settled || status === 'won' || status === 'lost' || status === 'sold');
+      const profitNum = toFiniteNum(record.profit);
+      const isProfit = profitNum === null ? true : profitNum >= 0;
+
       const head = document.createElement('div');
       head.className = 'dt-position-head';
+      const titleWrap = document.createElement('div');
       const title = document.createElement('strong');
-      title.textContent = `${CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      title.textContent = `${record.label || CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'} · ${record.symbolName || record.symbol || 'Market'}`;
+      const statusBadge = document.createElement('span');
+      if (settled) {
+        const won = status === 'won' || (status !== 'lost' && isProfit);
+        statusBadge.className = `dt-pos-status ${won ? 'is-won' : 'is-lost'}`;
+        statusBadge.textContent = status === 'sold' ? 'Sold' : (won ? 'Won' : 'Lost');
+      } else {
+        statusBadge.className = 'dt-pos-status is-open';
+        statusBadge.textContent = 'Open';
+      }
+      titleWrap.append(title, document.createTextNode(' '), statusBadge);
+
       const pnl = document.createElement('span');
-      const profitNum = Number(record.profit) || 0;
-      pnl.className = `dt-position-pnl ${profitNum >= 0 ? 'is-profit' : 'is-loss'}`;
-      pnl.textContent = formatMoney(profitNum, state.currency, true);
-      head.append(title, pnl);
+      pnl.className = `dt-position-pnl ${isProfit ? 'is-profit' : 'is-loss'}`;
+      pnl.textContent = formatMoney(profitNum ?? 0, state.currency, true);
+      head.append(titleWrap, pnl);
+
+      const progress = getContractProgress(record, nowEpoch);
+      const progressBar = document.createElement('progress');
+      progressBar.className = `dt-pos-progress${!isProfit ? ' is-loss' : ''}`;
+      progressBar.max = 100;
+      progressBar.value = progress.pct;
 
       const pip = Number.isInteger(record.pipSize) ? record.pipSize : state.dt.pipSize;
       const meta = document.createElement('div');
       meta.className = 'dt-position-meta';
       const entryStr = Number.isFinite(record.entryPrice) ? formatDtPrice(record.entryPrice, pip) : '—';
-      const spotStr = Number.isFinite(record.currentSpot) ? formatDtPrice(record.currentSpot, pip) : '—';
-      meta.textContent = `#${id} · Stake ${formatMoney(record.stake, state.currency)} · Entry ${entryStr} · Spot ${spotStr}`;
+      const spotVal = settled
+        ? (toFiniteNum(record.exitPrice) ?? toFiniteNum(record.currentSpot))
+        : (toFiniteNum(record.currentSpot) ?? (record.symbol === state.dt.symbol ? toFiniteNum(state.dt.lastPrice) : null));
+      const spotStr = spotVal !== null ? formatDtPrice(spotVal, pip) : '—';
+      const spotLabel = settled && toFiniteNum(record.exitPrice) !== null ? 'Exit' : 'Spot';
+      meta.textContent = `#${id} · ${progress.text} · Stake ${formatMoney(record.buyPrice ?? record.stake, state.currency)} · Entry ${entryStr} · ${spotLabel} ${spotStr}`;
 
-      card.append(head, meta);
+      card.append(head, progressBar, meta);
 
-      if (record.isValidToSell) {
+      if (!settled && record.isValidToSell) {
         const sellBtn = document.createElement('button');
         sellBtn.type = 'button';
         sellBtn.className = 'dt-sell-early-btn';
-        sellBtn.textContent = record.bidPrice != null
-          ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
-          : 'Sell';
+        if (record.selling) {
+          sellBtn.disabled = true;
+          sellBtn.textContent = 'Selling…';
+        } else {
+          sellBtn.textContent = record.bidPrice != null
+            ? `Sell at ${formatMoney(record.bidPrice, state.currency)}`
+            : 'Sell';
+        }
         sellBtn.addEventListener('click', () => sellContractEarly(id, sellBtn));
         card.append(sellBtn);
       }
@@ -3463,71 +4738,98 @@
     return { min, max };
   }
 
-  async function scanCandidatePairQuotes({
-    symbol,
-    symbolName,
-    pair,
-    stakeA,
-    stakeB,
-    barrierA = '',
-    barrierATwo = '',
-    barrierB = '',
-    barrierBTwo = '',
-    durations,
-    minNetProfitPct,
-    shouldAbort = null
-  }) {
+  async function scanCandidatePairQuotes(config = {}, options = {}) {
+    const {
+      symbol,
+      symbolName,
+      pair,
+      stakeA,
+      stakeB,
+      barrierA = '',
+      barrierATwo = '',
+      barrierB = '',
+      barrierBTwo = '',
+      durations,
+      minNetProfitPct,
+      shouldAbort = null
+    } = config;
+    const {
+      skipDuration = config.skipDuration ?? null,
+      maxCandidates = config.maxCandidates ?? 0,
+      stopOnFirstPassing = Boolean(config.stopOnFirstPassing)
+    } = options || {};
+
+    let targetDurations = Array.isArray(durations) ? durations.slice() : [];
+    if (skipDuration !== null && skipDuration !== undefined) {
+      targetDurations = targetDurations.filter((dur) => dur !== skipDuration);
+      if (maxCandidates > 0) {
+        targetDurations.sort((a, b) => Math.abs(a - skipDuration) - Math.abs(b - skipDuration));
+      }
+    }
+    if (maxCandidates > 0 && targetDurations.length > maxCandidates) {
+      targetDurations = targetDurations.slice(0, maxCandidates);
+    }
+
     const candidates = [];
-    const batchSize = 3;
-    for (let i = 0; i < durations.length; i += batchSize) {
+    for (const dur of targetDurations) {
+      if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) break;
       if (typeof shouldAbort === 'function' && shouldAbort()) return null;
-      const chunk = durations.slice(i, i + batchSize);
-      const chunkResults = await Promise.all(chunk.map(async (dur) => {
-        const planA = {
-          legKey: 'A',
-          contractType: pair.legA.contract_type,
-          label: pair.legALabel,
-          stake: stakeA,
-          symbol,
-          symbolName,
+      const planA = {
+        legKey: 'A',
+        contractType: pair.legA.contract_type,
+        label: pair.legALabel,
+        stake: stakeA,
+        symbol,
+        symbolName,
+        duration: dur,
+        durationUnit: 't',
+        barrier: barrierA,
+        barrierTwo: barrierATwo
+      };
+      const planB = {
+        legKey: 'B',
+        contractType: pair.legB.contract_type,
+        label: pair.legBLabel,
+        stake: stakeB,
+        symbol,
+        symbolName,
+        duration: dur,
+        durationUnit: 't',
+        barrier: barrierB,
+        barrierTwo: barrierBTwo
+      };
+      try {
+        const legA = await fetchBotProposal(planA);
+        if (typeof shouldAbort === 'function' && shouldAbort()) return null;
+        const legB = await fetchBotProposal(planB);
+        candidates.push({
           duration: dur,
           durationUnit: 't',
-          barrier: barrierA,
-          barrierTwo: barrierATwo
-        };
-        const planB = {
-          legKey: 'B',
-          contractType: pair.legB.contract_type,
-          label: pair.legBLabel,
-          stake: stakeB,
-          symbol,
-          symbolName,
-          duration: dur,
-          durationUnit: 't',
-          barrier: barrierB,
-          barrierTwo: barrierBTwo
-        };
-        try {
-          const [resA, resB] = await Promise.all([
-            socketRequest(proposalRequest(planA)),
-            socketRequest(proposalRequest(planB))
-          ]);
-          const legA = parseProposalQuote(resA, planA);
-          const legB = parseProposalQuote(resB, planB);
-          return {
-            duration: dur,
-            durationUnit: 't',
-            pairType: pair.pairType,
-            currency: state.currency || 'USD',
+          pairType: pair.pairType,
+          currency: state.currency || 'USD',
+          legA,
+          legB
+        });
+        if (stopOnFirstPassing) {
+          const payoff = Strategy.evaluateDualLegPayoff({
             legA,
-            legB
-          };
-        } catch {
-          return null;
+            legB,
+            pairType: pair.pairType,
+            minNetProfitPct,
+            currency: state.currency || 'USD'
+          });
+          if (payoff && payoff.passesProfitGate) {
+            break;
+          }
         }
-      }));
-      for (const item of chunkResults) {
-        if (item) candidates.push(item);
+      } catch (err) {
+        if (
+          isRateLimitError(err) ||
+          (err && /connection is not open|connection closed/i.test(err.message || ''))
+        ) {
+          break;
+        }
+        // Skip durations that fail or are unavailable on this market
       }
     }
     if (typeof shouldAbort === 'function' && shouldAbort()) return null;
@@ -3676,7 +4978,12 @@
     }
     for (const item of state.bots) {
       if (item.symbol === symbol && item.status === 'running') {
-        stopBot(item, 'Market is currently closed.');
+        stopBot(
+          item,
+          'Market closed',
+          `Stopped: ${item.symbolName || symbol} market is currently closed.`,
+          'error'
+        );
       }
     }
     updateDTraderActionButtons();
@@ -3694,7 +5001,11 @@
   function triggerUncertainBuyLock(reason) {
     state.riskLocked = true;
     state.riskLockReason = 'buy_uncertain';
-    stopAllBots(reason);
+    stopAllBots(
+      'Paused for safety (unconfirmed order)',
+      reason || 'Paused for safety after an unconfirmed order timeout. Verify open positions and click Acknowledge & unlock.',
+      'error'
+    );
     if (state.connected && state.account) {
       setConnectionState(getAccountType(state.account), 'Connected · verify positions');
     } else {
@@ -3887,6 +5198,7 @@
       if (currency) state.currency = currency;
       els.balance.textContent = formatMoney(amount, currency);
       updateCurrencyLabels();
+      if (state.activePage === 'history') renderTradeHistory();
     }
   }
 
@@ -3943,6 +5255,10 @@
     els.lossLimit.min = step;
     if (els.takeProfitInput) els.takeProfitInput.step = step;
     if (els.trailingStopInput) els.trailingStopInput.step = step;
+    if (els.minStakeLimitInput) els.minStakeLimitInput.step = step;
+    if (els.maxStakeLimitInput) els.maxStakeLimitInput.step = step;
+    if (els.botMinStakeInput) els.botMinStakeInput.step = step;
+    if (els.botMaxStakeInput) els.botMaxStakeInput.step = step;
     els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
     updateDTraderTopbar();
@@ -3976,13 +5292,57 @@
     }
   }
 
+  function getEffectiveStakeRange(bot = null) {
+    const curr = state.currency || 'USD';
+    const decimals = getCurrencyDecimals(curr);
+    const brokerMin = decimals <= 2 ? 0.35 : Number(Math.pow(10, -decimals).toFixed(decimals));
+    const globalMin = Number(state.minStakeLimit) > 0 ? Number(state.minStakeLimit) : 0;
+    const globalMax = Number(state.maxStakeLimit) > 0 ? Number(state.maxStakeLimit) : Infinity;
+    const botMin = bot && Number(bot.minStakeLimit) > 0 ? Number(bot.minStakeLimit) : 0;
+    const botMax = bot && Number(bot.maxStakeLimit) > 0 ? Number(bot.maxStakeLimit) : Infinity;
+    const minStake = Math.max(brokerMin, globalMin, botMin);
+    const maxStake = Math.min(globalMax, botMax);
+    const conflict = Number.isFinite(maxStake) && minStake > maxStake;
+    return {
+      brokerMin,
+      minStake,
+      maxStake,
+      hasCustomMin: globalMin > 0 || botMin > 0,
+      hasMax: Number.isFinite(maxStake),
+      conflict,
+      currency: curr
+    };
+  }
+
+  function formatStakeRangeLabel(minVal, maxVal, currency = state.currency || 'USD') {
+    const minNum = Number(minVal) > 0 ? Number(minVal) : 0;
+    const maxNum = Number(maxVal) > 0 && Number.isFinite(Number(maxVal)) ? Number(maxVal) : 0;
+    if (minNum > 0 && maxNum > 0) {
+      return `${formatMoney(minNum, currency)} – ${formatMoney(maxNum, currency)}`;
+    }
+    if (minNum > 0) {
+      return `Min ${formatMoney(minNum, currency)}`;
+    }
+    if (maxNum > 0) {
+      return `Max ${formatMoney(maxNum, currency)}`;
+    }
+    return '';
+  }
+
   function updateSummary() {
     const running = state.bots.filter((bot) => bot.status === 'running').length;
+    const reconnecting = state.bots.filter((bot) => bot.status === 'reconnecting').length;
     els.activeBots.textContent = String(running);
-    els.botSummary.textContent = running ? `${running} bot${running === 1 ? '' : 's'} running` : 'No bots running';
+    els.botSummary.textContent = running
+      ? `${running} bot${running === 1 ? '' : 's'} running${reconnecting ? ` · ${reconnecting} reconnecting` : ''}`
+      : reconnecting
+        ? `${reconnecting} bot${reconnecting === 1 ? '' : 's'} reconnecting`
+        : 'No bots running';
     els.positions.innerHTML = `${state.openPositions} <span class="metric-unit">/ ${state.maxPositions}</span>`;
     els.positionLimit.textContent = String(state.maxPositions);
-    if (els.maxPositionsInput) els.maxPositionsInput.value = String(state.maxPositions);
+    if (els.maxPositionsInput && document.activeElement !== els.maxPositionsInput) {
+      els.maxPositionsInput.value = String(state.maxPositions);
+    }
     els.pnl.textContent = state.connected ? formatMoney(state.sessionPnl, state.currency) : '—';
     els.pnl.classList.toggle('negative', state.sessionPnl < 0);
     els.botCount.textContent = String(state.bots.length);
@@ -4076,6 +5436,8 @@
           : bot.waitingTrigger
             ? 'Waiting trigger'
             : 'Running';
+      } else if (bot.status === 'reconnecting') {
+        badge.textContent = 'Reconnecting…';
       } else {
         badge.textContent = bot.status === 'paused' ? 'Paused' : 'Stopped';
       }
@@ -4115,41 +5477,109 @@
       actions.className = 'bot-card-actions';
       const toggle = document.createElement('button');
       toggle.type = 'button';
-      toggle.className = `bot-action ${bot.status === 'running' ? 'stop' : 'start'}`;
-      const settling = bot.status !== 'running' && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
+      const isActiveOrReconnecting = bot.status === 'running' || bot.status === 'reconnecting';
+      toggle.className = `bot-action ${isActiveOrReconnecting ? 'stop' : 'start'}`;
+      const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
       if (settling) {
         toggle.textContent = 'Settling…';
         toggle.disabled = true;
-      } else if (bot.status !== 'running' && bot.starting) {
+      } else if (!isActiveOrReconnecting && bot.starting) {
         toggle.textContent = 'Starting…';
         toggle.disabled = true;
       } else {
-        toggle.textContent = bot.status === 'running' ? 'Stop bot' : 'Start bot';
-        toggle.disabled = bot.status !== 'running' && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
+        toggle.textContent = isActiveOrReconnecting ? 'Stop bot' : 'Start bot';
+        toggle.disabled = !isActiveOrReconnecting && (!state.connected || !state.sessionReady || state.riskLocked || !state.currency);
       }
-      toggle.addEventListener('click', () => bot.status === 'running' ? stopBot(bot, 'Paused by user.') : startBot(bot));
+      toggle.addEventListener('click', () => (
+        isActiveOrReconnecting
+          ? stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral')
+          : startBot(bot)
+      ));
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'button button-outline bot-edit-btn';
+      edit.textContent = 'Edit';
+      edit.disabled = isActiveOrReconnecting || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
+      edit.addEventListener('click', () => beginEditBot(bot));
+      const viewLive = document.createElement('button');
+      viewLive.type = 'button';
+      viewLive.className = `button button-outline bot-view-live-btn${isActiveOrReconnecting ? ' is-live' : ''}`;
+      viewLive.textContent = 'View Live';
+      viewLive.addEventListener('click', () => openBotLiveMonitor(bot.id));
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'bot-action';
       remove.textContent = 'Remove';
-      remove.disabled = bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
+      remove.disabled = isActiveOrReconnecting || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting;
       remove.addEventListener('click', () => removeBot(bot.id));
       const count = document.createElement('span');
       count.className = 'trade-count';
-      count.textContent = `${bot.trades}/${bot.maxTrades} contracts`;
-      actions.append(toggle, remove, count);
-      card.append(top, details, actions);
+      const runTrades = bot.runTrades || 0;
+      const pairNote = bot.tradeMode === 'hedge' && runTrades > 0 ? ` (${Math.floor(runTrades / 2)} pairs)` : '';
+      const lifetimeNote = (bot.trades || 0) > runTrades ? ` · ${bot.trades} total` : '';
+      count.textContent = `Run: ${runTrades} / ${bot.maxTrades}${pairNote}${lifetimeNote}`;
+      if (bot.trades > 0 || bot.runCount > 0) {
+        const saveLogBtn = document.createElement('button');
+        saveLogBtn.type = 'button';
+        saveLogBtn.className = 'button button-quiet button-small bot-save-log-btn';
+        saveLogBtn.textContent = state.blmSavingLog ? 'Saving…' : 'Save log';
+        saveLogBtn.disabled = !LogSaver || state.blmSavingLog;
+        saveLogBtn.addEventListener('click', () => handleSaveBotRunLog(bot));
+        actions.append(toggle, viewLive, saveLogBtn, edit, remove, count);
+      } else {
+        actions.append(toggle, viewLive, edit, remove, count);
+      }
+      const hasBotRange = Number(bot.minStakeLimit) > 0 || Number(bot.maxStakeLimit) > 0;
+      const hasGlobalRange = Number(state.minStakeLimit) > 0 || Number(state.maxStakeLimit) > 0;
+      let stakeRangeBadge = null;
+      if (hasBotRange || hasGlobalRange) {
+        const range = getEffectiveStakeRange(bot);
+        const labelText = range.conflict
+          ? 'Stake range: Conflict'
+          : formatStakeRangeLabel(
+              range.hasCustomMin ? range.minStake : 0,
+              range.hasMax ? range.maxStake : 0,
+              range.currency
+            );
+        if (labelText) {
+          stakeRangeBadge = document.createElement('div');
+          stakeRangeBadge.className = 'bot-card-stake-range';
+          stakeRangeBadge.textContent = range.conflict ? labelText : `Stake range: ${labelText}`;
+        }
+      }
+      if (stakeRangeBadge) {
+        card.append(top, stakeRangeBadge, details, actions);
+      } else {
+        card.append(top, details, actions);
+      }
+      if (!isActiveOrReconnecting && bot.stopDetail) {
+        const stopNote = document.createElement('p');
+        const sev = ['error', 'warning', 'success', 'neutral'].includes(bot.stopSeverity) ? bot.stopSeverity : 'neutral';
+        stopNote.className = `bot-stop-note is-${sev}`;
+        stopNote.textContent = bot.stopDetail;
+        card.append(stopNote);
+      }
       els.botList.append(card);
     }
     updateSummary();
+    if (state.liveMonitorBotId) renderBotLiveMonitor();
   }
 
   function addBot(event) {
     event.preventDefault();
+    const editingBot = state.editingBotId
+      ? state.bots.find((item) => item.id === state.editingBotId)
+      : null;
+    if (state.editingBotId && !editingBot) {
+      cancelEditBot();
+    }
+    if (editingBot && (editingBot.status === 'running' || editingBot.status === 'reconnecting' || editingBot.openPositions > 0 || editingBot.pendingOrders > 0 || editingBot.pairOpening || editingBot.starting)) {
+      cancelEditBot();
+      return showToast('Stop the bot and wait for open positions to settle before saving changes.', 'error');
+    }
+
     const name = els.botName.value.trim();
-    const symbol = els.market.value;
     const duration = Number(els.duration.value);
-    const durationUnit = els.durationUnit.value;
     const tradeMode = els.tradeMode.value;
     const pairType = els.hedgePair ? els.hedgePair.value : 'rise_fall';
     const hedgeCycle = els.hedgeCycle ? els.hedgeCycle.value : 'synchronized';
@@ -4163,11 +5593,14 @@
     const triggerParam = Number(els.triggerParamInput && els.triggerParamInput.value) || 3;
     const stakeStrategy = els.stakeStrategy ? els.stakeStrategy.value : 'fixed';
     const stakeSteps = Math.max(1, Math.floor(Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2));
+    const botMinStake = Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0);
+    const botMaxStake = Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0);
+    if (botMinStake > 0 && botMaxStake > 0 && botMinStake > botMaxStake) {
+      return showToast('Bot minimum stake cannot be greater than its maximum stake.', 'error');
+    }
 
     const maxTrades = Number(els.tradeLimit.value);
     const lossLimit = Number(els.lossLimit.value);
-    const metadata = selectedContractMetadata();
-    const barrierCount = contractBarrierCount(metadata);
     const barrier = els.barrier.value.trim();
     const barrierTwo = els.barrierTwo.value.trim();
     const higherBarrier = els.higherBarrier.value.trim();
@@ -4175,18 +5608,36 @@
     const lowerBarrier = els.lowerBarrier.value.trim();
     const lowerBarrierTwo = els.lowerBarrierTwo.value.trim();
 
-    if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
-    if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
-    if (!name || !symbol || !state.symbols.some((item) => item.symbol === symbol)) return showToast('Enter a name and choose an active market.', 'error');
-    if (!metadata || !durationUnits(metadata).includes(durationUnit)) return showToast('Choose a contract type and valid duration unit for this market.', 'error');
-    if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+    const offlineEdit = Boolean(editingBot && (!state.connected || !state.sessionReady));
+    let symbol = els.market.value;
+    let symbolName = '';
+    let durationUnit = els.durationUnit.value || (editingBot ? editingBot.durationUnit : 't');
+    let metadata = selectedContractMetadata();
 
-    const range = durationRange(metadata);
-    const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
-    if (range && (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
-      return showToast(`This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.`, 'error');
+    if (!offlineEdit) {
+      if (!state.connected) return showToast('Connect a Deriv account before creating bots.', 'error');
+      if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity for the details, then reconnect.', 'error');
+      if (!name || !symbol || !state.symbols.some((item) => item.symbol === symbol)) return showToast('Enter a name and choose an active market.', 'error');
+      if (!metadata || !durationUnits(metadata).includes(durationUnit)) return showToast('Choose a contract type and valid duration unit for this market.', 'error');
+      if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+
+      const range = durationRange(metadata);
+      const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+      if (range && (durationInBaseUnits < range.minimum.base || durationInBaseUnits > range.maximum.base)) {
+        return showToast(`This contract duration must be between ${range.minimum.value}${range.minimum.unit} and ${range.maximum.value}${range.maximum.unit}.`, 'error');
+      }
+      const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
+      if (!symbolInfo.exchangeOpen) return showToast('This market is currently closed. Choose an open market before creating a bot.', 'error');
+      symbolName = symbolInfo.name;
+    } else {
+      if (!name) return showToast('Enter a bot name before saving changes.', 'error');
+      if (!Number.isInteger(duration) || duration < 1) return showToast('Duration must be a valid positive whole number.', 'error');
+      symbol = editingBot.symbol;
+      symbolName = editingBot.symbolName;
+      durationUnit = editingBot.durationUnit || 't';
     }
 
+    const barrierCount = offlineEdit ? (editingBot.barrier ? 1 : 0) : contractBarrierCount(metadata);
     let effectiveStake = Number(els.stake.value);
     let legAStake = 0;
     let legBStake = 0;
@@ -4194,11 +5645,25 @@
     let needsBarriers = false;
 
     if (tradeMode === 'hedge') {
-      pair = selectedHedgePair();
-      if (!pair) return showToast('Dual-leg contracts are not available for this market and pair type.', 'error');
-      const rangeB = durationRange(pair.legB);
-      if (rangeB && (durationInBaseUnits < rangeB.minimum.base || durationInBaseUnits > rangeB.maximum.base)) {
-        return showToast('The selected duration is not available for both legs of this dual-leg pair.', 'error');
+      if (offlineEdit) {
+        const spec = PAIR_TYPE_SPECS[pairType] || PAIR_TYPE_SPECS.rise_fall;
+        const defaultMeta = buildDefaultPairMeta(pairType, spec.contractTypeA, spec.contractTypeB);
+        pair = {
+          expiryType: editingBot.expiryType || 'tick',
+          pairType,
+          legA: defaultMeta.A,
+          legB: defaultMeta.B,
+          legALabel: spec.labelA,
+          legBLabel: spec.labelB
+        };
+      } else {
+        pair = selectedHedgePair();
+        if (!pair) return showToast('Dual-leg contracts are not available for this market and pair type.', 'error');
+        const durationInBaseUnits = duration * DURATION_FACTORS[durationUnit];
+        const rangeB = durationRange(pair.legB);
+        if (rangeB && (durationInBaseUnits < rangeB.minimum.base || durationInBaseUnits > rangeB.maximum.base)) {
+          return showToast('The selected duration is not available for both legs of this dual-leg pair.', 'error');
+        }
       }
       if (hedgeCycle === 'gap_lock' && pair.pairType !== 'rise_fall' && pair.pairType !== 'higher_lower') {
         return showToast('Staggered Gap-Lock corridor mode requires Rise + Fall or Higher + Lower.', 'error');
@@ -4219,29 +5684,29 @@
       if (!Number.isFinite(effectiveStake) || effectiveStake <= 0) {
         return showToast('Stake must be a valid positive amount.', 'error');
       }
-      if (!validateBarrierSet('selected', metadata, barrier, barrierTwo)) {
+      if (!offlineEdit && !validateBarrierSet('selected', metadata, barrier, barrierTwo)) {
         return;
       }
     }
 
     const minBotMaxTrades = tradeMode === 'hedge' ? batchCount * 2 : batchCount;
-    if (!Number.isInteger(maxTrades) || maxTrades < minBotMaxTrades || maxTrades > 100) {
-      return showToast(`Max purchased contracts must be from ${minBotMaxTrades} to 100 for this batch size.`, 'error');
+    if (!Number.isInteger(maxTrades) || maxTrades < minBotMaxTrades || maxTrades > 500) {
+      return showToast(`Trades per run must be from ${minBotMaxTrades} to 500 for this batch size.`, 'error');
     }
     if (!Number.isFinite(lossLimit) || lossLimit <= 0) return showToast('Set a session loss limit greater than zero before adding a bot.', 'error');
-
-    const symbolInfo = state.symbols.find((item) => item.symbol === symbol);
-    if (!symbolInfo.exchangeOpen) return showToast('This market is currently closed. Choose an open market before creating a bot.', 'error');
     readRiskControlsFromInputs();
 
-    const bot = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    const nextConfig = {
       name,
       symbol,
-      symbolName: symbolInfo.name,
+      symbolName,
+      market: symbol,
+      marketName: symbolName,
       tradeMode,
       pairType: tradeMode === 'hedge' ? pair.pairType : 'single',
       pairContracts: tradeMode === 'hedge' ? { A: pair.legA.contract_type, B: pair.legB.contract_type } : null,
+      contractTypeA: tradeMode === 'hedge' ? pair.legA.contract_type : (metadata ? metadata.contract_type : editingBot.contractType),
+      contractTypeB: tradeMode === 'hedge' ? pair.legB.contract_type : '',
       pairLabels: tradeMode === 'hedge' ? { A: pair.legALabel, B: pair.legBLabel } : null,
       pairMeta: tradeMode === 'hedge' ? { A: pair.legA, B: pair.legB } : null,
       hedgeCycle: tradeMode === 'hedge' ? hedgeCycle : 'synchronized',
@@ -4257,8 +5722,10 @@
       minProfitPct,
       autoOptimizeTicks,
       batchCount,
-      contractType: tradeMode === 'hedge' ? `${pair.legA.contract_type}+${pair.legB.contract_type}` : metadata.contract_type,
-      expiryType: metadata.expiry_type,
+      contractType: tradeMode === 'hedge'
+        ? `${pair.legA.contract_type}+${pair.legB.contract_type}`
+        : (metadata ? metadata.contract_type : editingBot.contractType),
+      expiryType: metadata ? metadata.expiry_type : (editingBot ? editingBot.expiryType : 'tick'),
       duration,
       durationUnit,
       barrier: tradeMode === 'single' && barrierCount > 0 ? barrier : '',
@@ -4271,6 +5738,8 @@
       triggerParam,
       stakeStrategy,
       stakeSteps,
+      minStakeLimit: botMinStake,
+      maxStakeLimit: botMaxStake,
       consecutiveWins: 0,
       consecutiveLosses: 0,
       cumulativeLoss: 0,
@@ -4280,8 +5749,30 @@
       cycleNetPnl: 0,
       cycleStakeTotal: 0,
       cyclePayoutTotal: 0,
-      maxTrades,
+      maxTrades
+    };
+
+    if (editingBot) {
+      Object.assign(editingBot, nextConfig);
+      const savedName = editingBot.name;
+      cancelEditBot();
+      els.botName.value = 'Trend scout';
+      renderBots();
+      logActivity('Bot updated', `${savedName} · ${editingBot.symbolName} · ${formatMoney(effectiveStake, state.currency)}.`);
+      showToast(`Saved changes to ${savedName}.`, 'success');
+      return;
+    }
+
+    const bot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      ...nextConfig,
       trades: 0,
+      runTrades: 0,
+      runCount: 0,
+      activeRunNumber: 0,
+      runStartedAt: 0,
+      runEndedAt: 0,
+      runStartingStake: effectiveStake,
       openPositions: 0,
       status: 'stopped',
       runId: 0,
@@ -4290,9 +5781,22 @@
       pendingLegs: { A: 0, B: 0 },
       legsOpen: { A: 0, B: 0 },
       pairOpening: false,
+      rollingScanning: false,
+      rollingRetryTimers: {},
+      profitGateSkipCount: 0,
+      rateLimitHits: 0,
       waitingTrigger: false,
       gapLockState: null,
-      retryTimer: null
+      retryTimer: null,
+      wins: 0,
+      losses: 0,
+      realizedPnl: 0,
+      peakPnl: 0,
+      equityHistory: [{ time: Date.now(), pnl: 0 }],
+      liveStatusText: 'Stopped',
+      stopReason: '',
+      stopDetail: '',
+      stopSeverity: 'neutral'
     };
     state.bots.push(bot);
     els.botName.value = 'Trend scout';
@@ -4313,6 +5817,16 @@
       window.clearTimeout(bot.retryTimer);
       bot.retryTimer = null;
     }
+    if (bot.rollingRetryTimers && typeof bot.rollingRetryTimers === 'object') {
+      for (const key of Object.keys(bot.rollingRetryTimers)) {
+        if (bot.rollingRetryTimers[key]) {
+          window.clearTimeout(bot.rollingRetryTimers[key]);
+        }
+      }
+      bot.rollingRetryTimers = {};
+    }
+    bot.rollingScanning = false;
+    bot.rateLimitHits = 0;
     bot.waitingTrigger = false;
     bot.gapLockState = null;
   }
@@ -4394,17 +5908,28 @@
   }
 
   function getBotLegStakes(bot) {
-    if (bot.tradeMode !== 'hedge') return { legA: bot.stake, legB: 0, total: bot.stake };
-    if (bot.asymmetricStake) {
-      const split = Strategy.splitPairStake(bot.stake, state.currency || 'USD', bot.legAStake, bot.legBStake);
-      if (split.valid) return split;
+    const range = getEffectiveStakeRange(bot);
+    if (bot.tradeMode !== 'hedge') {
+      const singleStake = (!range.conflict && (range.hasCustomMin || range.hasMax))
+        ? Strategy.clampStakeToRange(bot.stake, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency })
+        : bot.stake;
+      return { legA: singleStake, legB: 0, total: singleStake };
     }
-    const split = Strategy.splitPairStake(bot.stake, state.currency || 'USD');
-    return split.valid ? split : { legA: roundCurrency(bot.stake / 2), legB: roundCurrency(bot.stake / 2), total: bot.stake };
+    const split = bot.asymmetricStake
+      ? Strategy.splitPairStake(bot.stake, range.currency, bot.legAStake, bot.legBStake)
+      : Strategy.splitPairStake(bot.stake, range.currency);
+    let legA = split.valid ? split.legA : roundCurrency(bot.stake / 2, range.currency);
+    let legB = split.valid ? split.legB : roundCurrency(bot.stake / 2, range.currency);
+    if (!range.conflict && (range.hasCustomMin || range.hasMax)) {
+      legA = Strategy.clampStakeToRange(legA, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency });
+      legB = Strategy.clampStakeToRange(legB, { minStake: range.minStake, maxStake: range.maxStake, currency: range.currency });
+    }
+    return { legA, legB, total: Strategy.roundCurrency(legA + legB, range.currency) };
   }
 
   function applyBotCycleStakeUpdate(bot, cycleNetPnl, cycleStakeTotal, cyclePayoutTotal) {
     const curr = state.currency || 'USD';
+    const range = getEffectiveStakeRange(bot);
     const outcome = cycleNetPnl > 0 ? 'win' : 'loss';
     if (outcome === 'win') {
       bot.consecutiveWins += 1;
@@ -4421,6 +5946,7 @@
       bot.lastPayoutRatio = Number((cyclePayoutTotal / cycleStakeTotal).toFixed(4));
     }
 
+    const isHedge = bot.tradeMode === 'hedge';
     const next = Strategy.computeNextStake({
       strategy: bot.stakeStrategy || 'fixed',
       baseStake: bot.baseStake,
@@ -4433,21 +5959,32 @@
       maxRecoverySteps: bot.stakeSteps || 2,
       recoveryStep: bot.recoveryStep || 0,
       paroliSteps: bot.stakeSteps || 3,
+      minStake: isHedge ? range.minStake * 2 : range.minStake,
+      maxStake: isHedge ? (Number.isFinite(range.maxStake) ? range.maxStake * 2 : Infinity) : range.maxStake,
       currency: curr
     });
     const prevBase = bot.baseStake || 1;
     bot.stake = next.stake;
     bot.recoveryStep = next.recoveryStep;
     bot.paroliStep = next.paroliStep;
-    if (bot.asymmetricStake && bot.tradeMode === 'hedge' && prevBase > 0) {
+    if (bot.asymmetricStake && isHedge && prevBase > 0) {
       const ratio = bot.stake / prevBase;
-      bot.legAStake = Strategy.roundCurrency(bot.baseLegAStake * ratio, curr);
-      bot.legBStake = Strategy.roundCurrency(bot.baseLegBStake * ratio, curr);
+      bot.legAStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegAStake * ratio, curr), {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: curr
+      });
+      bot.legBStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegBStake * ratio, curr), {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: curr
+      });
+      bot.stake = Strategy.roundCurrency(bot.legAStake + bot.legBStake, curr);
     }
   }
 
   async function startBot(bot) {
-    if (bot.status === 'running' || bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0 || bot.starting) return;
+    if (bot.status === 'running' || bot.status === 'reconnecting' || bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0 || bot.starting) return;
     if (!state.connected) return showToast('Connect a Deriv account before starting a bot.', 'error');
     if (!state.sessionReady) return showToast('Your account is connected, but setup is incomplete. Check Recent activity before starting a bot.', 'error');
     if (state.riskLocked) return showToast('The session risk guard has stopped bot trading.', 'error');
@@ -4456,6 +5993,22 @@
     const limit = Number(els.lossLimit.value);
     if (!Number.isFinite(limit) || limit <= 0) return showToast('Set a session loss limit greater than zero before starting a bot.', 'error');
     readRiskControlsFromInputs();
+    const stakeRange = getEffectiveStakeRange(bot);
+    if (stakeRange.conflict) {
+      return showToast('Stake range conflict: minimum stake exceeds maximum stake. Check Risk Controls or Edit Bot.', 'error');
+    }
+    if (bot.tradeMode !== 'hedge') {
+      bot.stake = Strategy.clampStakeToRange(bot.stake, {
+        minStake: stakeRange.minStake,
+        maxStake: stakeRange.maxStake,
+        currency: stakeRange.currency
+      });
+    } else {
+      const clampedLegs = getBotLegStakes(bot);
+      bot.legAStake = clampedLegs.legA;
+      bot.legBStake = clampedLegs.legB;
+      bot.stake = clampedLegs.total;
+    }
     if (checkSessionRiskGuard(true)) {
       renderBots();
       return;
@@ -4463,9 +6016,11 @@
 
     const batchCount = bot.batchCount || 1;
     const initialOrders = bot.tradeMode === 'hedge' ? batchCount * 2 : batchCount;
-    if (bot.trades >= bot.maxTrades) return showToast('This bot reached its contract purchase limit. Remove and rebuild it to reset the limit.', 'error');
-    if (bot.trades + bot.pendingOrders + initialOrders > bot.maxTrades) {
-      return showToast(`The bot purchase limit needs at least ${initialOrders} remaining contract${initialOrders === 1 ? '' : 's'} for one batch.`, 'error');
+    if ((bot.runTrades || 0) >= bot.maxTrades || ((bot.runTrades || 0) > 0 && (bot.runTrades || 0) + initialOrders > bot.maxTrades)) {
+      bot.runTrades = 0;
+    }
+    if ((bot.runTrades || 0) + bot.pendingOrders + initialOrders > bot.maxTrades) {
+      return showToast(`The per-run trade limit needs at least ${initialOrders} remaining contract${initialOrders === 1 ? '' : 's'} for one batch.`, 'error');
     }
     if (state.openPositions + state.pendingPurchases + initialOrders > state.maxPositions) {
       return showToast(`This bot needs ${initialOrders} free position slot${initialOrders === 1 ? '' : 's'} before it can start.`, 'error');
@@ -4475,6 +6030,7 @@
     const accountType = getAccountType(state.account);
     if (accountType === 'real' || (!state.liveConfirmed && accountType === 'demo')) {
       bot.starting = true;
+      bot.liveStatusText = 'Starting…';
       renderBots();
       let accepted = false;
       try {
@@ -4486,7 +6042,7 @@
             : `Open ${bot.contractType} contracts${batchLabel} for ${bot.symbolName} at ${formatMoney(bot.stake, state.currency)} per contract.`;
           accepted = await showConfirmModal({
             title: `Start "${bot.name}" on real account?`,
-            message: `Start "${bot.name}" on a REAL account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} total purchases). The session loss limit is ${formatMoney(limit, state.currency)}. Contracts can lose the full stake.`,
+            message: `Start "${bot.name}" on a REAL account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} trades per run). The session loss limit is ${formatMoney(limit, state.currency)}. Contracts can lose the full stake.`,
             confirmLabel: 'Start real bot',
             danger: true
           });
@@ -4496,7 +6052,7 @@
             : `Open ${bot.contractType} contracts${batchLabel} at ${formatMoney(bot.stake, state.currency)} per contract.`;
           accepted = await showConfirmModal({
             title: `Start "${bot.name}" on demo account?`,
-            message: `Start "${bot.name}" on a DEMO account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} total purchases).`,
+            message: `Start "${bot.name}" on a DEMO account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} trades per run).`,
             confirmLabel: 'Start bot',
             danger: false
           });
@@ -4505,19 +6061,23 @@
         bot.starting = false;
       }
       if (!accepted) {
+        bot.liveStatusText = 'Stopped';
         renderBots();
         return;
       }
       if (!state.connected || state.socket !== connection || !state.sessionReady || state.riskLocked ||
           bot.status === 'running' || bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0) {
+        bot.liveStatusText = 'Stopped';
         renderBots();
         return;
       }
       if (state.openPositions + state.pendingPurchases + initialOrders > state.maxPositions) {
+        bot.liveStatusText = 'Stopped';
         renderBots();
         return showToast(`This bot needs ${initialOrders} free position slot${initialOrders === 1 ? '' : 's'} before it can start.`, 'error');
       }
       if (checkSessionRiskGuard(true)) {
+        bot.liveStatusText = 'Stopped';
         renderBots();
         return;
       }
@@ -4531,7 +6091,16 @@
     bot.cyclePayoutTotal = 0;
     bot.runId = (bot.runId || 0) + 1;
     const runId = bot.runId;
+    bot.runCount = (bot.runCount || 0) + 1;
+    bot.activeRunNumber = bot.runCount;
+    bot.runStartedAt = Date.now();
+    bot.runEndedAt = 0;
+    bot.runStartingStake = bot.stake;
     bot.status = 'running';
+    bot.stopReason = '';
+    bot.stopDetail = '';
+    bot.stopSeverity = 'neutral';
+    bot.liveStatusText = 'Starting…';
     if (bot.entryTrigger !== 'immediate' || bot.hedgeCycle === 'gap_lock') {
       ensureBotTickStream(bot.symbol);
     }
@@ -4549,11 +6118,16 @@
     const triggerCheck = evaluateBotTriggerNow(bot);
     if (!triggerCheck.triggered) {
       bot.waitingTrigger = true;
+      bot.liveStatusText = 'Waiting for trigger…';
       ensureBotTickStream(bot.symbol);
       renderBots();
       return;
     }
     bot.waitingTrigger = false;
+    bot.liveStatusText = bot.tradeMode === 'hedge' && bot.autoOptimizeTicks
+      ? 'Scanning profitable ticks…'
+      : 'Placing simultaneous orders…';
+    if (state.liveMonitorBotId === bot.id) renderBotLiveMonitor();
     try {
       if (bot.tradeMode === 'hedge') {
         if (bot.hedgeCycle === 'gap_lock') await openGapLockCycle(bot, runId);
@@ -4562,11 +6136,22 @@
         await openSingleBatch(bot, runId);
       }
     } catch (error) {
-      if (bot.status === 'running' && bot.runId === runId) {
-        stopBot(bot, 'Contract purchase failed.');
+      if (isRateLimitError(error) && bot.status === 'running' && bot.runId === runId) {
+        bot.rateLimitHits = (bot.rateLimitHits || 0) + 1;
+        const cooldownMs = Math.min(45000, 15000 * bot.rateLimitHits);
+        const secs = Math.round(cooldownMs / 1000);
+        bot.liveStatusText = `Rate limit cooldown · retrying in ${secs}s…`;
+        logActivity('Rate limit cooldown', `${bot.name} paused ${secs}s for Deriv proposal limit and will resume automatically.`);
+        scheduleBotRetry(bot, runId, cooldownMs);
+        renderBots();
+        return;
       }
-      showToast(error.message, 'error');
-      logActivity('Trade request failed', `${bot.name}: ${error.message}`, 'error');
+      const msg = (error && error.message) || 'Contract purchase failed.';
+      if (bot.status === 'running' && bot.runId === runId) {
+        stopBot(bot, `Stopped: ${msg}`, `Stopped: ${msg}`, 'error');
+      }
+      showToast(msg, 'error');
+      logActivity('Trade request failed', `${bot.name}: ${msg}`, 'error');
     }
   }
 
@@ -4614,34 +6199,75 @@
     };
   }
 
-  async function fireParallelBotOrders(bot, runId, plans) {
+  async function fireParallelBotOrders(bot, runId, plans, options = {}) {
     const count = plans.length;
     if (!count) return { confirmed: 0, firstEntrySpot: null };
     if (!state.connected || !state.socket || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
       return { confirmed: 0, firstEntrySpot: null };
     }
-    if (bot.trades + bot.pendingOrders + count > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached.');
+    if ((bot.runTrades || 0) + bot.pendingOrders + count > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+        'success'
+      );
       return { confirmed: 0, firstEntrySpot: null };
     }
     if (state.openPositions + state.pendingPurchases + count > state.maxPositions) {
       throw new Error(`Global open-position limit requires ${count} free slot${count === 1 ? '' : 's'}.`);
     }
 
+    const range = getEffectiveStakeRange(bot);
+    if (range.conflict) {
+      throw new Error('Stake range conflict: minimum stake exceeds maximum stake.');
+    }
+    const clampedPlans = plans.map((plan) => ({
+      ...plan,
+      stake: Strategy.clampStakeToRange(plan.stake, {
+        minStake: range.minStake,
+        maxStake: range.maxStake,
+        currency: range.currency
+      })
+    }));
+
     let reservedGlobal = count;
     let reservedBot = count;
     state.pendingPurchases += reservedGlobal;
     bot.pendingOrders += reservedBot;
     if (bot.tradeMode === 'hedge') bot.pairOpening = true;
+    bot.liveStatusText = 'Placing simultaneous orders…';
     renderBots();
 
     let confirmed = 0;
     let firstEntrySpot = null;
 
     try {
-      const quotes = await Promise.all(plans.map(async (plan) =>
-        parseProposalQuote(await socketRequest(proposalRequest(plan)), plan)
-      ));
+      const prefetchedQuotes = options && options.prefetchedQuotes;
+      const canReuse = Boolean(prefetchedQuotes && (Date.now() - (prefetchedQuotes.fetchedAt || 0)) < 4000);
+      const usedPrefetch = { A: false, B: false };
+      const quotes = await Promise.all(clampedPlans.map((plan) => {
+        const legKey = plan.legKey || plan.leg;
+        const cached = (canReuse && (legKey === 'A' || legKey === 'B') && !usedPrefetch[legKey])
+          ? prefetchedQuotes[legKey]
+          : null;
+        if (
+          cached &&
+          cached.proposalId &&
+          cached.symbol === plan.symbol &&
+          cached.contractType === plan.contractType &&
+          Number(cached.duration) === Number(plan.duration) &&
+          cached.durationUnit === plan.durationUnit &&
+          Number(cached.stake) === Number(plan.stake) &&
+          (cached.barrier || '') === (plan.barrier || '') &&
+          (cached.barrierTwo || '') === (plan.barrierTwo || '')
+        ) {
+          usedPrefetch[legKey] = true;
+          return Promise.resolve(cached);
+        }
+        return fetchBotProposal(plan);
+      }));
 
       if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
         return { confirmed: 0, firstEntrySpot: null };
@@ -4662,11 +6288,30 @@
         }
       }
 
-      const buyResults = await Promise.allSettled(
-        quotes.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
-      );
+      let buyResults;
+      if (quotes.length <= 2) {
+        buyResults = await Promise.allSettled(
+          quotes.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
+        );
+      } else {
+        buyResults = [];
+        for (let i = 0; i < quotes.length; i += 2) {
+          if (!state.connected || !state.socket || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+            break;
+          }
+          const chunk = quotes.slice(i, i + 2);
+          const chunkResults = await Promise.allSettled(
+            chunk.map((quote) => socketRequest({ buy: quote.proposalId, price: quote.askPrice }))
+          );
+          buyResults.push(...chunkResults);
+          if (i + 2 < quotes.length) {
+            await sleep(150);
+          }
+        }
+      }
 
       let apiErrorMessage = '';
+      let apiErrorCode = '';
       let marketClosedSymbol = '';
       let uncertainBuy = false;
 
@@ -4689,6 +6334,7 @@
             bot.pendingOrders = Math.max(0, bot.pendingOrders - 1);
           }
           bot.trades += 1;
+          bot.runTrades = (bot.runTrades || 0) + 1;
           bot.openPositions += 1;
           state.openPositions += 1;
           bot.cycleStakeTotal = Strategy.roundCurrency(bot.cycleStakeTotal + quote.stake, state.currency || 'USD');
@@ -4701,20 +6347,57 @@
             : (latestTick ? latestTick.quote : null);
           if (firstEntrySpot === null && Number.isFinite(entrySpot)) firstEntrySpot = entrySpot;
           const contractId = String(bought.contract_id);
+          const nowEpoch = Math.floor(Date.now() / 1000);
+          const durSec = quote.durationUnit === 's'
+            ? quote.duration
+            : (quote.durationUnit === 'm' ? quote.duration * 60 : null);
+          const estimatedExpiry = durSec ? nowEpoch + durSec : null;
+          const buyCost = toFiniteNum(bought.buy_price) ?? quote.stake;
+          const payoutVal = toFiniteNum(bought.payout) ?? toFiniteNum(quote.payout);
+          const botStream = state.botTickStreams.get(bot.symbol);
+          const inferredPip = (botStream && Number.isInteger(botStream.pipSize))
+            ? botStream.pipSize
+            : (bot.symbol === state.dt.symbol && Number.isInteger(state.dt.pipSize) ? state.dt.pipSize : null);
           state.contracts.set(contractId, {
+            contractId,
             botId: bot.id,
+            runNumber: bot.activeRunNumber || bot.runCount || 1,
             settled: false,
             trackPnl: true,
+            manual: false,
+            isManual: false,
+            label: quote.label || CONTRACT_NAMES[quote.contractType] || quote.contractType,
             contractType: quote.contractType,
             symbol: bot.symbol,
             symbolName: bot.symbolName,
-            stake: quote.stake,
+            stake: buyCost,
+            buyPrice: buyCost,
+            payout: payoutVal,
             barrier: quote.barrier,
             barrierTwo: quote.barrierTwo,
-            entryPrice: entrySpot,
-            entryEpoch: latestTick ? latestTick.epoch : null,
+            highBarrier: null,
+            lowBarrier: null,
+            dateStart: nowEpoch,
+            dateExpiry: estimatedExpiry,
+            expiry: estimatedExpiry,
+            entryPrice: null,
+            entryEpoch: null,
+            exitPrice: null,
+            exitEpoch: null,
+            tickCount: quote.durationUnit === 't' ? quote.duration : null,
+            duration: quote.duration ?? null,
+            durationUnit: quote.durationUnit || '',
+            longcode: bought.longcode ? String(bought.longcode) : '',
+            pipSize: inferredPip,
+            tickStream: [],
             profit: 0,
-            status: 'Open',
+            status: 'open',
+            isSold: false,
+            isExpired: false,
+            isValidToSell: false,
+            bidPrice: null,
+            currentSpot: null,
+            currentSpotTime: null,
             leg: quote.legKey || null,
             existing: false,
             subscriptionId: ''
@@ -4727,7 +6410,10 @@
           const buyError = settledResult.reason;
           if (buyError && buyError.isApiError) {
             if (buyError.code === 'MarketIsClosed') marketClosedSymbol = quote.symbol;
-            if (!apiErrorMessage) apiErrorMessage = buyError.message;
+            if (!apiErrorMessage) {
+              apiErrorMessage = buyError.message;
+              apiErrorCode = buyError.code || '';
+            }
           } else {
             uncertainBuy = true;
             if (!apiErrorMessage) apiErrorMessage = (buyError && buyError.message) || 'Purchase could not be confirmed.';
@@ -4738,19 +6424,32 @@
       renderOpenContracts();
       renderDTraderPositions();
       syncDTraderChartOverlays();
+      renderDTraderContractCard();
+      refreshLiveTelemetryViews();
 
       if (marketClosedSymbol) handleMarketClosedError(marketClosedSymbol);
       if (uncertainBuy) {
-        triggerUncertainBuyLock('A purchase could not be confirmed. Verify open positions in Deriv before resuming.');
+        triggerUncertainBuyLock('Paused for safety after an unconfirmed order timeout. Verify open positions and click Acknowledge & unlock.');
         throw new Error(`Purchase outcome is uncertain; check your Deriv positions before resuming. ${apiErrorMessage}`);
       }
-      if (apiErrorMessage) throw new Error(apiErrorMessage);
+      if (apiErrorMessage) {
+        const err = new Error(apiErrorMessage);
+        if (apiErrorCode) err.code = apiErrorCode;
+        throw err;
+      }
 
-      if (bot.trades >= bot.maxTrades && bot.status === 'running') {
-        bot.runId = (bot.runId || 0) + 1;
-        bot.status = 'stopped';
-        logActivity('Bot stopped', `${bot.name} · per-bot contract purchase limit reached.`);
-        cleanupUnusedBotTickStreams();
+      if (confirmed > 0) bot.rateLimitHits = 0;
+
+      if ((bot.runTrades || 0) >= bot.maxTrades && bot.status === 'running') {
+        const doneCount = bot.runTrades || 0;
+        stopBot(
+          bot,
+          `Completed ${doneCount} / ${bot.maxTrades} trades`,
+          `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+          'success'
+        );
+      } else if (bot.status === 'running' && bot.openPositions > 0) {
+        bot.liveStatusText = 'Running — monitoring open positions';
       }
       return { confirmed, firstEntrySpot };
     } finally {
@@ -4759,33 +6458,66 @@
       bot.pairOpening = false;
       renderBots();
       updateSummary();
+      refreshLiveTelemetryViews();
     }
   }
 
-  async function ensureProfitableDualLegDuration(bot, stakeA, stakeB, runId) {
-    const pair = bot.pairMeta
-      ? { pairType: bot.pairType, legA: bot.pairMeta.A, legB: bot.pairMeta.B, legALabel: bot.pairLabels.A, legBLabel: bot.pairLabels.B }
-      : null;
-    const minNetProfitPct = bot.minProfitPct || 0;
+  const SCAN_CACHE_TTL_MS = 120000;
 
-    if (!bot.autoOptimizeTicks) {
-      const [resA, resB] = await Promise.all([
-        socketRequest(proposalRequest(buildBotLegPlan(bot, 'A', stakeA))),
-        socketRequest(proposalRequest(buildBotLegPlan(bot, 'B', stakeB)))
-      ]);
-      const qA = parseProposalQuote(resA, buildBotLegPlan(bot, 'A', stakeA));
-      const qB = parseProposalQuote(resB, buildBotLegPlan(bot, 'B', stakeB));
-      const payoff = Strategy.evaluateDualLegPayoff({
-        legA: qA,
-        legB: qB,
-        pairType: bot.pairType,
-        minNetProfitPct,
-        currency: state.currency || 'USD'
-      });
-      if (payoff.passesProfitGate) return true;
+  async function ensureProfitableDualLegDuration(bot, stakeA, stakeB, runId, options = {}) {
+    let pair = bot.pairMeta
+      ? {
+          pairType: bot.pairType,
+          legA: bot.pairMeta.A,
+          legB: bot.pairMeta.B,
+          legALabel: (bot.pairLabels && bot.pairLabels.A) || 'Leg A',
+          legBLabel: (bot.pairLabels && bot.pairLabels.B) || 'Leg B'
+        }
+      : null;
+    if (!pair && bot.tradeMode === 'hedge') {
+      const spec = PAIR_TYPE_SPECS[bot.pairType];
+      if (spec) {
+        const defaultMeta = buildDefaultPairMeta(
+          bot.pairType,
+          bot.contractTypeA || (bot.pairContracts && bot.pairContracts.A) || spec.contractTypeA,
+          bot.contractTypeB || (bot.pairContracts && bot.pairContracts.B) || spec.contractTypeB
+        );
+        pair = {
+          pairType: bot.pairType,
+          legA: defaultMeta.A,
+          legB: defaultMeta.B,
+          legALabel: (bot.pairLabels && bot.pairLabels.A) || spec.labelA,
+          legBLabel: (bot.pairLabels && bot.pairLabels.B) || spec.labelB
+        };
+      }
+    }
+    const minNetProfitPct = bot.minProfitPct || 0;
+    const scanKey = `${bot.symbol}|${bot.contractType}|${bot.contractTypeB || ''}|${stakeA}|${stakeB}|${bot.durationUnit}|${bot.barrier || bot.higherBarrier || ''}|${bot.higherBarrierTwo || ''}|${bot.lowerBarrier || ''}|${bot.lowerBarrierTwo || ''}|${minNetProfitPct}`;
+
+    const qA = await fetchBotProposal(buildBotLegPlan(bot, 'A', stakeA));
+    if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return { ok: false };
+    const qB = await fetchBotProposal(buildBotLegPlan(bot, 'B', stakeB));
+    if (!state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) return { ok: false };
+    const initialFetchedAt = Date.now();
+    const payoff = Strategy.evaluateDualLegPayoff({
+      legA: qA,
+      legB: qB,
+      pairType: bot.pairType,
+      minNetProfitPct,
+      currency: state.currency || 'USD'
+    });
+    const currentPassed = Boolean(payoff && payoff.passesProfitGate);
+    const cachedScanAt = state.scanCache.get(scanKey) || 0;
+    const scanIsFresh = cachedScanAt > 0 && (Date.now() - cachedScanAt) < SCAN_CACHE_TTL_MS;
+
+    if (currentPassed && (!bot.autoOptimizeTicks || bot.durationUnit !== 't' || scanIsFresh)) {
+      bot.profitGateSkipCount = 0;
+      return { ok: true, prefetchedQuotes: { A: qA, B: qB, fetchedAt: initialFetchedAt } };
     }
 
-    if (bot.durationUnit === 't' && pair) {
+    if (bot.durationUnit === 't' && pair && (!currentPassed || (bot.autoOptimizeTicks && !scanIsFresh))) {
+      bot.liveStatusText = 'Scanning profitable ticks…';
+      if (state.liveMonitorBotId === bot.id) renderBotLiveMonitor();
       const bounds = getTickBoundsForPair(pair) || { min: 1, max: 10 };
       const durations = Strategy.getCandidateTickDurations(bounds.min, bounds.max, bot.pairType);
       const ranked = await scanCandidatePairQuotes({
@@ -4801,52 +6533,102 @@
         durations,
         minNetProfitPct,
         shouldAbort: () => !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId
+      }, {
+        skipDuration: bot.duration,
+        maxCandidates: 5,
+        stopOnFirstPassing: true
       });
-      if (!ranked) return false;
+      if (!ranked) return { ok: false };
+      if (state.scanCache.has(scanKey)) state.scanCache.delete(scanKey);
+      state.scanCache.set(scanKey, Date.now());
+      while (state.scanCache.size > 40) {
+        const oldestKey = state.scanCache.keys().next().value;
+        state.scanCache.delete(oldestKey);
+      }
       if (ranked.best) {
+        bot.profitGateSkipCount = 0;
         if (bot.duration !== ranked.best.duration) {
           bot.duration = ranked.best.duration;
           logActivity('Tick duration optimized', `${bot.name} · switched to ${bot.duration}t (+${ranked.best.payoff.minSingleLegRoiPct.toFixed(1)}% ROI).`);
           renderBots();
         }
-        return true;
+        return { ok: true, prefetchedQuotes: { A: ranked.best.legA, B: ranked.best.legB, fetchedAt: Date.now() } };
+      }
+      if (currentPassed) {
+        bot.profitGateSkipCount = 0;
+        return { ok: true, prefetchedQuotes: { A: qA, B: qB, fetchedAt: initialFetchedAt } };
       }
     }
 
-    logActivity('Profit gate hold', `${bot.name} · no duration clears +${minNetProfitPct}% profit gate; retrying in 5s.`);
-    scheduleBotRetry(bot, runId, 5000);
-    return false;
+    bot.profitGateSkipCount = (bot.profitGateSkipCount || 0) + 1;
+    const retryDelay = Math.min(20000, 5000 * bot.profitGateSkipCount);
+    logActivity('Profit gate hold', `${bot.name} · no duration clears +${minNetProfitPct}% profit gate; retrying in ${Math.round(retryDelay / 1000)}s.`);
+    bot.liveStatusText = `Waiting — profit gate (+${minNetProfitPct}%)`;
+    if (state.liveMonitorBotId === bot.id) renderBotLiveMonitor();
+    if (!options.skipAutoRetry) {
+      scheduleBotRetry(bot, runId, retryDelay);
+    }
+    return { ok: false };
   }
 
   async function openSingleBatch(bot, runId = bot.runId) {
     const batchCount = bot.batchCount || 1;
-    if (bot.trades + bot.pendingOrders + batchCount > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached.');
+    if ((bot.runTrades || 0) + bot.pendingOrders + batchCount > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+        'success'
+      );
       return;
     }
     if (state.openPositions + state.pendingPurchases + batchCount > state.maxPositions) {
       throw new Error(`Global position limit requires ${batchCount} free slot${batchCount === 1 ? '' : 's'}.`);
     }
+    const range = getEffectiveStakeRange(bot);
+    if (range.conflict) {
+      throw new Error('Stake range conflict: minimum stake exceeds maximum stake.');
+    }
+    const clampedStake = Strategy.clampStakeToRange(bot.stake, {
+      minStake: range.minStake,
+      maxStake: range.maxStake,
+      currency: range.currency
+    });
     const plans = [];
     for (let i = 0; i < batchCount; i += 1) {
-      plans.push(buildBotLegPlan(bot, null, bot.stake));
+      plans.push(buildBotLegPlan(bot, null, clampedStake));
     }
     await fireParallelBotOrders(bot, runId, plans);
   }
 
   async function openDualLegBatch(bot, runId = bot.runId) {
+    if (bot.pairOpening) return;
     const batchCount = bot.batchCount || 1;
     const totalNeeded = batchCount * 2;
-    if (bot.trades + bot.pendingOrders + totalNeeded > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached.');
+    if ((bot.runTrades || 0) + bot.pendingOrders + totalNeeded > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+        'success'
+      );
       return;
     }
     if (state.openPositions + state.pendingPurchases + totalNeeded > state.maxPositions) {
       throw new Error(`Global position limit requires ${totalNeeded} free slots for ${batchCount}x dual-leg batch.`);
     }
     const stakes = getBotLegStakes(bot);
-    const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-    if (!gatePassed || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+    bot.pairOpening = true;
+    let gate = null;
+    try {
+      gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
+    } finally {
+      bot.pairOpening = false;
+      if (bot.status !== 'running') renderBots();
+    }
+    if (!gate || !gate.ok || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
       return;
     }
     const plans = [];
@@ -4854,22 +6636,36 @@
       plans.push(buildBotLegPlan(bot, 'A', stakes.legA));
       plans.push(buildBotLegPlan(bot, 'B', stakes.legB));
     }
-    await fireParallelBotOrders(bot, runId, plans);
+    await fireParallelBotOrders(bot, runId, plans, { prefetchedQuotes: gate.prefetchedQuotes });
   }
 
   async function openGapLockCycle(bot, runId = bot.runId) {
+    if (bot.pairOpening) return;
     const batchCount = bot.batchCount || 1;
     const totalNeeded = batchCount * 2;
-    if (bot.trades + bot.pendingOrders + totalNeeded > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached.');
+    if ((bot.runTrades || 0) + bot.pendingOrders + totalNeeded > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+        'success'
+      );
       return;
     }
     if (state.openPositions + state.pendingPurchases + totalNeeded > state.maxPositions) {
       throw new Error(`Gap-Lock needs ${totalNeeded} free slots (${batchCount}x pair).`);
     }
     const stakes = getBotLegStakes(bot);
-    const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-    if (!gatePassed || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
+    bot.pairOpening = true;
+    let gate = null;
+    try {
+      gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
+    } finally {
+      bot.pairOpening = false;
+      if (bot.status !== 'running') renderBots();
+    }
+    if (!gate || !gate.ok || !state.connected || state.riskLocked || bot.status !== 'running' || bot.runId !== runId) {
       return;
     }
     ensureBotTickStream(bot.symbol);
@@ -4877,7 +6673,7 @@
     for (let i = 0; i < batchCount; i += 1) {
       legAPlans.push(buildBotLegPlan(bot, 'A', stakes.legA));
     }
-    const { confirmed, firstEntrySpot } = await fireParallelBotOrders(bot, runId, legAPlans);
+    const { confirmed, firstEntrySpot } = await fireParallelBotOrders(bot, runId, legAPlans, { prefetchedQuotes: gate.prefetchedQuotes });
     if (!confirmed || bot.status !== 'running' || bot.runId !== runId) return;
 
     const fallbackTick = getLatestChartTick(bot.symbol);
@@ -4893,6 +6689,7 @@
       targetBatches: confirmed,
       leg2Fired: false
     };
+    bot.liveStatusText = 'Running — monitoring open positions';
     renderBots();
     logActivity('Gap-Lock Leg 1 opened', `${bot.name} · ${confirmed}x ${legAPlans[0].contractType}; watching corridor (+${bot.gapLockOffset || 0.2} in <=${bot.gapLockMaxTicks || 4} ticks).`, 'trade');
   }
@@ -4918,7 +6715,7 @@
         ? Math.max(1, bot.duration - gl.ticksElapsed)
         : bot.duration;
       const stakes = getBotLegStakes(bot);
-      const targetCount = Math.min(gl.targetBatches, bot.maxTrades - (bot.trades + bot.pendingOrders));
+      const targetCount = Math.min(gl.targetBatches, bot.maxTrades - ((bot.runTrades || 0) + bot.pendingOrders));
       if (targetCount <= 0) {
         renderBots();
         return;
@@ -4958,36 +6755,57 @@
     }
   }
 
-  function stopBot(bot, reason) {
-    if (bot.status !== 'running') return;
+  function stopBot(bot, reason, detail = '', severity = 'neutral') {
+    if (!bot || (bot.status !== 'running' && bot.status !== 'reconnecting')) return;
+    state.pausedBotsForReconnect = state.pausedBotsForReconnect.filter((id) => id !== bot.id);
+    const reasonText = String(reason || 'Stopped manually');
+    const detailText = String(detail || reasonText);
+    const sev = ['error', 'warning', 'success', 'neutral'].includes(severity) ? severity : 'neutral';
     bot.runId = (bot.runId || 0) + 1;
     bot.status = 'stopped';
+    if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
+    bot.stopReason = reasonText;
+    bot.stopDetail = detailText;
+    bot.stopSeverity = sev;
+    bot.liveStatusText = reasonText;
     clearBotRuntimeState(bot);
     cleanupUnusedBotTickStreams();
     renderBots();
-    logActivity('Bot stopped', `${bot.name} · ${reason}`);
+    logActivity('Bot stopped', `${bot.name} · ${detailText}`, sev === 'error' ? 'error' : 'info');
   }
 
-  function stopAllBots(reason) {
+  function stopAllBots(reason, detail = '', severity = 'warning') {
+    const reasonText = String(reason || 'All bots stopped');
+    const detailText = String(detail || reasonText);
+    const sev = ['error', 'warning', 'success', 'neutral'].includes(severity) ? severity : 'warning';
     let stopped = 0;
+    state.pausedBotsForReconnect = [];
     for (const bot of state.bots) {
-      if (bot.status === 'running') {
+      if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
+        bot.stopReason = reasonText;
+        bot.stopDetail = detailText;
+        bot.stopSeverity = sev;
+        bot.liveStatusText = reasonText;
         clearBotRuntimeState(bot);
         stopped += 1;
       }
     }
     cleanupUnusedBotTickStreams();
     if (stopped) {
-      logActivity('All bots stopped', reason, 'error');
+      logActivity('All bots stopped', detailText, sev === 'error' ? 'error' : 'info');
       renderBots();
     }
   }
 
   function removeBot(id) {
     const bot = state.bots.find((item) => item.id === id);
-    if (!bot || bot.status === 'running' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) return;
+    if (!bot || bot.status === 'running' || bot.status === 'reconnecting' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) return;
+    state.pausedBotsForReconnect = state.pausedBotsForReconnect.filter((botId) => botId !== id);
+    if (state.editingBotId === id) cancelEditBot();
+    if (state.liveMonitorBotId === id) closeBotLiveMonitor();
     clearBotRuntimeState(bot);
     state.bots = state.bots.filter((item) => item.id !== id);
     cleanupUnusedBotTickStreams();
@@ -5041,78 +6859,274 @@
     if (!contract.contract_id) return;
     const id = String(contract.contract_id);
     const record = state.contracts.get(id);
-    if (!record) return;
+    if (!record) {
+      if (subscriptionId && state.connected && state.socket && state.socket.readyState === WebSocket.OPEN) {
+        socketRequest({ forget: subscriptionId }).catch(() => {});
+      }
+      return;
+    }
+    record.contractId = id;
     if (subscriptionId && record.subscriptionId !== subscriptionId) {
       if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
         socketRequest({ forget: record.subscriptionId }).catch(() => {});
       }
       record.subscriptionId = subscriptionId;
     }
-    const profit = Number(contract.profit);
-    if (Number.isFinite(profit)) record.profit = profit;
-    if (contract.status) record.status = contract.status;
+
     if (contract.contract_type) record.contractType = contract.contract_type;
-    if (contract.barrier !== undefined && contract.barrier !== null && contract.barrier !== '') record.barrier = String(contract.barrier);
-    if (contract.barrier2 !== undefined && contract.barrier2 !== null && contract.barrier2 !== '') record.barrierTwo = String(contract.barrier2);
-    const entryPrice = Number(contract.entry_tick);
-    if (contract.entry_tick !== undefined && contract.entry_tick !== null &&
-        contract.entry_tick !== '' && Number.isFinite(entryPrice)) {
+    if (contract.status) record.status = String(contract.status).toLowerCase();
+    if (contract.longcode) record.longcode = String(contract.longcode);
+    if (contract.underlying) {
+      record.symbol = contract.underlying;
+      const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
+      record.symbolName = symbolInfo ? symbolInfo.name : contract.underlying;
+    }
+
+    if (contract.barrier !== undefined && contract.barrier !== null && contract.barrier !== '') {
+      record.barrier = String(contract.barrier);
+    }
+    if (contract.high_barrier !== undefined && contract.high_barrier !== null && contract.high_barrier !== '') {
+      record.highBarrier = String(contract.high_barrier);
+    }
+    if (contract.low_barrier !== undefined && contract.low_barrier !== null && contract.low_barrier !== '') {
+      record.lowBarrier = String(contract.low_barrier);
+    }
+    if (contract.barrier2 !== undefined && contract.barrier2 !== null && contract.barrier2 !== '') {
+      record.barrierTwo = String(contract.barrier2);
+    }
+
+    const dateStart = toFiniteNum(contract.date_start);
+    if (dateStart !== null && dateStart > 0) record.dateStart = dateStart;
+
+    const dateExpiry = toFiniteNum(contract.date_expiry ?? contract.expiry_time);
+    if (dateExpiry !== null && dateExpiry > 0) {
+      record.dateExpiry = dateExpiry;
+      record.expiry = dateExpiry;
+    }
+
+    const entryPrice = toFiniteNum(contract.entry_tick ?? contract.entry_spot);
+    if (entryPrice !== null) {
       record.entryPrice = entryPrice;
       const owningBot = state.bots.find((item) => item.id === record.botId);
       if (owningBot && owningBot.gapLockState && owningBot.gapLockState.active && record.leg === 'A') {
         owningBot.gapLockState.entrySpot = entryPrice;
       }
     }
-    const entryEpoch = Number(contract.entry_tick_time ?? contract.date_start);
-    if ((contract.entry_tick_time !== undefined && contract.entry_tick_time !== null && contract.entry_tick_time !== '') ||
-        (contract.date_start !== undefined && contract.date_start !== null && contract.date_start !== '')) {
-      if (Number.isFinite(entryEpoch) && entryEpoch > 0) record.entryEpoch = entryEpoch;
+
+    const entryEpoch = toFiniteNum(contract.entry_tick_time ?? contract.entry_spot_time);
+    if (entryEpoch !== null && entryEpoch > 0) record.entryEpoch = entryEpoch;
+
+    const exitPrice = toFiniteNum(contract.exit_tick ?? contract.exit_spot);
+    if (exitPrice !== null) record.exitPrice = exitPrice;
+
+    const exitEpoch = toFiniteNum(contract.exit_tick_time ?? contract.exit_spot_time);
+    if (exitEpoch !== null && exitEpoch > 0) record.exitEpoch = exitEpoch;
+
+    const currentSpot = toFiniteNum(contract.current_spot);
+    if (currentSpot !== null) record.currentSpot = currentSpot;
+
+    const currentSpotTime = toFiniteNum(contract.current_spot_time);
+    if (currentSpotTime !== null && currentSpotTime > 0) record.currentSpotTime = currentSpotTime;
+
+    const tickCount = toFiniteNum(contract.tick_count);
+    if (tickCount !== null) record.tickCount = tickCount;
+
+    if (Array.isArray(contract.tick_stream)) {
+      record.tickStream = contract.tick_stream
+        .map((t) => ({
+          epoch: toFiniteNum(t && t.epoch),
+          quote: toFiniteNum(t && (t.tick ?? t.quote))
+        }))
+        .filter((t) => t.epoch !== null && t.quote !== null);
     }
-    if (contract.underlying) {
-      record.symbol = contract.underlying;
-      const symbolInfo = state.symbols.find((item) => item.symbol === contract.underlying);
-      record.symbolName = symbolInfo ? symbolInfo.name : contract.underlying;
+
+    const payout = toFiniteNum(contract.payout);
+    if (payout !== null) record.payout = payout;
+
+    const buyPrice = toFiniteNum(contract.buy_price);
+    if (buyPrice !== null) {
+      record.buyPrice = buyPrice;
+      record.stake = buyPrice;
     }
-    if (Number.isFinite(Number(contract.buy_price))) record.stake = Number(contract.buy_price);
-    if (contract.date_expiry) record.expiry = contract.date_expiry;
-    record.isValidToSell = Boolean(contract.is_valid_to_sell === 1 || contract.is_valid_to_sell === true || contract.is_valid_to_sell === '1');
-    const bidPrice = Number(contract.bid_price);
-    record.bidPrice = Number.isFinite(bidPrice) ? bidPrice : null;
-    const currentSpot = Number(contract.current_spot);
-    record.currentSpot = Number.isFinite(currentSpot) ? currentSpot : null;
-    const tickCount = Number(contract.tick_count);
-    record.tickCount = Number.isFinite(tickCount) ? tickCount : null;
+
+    const bidPrice = toFiniteNum(contract.bid_price);
+    record.bidPrice = bidPrice;
+
+    const profit = toFiniteNum(contract.profit);
+    if (profit !== null) record.profit = profit;
+
+    record.isSold = toBoolFlag(contract.is_sold);
+    record.isExpired = toBoolFlag(contract.is_expired);
+    record.isValidToSell = toBoolFlag(contract.is_valid_to_sell);
+
+    if (record.symbol === state.dt.symbol && dtraderChart && state.dt.granularity === 0) {
+      const chartData = Array.isArray(dtraderChart.data) ? dtraderChart.data : [];
+      const lastBarEpoch = chartData.length ? chartData[chartData.length - 1].epoch : -Infinity;
+      if (record.tickStream && record.tickStream.length > 0) {
+        const newest = record.tickStream[record.tickStream.length - 1];
+        if (newest && newest.epoch >= lastBarEpoch) {
+          dtraderChart.pushTick({ epoch: newest.epoch, quote: newest.quote });
+        }
+      } else if (record.exitEpoch !== null && record.exitPrice !== null && record.exitEpoch >= lastBarEpoch) {
+        dtraderChart.pushTick({ epoch: record.exitEpoch, quote: record.exitPrice });
+      }
+    }
+    if (record.symbol === state.blmFeedSymbol && botLiveChart && state.liveMonitorBotId &&
+        record.botId === state.liveMonitorBotId) {
+      const blmData = Array.isArray(botLiveChart.data) ? botLiveChart.data : [];
+      const lastBlmEpoch = blmData.length ? blmData[blmData.length - 1].epoch : -Infinity;
+      if (record.tickStream && record.tickStream.length > 0) {
+        const newest = record.tickStream[record.tickStream.length - 1];
+        if (newest && newest.epoch >= lastBlmEpoch) {
+          botLiveChart.pushTick({ epoch: newest.epoch, quote: newest.quote });
+          state.blmLastPrice = newest.quote;
+          if (els.blmLivePrice) els.blmLivePrice.textContent = formatDtPrice(newest.quote, state.blmPipSize);
+        }
+      } else if (record.exitEpoch !== null && record.exitPrice !== null && record.exitEpoch >= lastBlmEpoch) {
+        botLiveChart.pushTick({ epoch: record.exitEpoch, quote: record.exitPrice });
+        state.blmLastPrice = record.exitPrice;
+        if (els.blmLivePrice) els.blmLivePrice.textContent = formatDtPrice(record.exitPrice, state.blmPipSize);
+      }
+    }
+
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
-    if (!(contract.is_sold === 1 || contract.is_sold === true || contract.is_sold === '1') || record.settled) return;
+    renderDTraderContractCard();
+    refreshLiveTelemetryViews();
+
+    const isSettledNow = record.isSold ||
+      record.status === 'won' ||
+      record.status === 'lost' ||
+      record.status === 'sold';
+    if (!isSettledNow || record.settled) {
+      if (state.detailTradeId === id && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+        const liveTrade = getLedgerTradeById(id);
+        if (liveTrade) renderTradeDetailModal(liveTrade, { skipHydrate: true });
+      }
+      return;
+    }
+
     record.settled = true;
+    record.selling = false;
     if (record.subscriptionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
       socketRequest({ forget: record.subscriptionId }).catch(() => {});
     }
-    if (record.trackPnl && Number.isFinite(profit)) {
+    if (record.trackPnl && profit !== null) {
       state.sessionPnl = Strategy.roundCurrency(state.sessionPnl + profit, state.currency || 'USD');
     }
     state.openPositions = Math.max(0, state.openPositions - 1);
     const bot = state.bots.find((item) => item.id === record.botId);
+    const tradeProfit = profit !== null ? profit : (toFiniteNum(record.profit) ?? 0);
+    const settledStatus = (record.status === 'won' || record.status === 'lost' || record.status === 'sold')
+      ? record.status
+      : (tradeProfit > 0 ? 'won' : (tradeProfit < 0 ? 'lost' : 'sold'));
+    const curr = state.currency || 'USD';
+    const buyPriceVal = record.buyPrice ?? record.stake ?? 0;
+    const sellPriceVal = record.bidPrice ?? (settledStatus === 'won'
+      ? (record.payout ?? 0)
+      : Math.max(0, buyPriceVal + tradeProfit));
+    const finalExitSpot = record.exitPrice ?? record.currentSpot ?? null;
+
+    state.closedTradeHistory.set(id, {
+      contractId: id,
+      source: record.botId ? 'bot' : 'manual',
+      sourceLabel: record.botId ? (bot ? bot.name : 'Bot') : 'Manual',
+      botId: record.botId || null,
+      botName: bot ? bot.name : '',
+      runNumber: record.runNumber ?? null,
+      leg: record.leg ?? null,
+      symbol: record.symbol || '',
+      symbolName: record.symbolName || getSymbolLabel(record.symbol),
+      contractType: record.contractType || 'Contract',
+      entryPrice: record.entryPrice ?? null,
+      entrySpot: record.entryPrice ?? null,
+      exitPrice: finalExitSpot,
+      exitSpot: finalExitSpot,
+      currentSpot: record.currentSpot ?? null,
+      barrier: record.barrier || '',
+      highBarrier: record.highBarrier || '',
+      lowBarrier: record.lowBarrier || record.barrierTwo || '',
+      dateStart: record.dateStart ?? null,
+      dateExpiry: record.dateExpiry ?? record.expiry ?? null,
+      entryEpoch: record.entryEpoch ?? record.dateStart ?? null,
+      exitEpoch: record.exitEpoch ?? null,
+      tickCount: record.tickCount ?? null,
+      tickStream: Array.isArray(record.tickStream)
+        ? record.tickStream.map((pt) => ({ ...pt }))
+        : [],
+      duration: record.duration ?? null,
+      durationUnit: record.durationUnit || '',
+      longcode: record.longcode || '',
+      buyPrice: buyPriceVal,
+      stake: buyPriceVal,
+      sellPrice: sellPriceVal,
+      payout: record.payout ?? 0,
+      profit: tradeProfit,
+      purchaseTime: record.dateStart || record.entryEpoch || Math.floor(Date.now() / 1000),
+      sellTime: record.exitEpoch || Math.floor(Date.now() / 1000),
+      status: settledStatus,
+      settled: true,
+      fromSession: true,
+      currency: curr,
+      pipSize: record.pipSize
+    });
+
     if (bot) {
       bot.openPositions = Math.max(0, bot.openPositions - 1);
       if (record.leg) bot.legsOpen[record.leg] = Math.max(0, (bot.legsOpen[record.leg] || 0) - 1);
-      if (record.trackPnl && Number.isFinite(profit)) {
-        bot.cycleNetPnl = Strategy.roundCurrency((bot.cycleNetPnl || 0) + profit, state.currency || 'USD');
+      if (record.trackPnl && profit !== null) {
+        bot.cycleNetPnl = Strategy.roundCurrency((bot.cycleNetPnl || 0) + profit, curr);
         const payoutEarned = Math.max(0, (record.stake || 0) + profit);
-        bot.cyclePayoutTotal = Strategy.roundCurrency((bot.cyclePayoutTotal || 0) + payoutEarned, state.currency || 'USD');
+        bot.cyclePayoutTotal = Strategy.roundCurrency((bot.cyclePayoutTotal || 0) + payoutEarned, curr);
+      }
+      bot.realizedPnl = Strategy.roundCurrency((bot.realizedPnl || 0) + tradeProfit, curr);
+      bot.peakPnl = Math.max(bot.peakPnl || 0, bot.realizedPnl);
+      if (settledStatus === 'won' || (settledStatus !== 'lost' && tradeProfit > 0)) {
+        bot.wins = (bot.wins || 0) + 1;
+      } else if (settledStatus === 'lost' || tradeProfit < 0) {
+        bot.losses = (bot.losses || 0) + 1;
+      }
+      if (!Array.isArray(bot.equityHistory) || !bot.equityHistory.length) {
+        bot.equityHistory = [{ time: Date.now(), pnl: 0 }];
+      }
+      bot.equityHistory.push({ time: Date.now(), pnl: bot.realizedPnl });
+      if (bot.equityHistory.length > 200) {
+        bot.equityHistory = bot.equityHistory.slice(-200);
       }
     }
+
+    const settledAt = Date.now();
+    const settledSnapshot = {
+      ...record,
+      contractId: id,
+      settled: true,
+      settledAt,
+      expiresAt: settledAt + 15000,
+      tickStream: Array.isArray(record.tickStream)
+        ? record.tickStream.map((pt) => ({ ...pt }))
+        : []
+    };
+    state.recentSettledContracts = [
+      settledSnapshot,
+      ...state.recentSettledContracts.filter((item) => item && item.contractId !== id)
+    ].slice(0, 6);
+
     state.contracts.delete(id);
     updateSummary();
     renderBots();
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
-    logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && Number.isFinite(profit) ? formatMoney(profit, state.currency, true) : 'not included in this session'}`, record.trackPnl && profit < 0 ? 'error' : 'trade');
+    renderDTraderContractCard();
+    refreshLiveTelemetryViews();
+    if (state.detailTradeId === id && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+      const settledTrade = state.closedTradeHistory.get(id);
+      if (settledTrade) renderTradeDetailModal(settledTrade, { skipHydrate: true });
+    }
+    logActivity('Contract settled', `#${id} · P&L ${record.trackPnl && profit !== null ? formatMoney(profit, state.currency, true) : 'not included in this session'}`, record.trackPnl && profit !== null && profit < 0 ? 'error' : 'trade');
 
-    if (record.trackPnl && Number.isFinite(profit)) {
+    if (record.trackPnl && profit !== null) {
       if (!bot) {
         state.consecutiveLosses = profit < 0 ? state.consecutiveLosses + 1 : 0;
       } else if (bot.tradeMode === 'hedge' && bot.hedgeCycle === 'rolling') {
@@ -5140,24 +7154,68 @@
   async function onBotBatchSettled(bot, runId) {
     if (bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
     const needed = bot.tradeMode === 'hedge' ? (bot.batchCount || 1) * 2 : (bot.batchCount || 1);
-    if (bot.trades + bot.pendingOrders + needed > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached.');
+    if ((bot.runTrades || 0) + bot.pendingOrders + needed > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run. Click Start bot to begin a new run.`,
+        'success'
+      );
       return;
     }
     await launchBotCycle(bot, runId);
   }
 
   async function maintainRollingDualLeg(bot, legKey, runId) {
-    if (bot.status !== 'running' || bot.runId !== runId || bot.pairOpening || !legKey) return;
+    if (bot.status !== 'running' || bot.runId !== runId || !legKey) return;
     const batchCount = bot.batchCount || 1;
     const pendingForLeg = bot.pendingLegs[legKey] || 0;
     if ((bot.legsOpen[legKey] || 0) + pendingForLeg >= batchCount) return;
-    if (bot.trades + bot.pendingOrders + 1 > bot.maxTrades) {
-      stopBot(bot, 'Per-bot contract purchase limit reached; remaining open legs will settle normally.');
+
+    const scheduleRollingLegRetry = (delayMs) => {
+      if (bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      if (!bot.rollingRetryTimers || typeof bot.rollingRetryTimers !== 'object') {
+        bot.rollingRetryTimers = {};
+      }
+      if (bot.rollingRetryTimers[legKey]) {
+        window.clearTimeout(bot.rollingRetryTimers[legKey]);
+      }
+      bot.rollingRetryTimers[legKey] = window.setTimeout(() => {
+        if (bot.rollingRetryTimers) delete bot.rollingRetryTimers[legKey];
+        if (bot.status === 'running' && bot.runId === runId && !state.riskLocked && state.connected) {
+          maintainRollingDualLeg(bot, legKey, runId);
+        }
+      }, delayMs);
+    };
+
+    if (bot.rollingRetryTimers && bot.rollingRetryTimers[legKey]) {
+      window.clearTimeout(bot.rollingRetryTimers[legKey]);
+      delete bot.rollingRetryTimers[legKey];
+    }
+
+    if (bot.pairOpening || bot.rollingScanning) {
+      scheduleRollingLegRetry(600);
+      return;
+    }
+
+    if ((bot.runTrades || 0) + bot.pendingOrders + 1 > bot.maxTrades) {
+      const doneCount = bot.runTrades || 0;
+      stopBot(
+        bot,
+        `Completed ${doneCount} / ${bot.maxTrades} trades`,
+        `Completed all ${doneCount} / ${bot.maxTrades} trades for this run (remaining open legs will settle normally). Click Start bot to begin a new run.`,
+        'success'
+      );
       return;
     }
     if (state.openPositions + state.pendingPurchases + 1 > state.maxPositions) {
-      stopBot(bot, 'Global position limit prevented restoring rolling dual-leg.');
+      stopBot(
+        bot,
+        'Global position limit reached',
+        'Global position limit prevented restoring rolling dual-leg. Wait for open positions to settle or raise Max open positions.',
+        'warning'
+      );
       logActivity('Rolling replenishment stopped', `${bot.name} · no free position slot for Leg ${legKey}.`, 'error');
       return;
     }
@@ -5167,14 +7225,36 @@
     bot.pendingLegs[legKey] = pendingForLeg + 1;
 
     try {
-      const gatePassed = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId);
-      if (!gatePassed || bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      bot.rollingScanning = true;
+      let gate = null;
+      try {
+        gate = await ensureProfitableDualLegDuration(bot, stakes.legA, stakes.legB, runId, { skipAutoRetry: true });
+      } finally {
+        bot.rollingScanning = false;
+      }
+      if (bot.status !== 'running' || bot.runId !== runId || state.riskLocked) return;
+      if (!gate || !gate.ok) {
+        const retryDelay = Math.min(20000, 5000 * (bot.profitGateSkipCount || 1));
+        scheduleRollingLegRetry(retryDelay);
+        return;
+      }
       const plan = buildBotLegPlan(bot, legKey, targetStake);
-      await fireParallelBotOrders(bot, runId, [plan]);
+      await fireParallelBotOrders(bot, runId, [plan], { prefetchedQuotes: gate.prefetchedQuotes });
     } catch (error) {
-      stopBot(bot, `Rolling Leg ${legKey} could not be replenished.`);
-      logActivity('Rolling replenishment failed', `${bot.name}: ${error.message}`, 'error');
-      showToast(`${bot.name}: ${error.message}`, 'error');
+      if (isRateLimitError(error) && bot.status === 'running' && bot.runId === runId) {
+        bot.rateLimitHits = (bot.rateLimitHits || 0) + 1;
+        const cooldownMs = Math.min(45000, 15000 * bot.rateLimitHits);
+        const secs = Math.round(cooldownMs / 1000);
+        bot.liveStatusText = `Rate limit cooldown · retrying in ${secs}s…`;
+        logActivity('Rate limit cooldown', `${bot.name} paused Leg ${legKey} ${secs}s for Deriv rate limit and will resume automatically.`);
+        scheduleRollingLegRetry(cooldownMs);
+        renderBots();
+        return;
+      }
+      const msg = (error && error.message) || `Rolling Leg ${legKey} could not be replenished.`;
+      stopBot(bot, `Stopped: ${msg}`, `Stopped: ${msg}`, 'error');
+      logActivity('Rolling replenishment failed', `${bot.name}: ${msg}`, 'error');
+      showToast(`${bot.name}: ${msg}`, 'error');
     } finally {
       bot.pendingLegs[legKey] = Math.max(0, (bot.pendingLegs[legKey] || 1) - 1);
       renderBots();
@@ -5184,6 +7264,11 @@
   function handleDisconnect(reason) {
     const openAtDisconnect = state.openPositions;
     if (typeof activeModalClose === 'function') activeModalClose(false);
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
     stopPingTimer();
     closePublicSocket();
     state.connected = false;
@@ -5199,8 +7284,10 @@
       state.dt.quoteTimer = null;
     }
     state.dt.quoteSeq += 1;
+    state.dt.subscribedSymbol = '';
     state.dt.subscriptionId = '';
     state.dt.subscriptionSocket = null;
+    state.scanCache.clear();
     if (state.manualDisconnect) {
       state.riskLocked = false;
       state.riskLockReason = '';
@@ -5211,6 +7298,13 @@
       state.lastAccount = null;
     }
     state.botTickStreams.clear();
+    state.recentSettledContracts = [];
+    state.closedTradeHistory.clear();
+    state.historySynced = false;
+    state.historyLoading = false;
+    closeBotLiveMonitor();
+    closeTradeDetailModal();
+    state.dt.focusedContractId = null;
     state.marketRequestSequence += 1;
     state.symbols = [];
     state.marketContracts = [];
@@ -5219,9 +7313,22 @@
     state.openPositions = 0;
     state.pendingPurchases = 0;
     for (const bot of state.bots) {
-      if (bot.status === 'running') {
+      if (bot.status === 'running' || bot.status === 'reconnecting') {
         bot.runId = (bot.runId || 0) + 1;
         bot.status = 'stopped';
+        if (bot.runStartedAt && !bot.runEndedAt) bot.runEndedAt = Date.now();
+        if (state.manualDisconnect) {
+          bot.stopReason = 'Disconnected manually';
+          bot.stopDetail = 'Stopped manually when disconnecting from Deriv.';
+          bot.stopSeverity = 'neutral';
+        } else {
+          bot.stopReason = 'Connection closed';
+          bot.stopDetail = 'Stopped: Deriv connection closed.';
+          bot.stopSeverity = 'warning';
+        }
+        bot.liveStatusText = bot.stopReason;
+      } else if (!bot.stopReason) {
+        bot.liveStatusText = 'Stopped';
       }
       clearBotRuntimeState(bot);
       bot.pendingOrders = 0;
@@ -5239,17 +7346,10 @@
     els.accountLabel.textContent = 'Connect an account to begin';
     els.connectedSummary.hidden = true;
 
-    let hasPatToken = Boolean(state.token && state.appId);
-    if (state.authMode === 'pat' && !hasPatToken) {
-      hasPatToken = recoverPatCredentialsFromSession();
-    }
-    const canShowAccountPick = state.accounts.length > 0 && (state.authMode !== 'pat' || hasPatToken);
+    const canShowAccountPick = state.authMode === 'oauth' && state.accounts.length > 0;
     els.accountPick.hidden = !canShowAccountPick;
-    els.connectionForm.hidden = state.authMode === 'oauth' && canShowAccountPick;
-    if (els.oauthLogout) els.oauthLogout.hidden = state.authMode !== 'oauth' || !canShowAccountPick;
-    if (state.authMode === 'pat' && !hasPatToken && els.patFallback) {
-      els.patFallback.open = true;
-    }
+    els.connectionForm.hidden = canShowAccountPick;
+    if (els.oauthLogout) els.oauthLogout.hidden = !canShowAccountPick;
 
     els.market.disabled = true;
     els.market.replaceChildren(new Option('Connect to load markets', ''));
@@ -5270,12 +7370,15 @@
     renderOpenContracts();
     renderDTraderPositions();
     syncDTraderChartOverlays();
+    renderDTraderContractCard();
     updateDTraderTopbar();
     scheduleDTraderQuote();
     setConnectionState('idle', 'Not connected');
     renderBots();
     updateSummary();
     updateActiveNavigation();
+    renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
     if (state.dt.initialized && els.manualTradesSection && !els.manualTradesSection.hidden) {
       subscribeDTraderFeed();
     }
@@ -5288,11 +7391,173 @@
   function disconnect() {
     state.manualDisconnect = true;
     state.lastAccount = null;
-    els.token.value = '';
-    setTokenVisibility(false);
-    stopAllBots('Connection closed by user.');
+    clearSavedLastAccount();
+    cancelReconnectTimer();
+    state.reconnectInGrace = false;
+    state.reconnectAttempts = 0;
+    state.pausedBotsForReconnect = [];
+    state.reconnectContractMeta.clear();
+    stopAllBots('Disconnected manually', 'Stopped manually when disconnecting from Deriv.', 'neutral');
     if (state.socket) state.socket.close();
     else handleDisconnect('Disconnected by user.');
+  }
+
+  function syncRiskControlInputsFromState() {
+    if (els.lossLimit) els.lossLimit.value = String(state.lossLimit);
+    if (els.takeProfitInput) els.takeProfitInput.value = String(state.takeProfit);
+    if (els.trailingStopInput) els.trailingStopInput.value = String(state.trailingStop);
+    if (els.maxConsecLossesInput) els.maxConsecLossesInput.value = String(state.maxConsecutiveLosses);
+    if (els.minStakeLimitInput) els.minStakeLimitInput.value = String(state.minStakeLimit || 0);
+    if (els.maxStakeLimitInput) els.maxStakeLimitInput.value = String(state.maxStakeLimit || 0);
+    if (els.maxPositionsInput) els.maxPositionsInput.value = String(state.maxPositions);
+    if (els.positionLimit) els.positionLimit.textContent = String(state.maxPositions);
+  }
+
+  function renderRiskSaveStatus(isDirty, savedAt = riskControlsSavedAt) {
+    if (!els.riskSaveStatus) return;
+    if (isDirty) {
+      els.riskSaveStatus.classList.remove('is-saved');
+      els.riskSaveStatus.classList.add('is-dirty');
+      els.riskSaveStatus.textContent = 'Unsaved changes';
+      return;
+    }
+    els.riskSaveStatus.classList.remove('is-dirty');
+    els.riskSaveStatus.classList.add('is-saved');
+    if (Number.isFinite(savedAt) && savedAt > 0) {
+      const timeStr = new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      els.riskSaveStatus.textContent = `Saved · ${timeStr}`;
+    } else {
+      els.riskSaveStatus.textContent = 'Saved';
+    }
+  }
+
+  function markRiskControlsDirty() {
+    renderRiskSaveStatus(true);
+  }
+
+  function loadSavedRiskControls() {
+    try {
+      const raw = window.localStorage.getItem(RISK_CONTROLS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const lossLimit = Number(parsed.lossLimit);
+          if (Number.isFinite(lossLimit) && lossLimit > 0) {
+            state.lossLimit = lossLimit;
+          }
+          const maxPositions = Number(parsed.maxPositions);
+          if (Number.isFinite(maxPositions)) {
+            state.maxPositions = Math.max(1, Math.min(20, Math.floor(maxPositions)));
+          }
+          const takeProfit = Number(parsed.takeProfit);
+          if (Number.isFinite(takeProfit) && takeProfit >= 0) {
+            state.takeProfit = takeProfit;
+          }
+          const trailingStop = Number(parsed.trailingStop);
+          if (Number.isFinite(trailingStop) && trailingStop >= 0) {
+            state.trailingStop = trailingStop;
+          }
+          const maxConsecutiveLosses = Number(parsed.maxConsecutiveLosses);
+          if (Number.isFinite(maxConsecutiveLosses) && maxConsecutiveLosses >= 0) {
+            state.maxConsecutiveLosses = Math.max(0, Math.min(50, Math.floor(maxConsecutiveLosses)));
+          }
+          const minStakeLimit = Number(parsed.minStakeLimit);
+          if (Number.isFinite(minStakeLimit) && minStakeLimit >= 0) {
+            state.minStakeLimit = minStakeLimit;
+          }
+          const maxStakeLimit = Number(parsed.maxStakeLimit);
+          if (Number.isFinite(maxStakeLimit) && maxStakeLimit >= 0) {
+            state.maxStakeLimit = maxStakeLimit;
+          }
+          if (state.minStakeLimit > 0 && state.maxStakeLimit > 0 && state.minStakeLimit > state.maxStakeLimit) {
+            state.maxStakeLimit = 0;
+          }
+          const savedAt = Number(parsed.savedAt);
+          if (Number.isFinite(savedAt) && savedAt > 0) {
+            riskControlsSavedAt = savedAt;
+          }
+        }
+      }
+    } catch {
+      // Ignore storage access errors or corrupted JSON and keep defaults.
+    }
+    syncRiskControlInputsFromState();
+    renderRiskSaveStatus(false, riskControlsSavedAt);
+  }
+
+  function saveRiskControls({ showFeedback = true } = {}) {
+    const lossVal = Number(els.lossLimit && els.lossLimit.value);
+    if (!Number.isFinite(lossVal) || lossVal <= 0) {
+      if (els.lossLimit) els.lossLimit.value = String(state.lossLimit);
+      showToast('Enter a session loss limit greater than 0 before saving.', 'error');
+      return false;
+    }
+
+    const rawPosText = els.maxPositionsInput ? els.maxPositionsInput.value.trim() : '';
+    const rawPositions = rawPosText !== '' ? Number(rawPosText) : NaN;
+    const clampedPositions = Number.isFinite(rawPositions)
+      ? Math.max(1, Math.min(20, Math.floor(rawPositions)))
+      : state.maxPositions;
+
+    const minStakeVal = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+    const maxStakeVal = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
+    if (minStakeVal > 0 && maxStakeVal > 0 && minStakeVal > maxStakeVal) {
+      showToast('Minimum stake limit cannot be greater than maximum stake limit.', 'error');
+      if (els.minStakeLimitInput) els.minStakeLimitInput.focus();
+      return false;
+    }
+
+    readRiskControlsFromInputs();
+    state.lossLimit = lossVal;
+    state.maxPositions = clampedPositions;
+    syncRiskControlInputsFromState();
+    updateSummary();
+    renderOpenContracts();
+    renderBots();
+
+    const savedAt = Date.now();
+    const payload = {
+      lossLimit: state.lossLimit,
+      maxPositions: state.maxPositions,
+      takeProfit: state.takeProfit,
+      trailingStop: state.trailingStop,
+      maxConsecutiveLosses: state.maxConsecutiveLosses,
+      minStakeLimit: state.minStakeLimit,
+      maxStakeLimit: state.maxStakeLimit,
+      savedAt
+    };
+
+    try {
+      window.localStorage.setItem(RISK_CONTROLS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      showToast('Could not save risk controls to browser storage.', 'error');
+      return false;
+    }
+
+    riskControlsSavedAt = savedAt;
+    renderRiskSaveStatus(false, savedAt);
+
+    if (showFeedback) {
+      if (els.saveRiskControlsBtn) {
+        if (riskSaveBtnTimer) window.clearTimeout(riskSaveBtnTimer);
+        els.saveRiskControlsBtn.textContent = 'Saved ✓';
+        riskSaveBtnTimer = window.setTimeout(() => {
+          riskSaveBtnTimer = null;
+          if (els.saveRiskControlsBtn) {
+            els.saveRiskControlsBtn.textContent = 'Save risk controls';
+          }
+        }, 1800);
+      }
+      const stakeRangeNote = formatStakeRangeLabel(state.minStakeLimit, state.maxStakeLimit);
+      showToast('Risk controls saved.', 'success');
+      logActivity(
+        'Risk controls saved',
+        `Loss limit ${state.lossLimit}, max positions ${state.maxPositions}${state.takeProfit ? ', take profit ' + state.takeProfit : ''}${state.trailingStop ? ', trailing lock ' + state.trailingStop : ''}${state.maxConsecutiveLosses ? ', max streak ' + state.maxConsecutiveLosses : ''}${stakeRangeNote ? ', stake range ' + stakeRangeNote : ''}.`
+      );
+    }
+
+    if (state.connected) checkSessionRiskGuard(true);
+    return true;
   }
 
   function readRiskControlsFromInputs() {
@@ -5301,9 +7566,12 @@
     state.takeProfit = Math.max(0, Number(els.takeProfitInput && els.takeProfitInput.value) || 0);
     state.trailingStop = Math.max(0, Number(els.trailingStopInput && els.trailingStopInput.value) || 0);
     state.maxConsecutiveLosses = Math.max(0, Math.floor(Number(els.maxConsecLossesInput && els.maxConsecLossesInput.value) || 0));
+    state.minStakeLimit = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+    state.maxStakeLimit = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
   }
 
   function checkSessionRiskGuard(triggerToast = true) {
+    const curr = state.currency || 'USD';
     const guard = Strategy.evaluateSessionGuard({
       sessionPnl: state.sessionPnl,
       peakSessionPnl: state.peakSessionPnl,
@@ -5312,13 +7580,33 @@
       trailingStop: state.trailingStop,
       consecutiveLosses: state.consecutiveLosses,
       maxConsecutiveLosses: state.maxConsecutiveLosses,
-      currency: state.currency || 'USD'
+      currency: curr
     });
     state.peakSessionPnl = guard.peakSessionPnl;
     if (!guard.blocked) return false;
     state.riskLocked = true;
     state.riskLockReason = guard.reason || 'loss_limit';
-    stopAllBots(guard.message);
+    let stopTitle = 'Risk limit reached';
+    let stopDetail = guard.message;
+    let stopSev = 'error';
+    if (state.riskLockReason === 'loss_limit') {
+      stopTitle = 'Session loss limit reached';
+      stopDetail = `Session loss limit reached (${formatMoney(state.sessionPnl, curr)} / -${formatMoney(Math.abs(state.lossLimit), curr)}). Raise your Loss Limit in Risk Controls or unlock to resume.`;
+      stopSev = 'error';
+    } else if (state.riskLockReason === 'take_profit') {
+      stopTitle = 'Take-profit target hit';
+      stopDetail = `Session take-profit target hit (${formatMoney(state.sessionPnl, curr, true)}). Profits locked!`;
+      stopSev = 'success';
+    } else if (state.riskLockReason === 'trailing_stop') {
+      stopTitle = 'Trailing profit lock triggered';
+      stopDetail = `Trailing profit lock triggered from peak ${formatMoney(state.peakSessionPnl, curr, true)}.`;
+      stopSev = 'success';
+    } else if (state.riskLockReason === 'consecutive_losses') {
+      stopTitle = 'Max consecutive losses reached';
+      stopDetail = `Reached max consecutive losses (${state.consecutiveLosses} in a row).`;
+      stopSev = 'warning';
+    }
+    stopAllBots(stopTitle, stopDetail, stopSev);
     if (state.connected && state.account) {
       setConnectionState(getAccountType(state.account), `Connected · ${state.riskLockReason.replace(/_/g, ' ')}`);
     } else {
@@ -5327,7 +7615,7 @@
     updateDTraderActionButtons();
     if (triggerToast) {
       const isProfitLock = guard.reason === 'take_profit' || guard.reason === 'trailing_stop';
-      showToast(guard.message, isProfitLock ? 'success' : 'error');
+      showToast(stopDetail, isProfitLock ? 'success' : 'error');
     }
     return true;
   }
@@ -5344,11 +7632,717 @@
   }
 
   function setPositionLimit(next) {
-    const parsed = Number(next);
-    const value = Number.isFinite(parsed) ? Math.floor(parsed) : state.maxPositions;
+    const raw = typeof next === 'string' ? next.trim() : next;
+    if (raw === '' || raw === null || raw === undefined) return;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return;
+    const value = Math.floor(parsed);
     state.maxPositions = Math.max(1, Math.min(20, value));
     updateSummary();
     renderOpenContracts();
+  }
+
+  const PAIR_TYPE_SPECS = {
+    rise_fall: { contractTypeA: 'CALL', contractTypeB: 'PUT', labelA: 'Rise', labelB: 'Fall' },
+    rise_fall_equal: { contractTypeA: 'CALLE', contractTypeB: 'PUTE', labelA: 'Rise · Equal', labelB: 'Fall · Equal' },
+    higher_lower: { contractTypeA: 'HIGHER', contractTypeB: 'LOWER', labelA: 'Higher', labelB: 'Lower' },
+    over_under: { contractTypeA: 'DIGITOVER', contractTypeB: 'DIGITUNDER', labelA: 'Over', labelB: 'Under' },
+    even_odd: { contractTypeA: 'DIGITEVEN', contractTypeB: 'DIGITODD', labelA: 'Even', labelB: 'Odd' }
+  };
+
+  const BOT_LIBRARY_CATEGORY_LABELS = {
+    rise_fall: 'Rise / Fall',
+    rise_fall_equal: 'Rise/Eq · Ties',
+    higher_lower: 'Higher / Lower',
+    over_under: 'Over / Under',
+    even_odd: 'Even / Odd'
+  };
+
+  const CATEGORY_BOT_TEMPLATES = [
+    {
+      id: 'lib-rf-step100-10t',
+      category: 'rise_fall',
+      name: 'Step 100 · 10t Rise/Fall Streak Recovery',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t CALL+PUT · $4 ($2+$2) · Tick Streak 3 · Smart Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$1.14/win' },
+        { label: '5k Win Rate', value: '77.0% win' },
+        { label: '5k Net', value: '+$88.40 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rf-step100-4t',
+      category: 'rise_fall',
+      name: 'Step 100 · 4t Squeeze Rise/Fall',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 4,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'volatility_squeeze',
+      triggerParam: 0.30,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '4t CALL+PUT · $4 ($2+$2) · Squeeze 0.30 · Smart Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$2.16/win' },
+        { label: 'Session TP', value: '69.2% TP' },
+        { label: '5k Net', value: '+$48.72 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rf-step100-2t',
+      category: 'rise_fall',
+      name: 'Step 100 · 2t Turbo Rise/Fall (381%)',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall',
+      hedgeCycle: 'synchronized',
+      duration: 2,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: true,
+      entryTrigger: 'tick_streak',
+      triggerParam: 4,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 20,
+      setup: '2t CALL+PUT · $4 ($2+$2) · Tick Streak 4 · Fixed Stake',
+      stats: [
+        { label: 'Win Pay', value: '+$3.63/win' },
+        { label: '5k Win Rate', value: '51.7% win' },
+        { label: 'Efficiency', value: '95.4% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-rfe-step100-6t',
+      category: 'rise_fall_equal',
+      name: 'Step 100 · 6t Tie Win-Both Paroli',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall_equal',
+      hedgeCycle: 'synchronized',
+      duration: 6,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'paroli',
+      stakeSteps: 3,
+      maxTrades: 30,
+      setup: '6t CALLE+PUTE · $4 ($2+$2) · Tick Streak 3 · Paroli 3',
+      stats: [
+        { label: 'Tie Bonus', value: '+$1.98 tie' },
+        { label: 'Session TP', value: '80.0% TP' },
+        { label: '5k Net', value: '+$37.46 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-rfe-step100-4t',
+      category: 'rise_fall_equal',
+      name: 'Step 100 · 4t Lowest-Edge Tie Win-Both',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'hedge',
+      pairType: 'rise_fall_equal',
+      hedgeCycle: 'synchronized',
+      duration: 4,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '4t CALLE+PUTE · $4 ($2+$2) · Immediate · Fixed Stake',
+      stats: [
+        { label: 'Tie Bonus', value: '+$1.72 tie' },
+        { label: 'Tie Rate', value: '37.5% tie' },
+        { label: 'Efficiency', value: '98.3% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-hl-v100-strangle',
+      category: 'higher_lower',
+      name: 'V100 · Breakout Strangle Paroli (+0.30/-0.30)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '+0.30',
+      lowerBarrier: '-0.30',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 4,
+      stakeStrategy: 'paroli',
+      stakeSteps: 3,
+      maxTrades: 30,
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Streak 4 · Paroli 3',
+      stats: [
+        { label: 'Win Pay', value: '+$4.18/win' },
+        { label: 'Session TP', value: '66.7% TP' },
+        { label: '5k Net', value: '+$82.78 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-hl-v1001s-strangle',
+      category: 'higher_lower',
+      name: 'V100 (1s) · High-Win Strangle (+0.30/-0.30)',
+      market: '1HZ100V',
+      marketName: 'Volatility 100 (1s) Index',
+      marketTag: 'V100 (1s)',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 10,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '+0.30',
+      lowerBarrier: '-0.30',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Immediate · Fixed',
+      stats: [
+        { label: 'Win Pay', value: '+$0.52/win' },
+        { label: '5k Win Rate', value: '84.8% win' },
+        { label: 'Efficiency', value: '95.8% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-hl-v100-overlap',
+      category: 'higher_lower',
+      name: 'V100 · Range Win-Both Overlap (-0.20/+0.20)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'higher_lower',
+      hedgeCycle: 'synchronized',
+      duration: 5,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '-0.20',
+      lowerBarrier: '+0.20',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'volatility_squeeze',
+      triggerParam: 0.33,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '5t HIGHER(-0.20)/LOWER(+0.20) · $4 · Squeeze 0.33 · Fixed',
+      stats: [
+        { label: 'Both Win', value: '+$1.08 both' },
+        { label: 'Both Rate', value: '54.9% both' },
+        { label: 'Efficiency', value: '97.2% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-ou-v100-5-4',
+      category: 'over_under',
+      name: 'V100 · Over 5 / Under 4 Scalper (80% Win)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'over_under',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '5',
+      lowerBarrier: '4',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'tick_streak',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t OVER 5 / UNDER 4 · $4 ($2+$2) · Streak 3 · Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$0.76/win' },
+        { label: '5k Win Rate', value: '80.0% win' },
+        { label: 'Efficiency', value: '95.2% eff', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-ou-v100-6-3',
+      category: 'over_under',
+      name: 'V100 · Over 6 / Under 3 High-Payout',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'over_under',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 2,
+      stakeLegB: 2,
+      asymmetricStake: false,
+      higherBarrier: '6',
+      lowerBarrier: '3',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'immediate',
+      triggerParam: 3,
+      stakeStrategy: 'smart_recovery',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t OVER 6 / UNDER 3 · $4 ($2+$2) · Immediate · Recovery 2',
+      stats: [
+        { label: 'Win Pay', value: '+$2.25/win' },
+        { label: '5k Win Rate', value: '60.0% win' },
+        { label: 'Session TP', value: '56.8% TP', isPos: false }
+      ]
+    },
+    {
+      id: 'lib-eo-v100-asym',
+      category: 'even_odd',
+      name: 'V100 · Even/Odd Streak Asymmetric ($3/$1)',
+      market: 'R_100',
+      marketName: 'Volatility 100 Index',
+      marketTag: 'V100',
+      tradeMode: 'hedge',
+      pairType: 'even_odd',
+      hedgeCycle: 'synchronized',
+      duration: 1,
+      durationUnit: 't',
+      stake: 4,
+      stakeLegA: 3,
+      stakeLegB: 1,
+      asymmetricStake: true,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'digit_streak',
+      triggerParam: 4,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '1t EVEN/ODD · $3 / $1 Asym · Digit Streak 4 · Fixed',
+      stats: [
+        { label: 'Win Pay', value: '+$1.77/win' },
+        { label: '5k Win Rate', value: '54.1% win' },
+        { label: '5k Net', value: '+$0.80 (5k)', isPos: true }
+      ]
+    }
+  ];
+
+  function buildDefaultPairMeta(pairType, contractTypeA, contractTypeB) {
+    const category = pairType === 'rise_fall'
+      ? 'callput'
+      : (pairType === 'rise_fall_equal'
+        ? 'callputequal'
+        : (pairType === 'higher_lower' ? 'higherlower' : 'digits'));
+    const barriers = (pairType === 'higher_lower' || pairType === 'over_under') ? 1 : 0;
+    return {
+      A: {
+        contract_type: contractTypeA,
+        contract_category: category,
+        expiry_type: 'tick',
+        min_contract_duration: '1t',
+        max_contract_duration: '10t',
+        barriers,
+        supported: true
+      },
+      B: {
+        contract_type: contractTypeB,
+        contract_category: category,
+        expiry_type: 'tick',
+        min_contract_duration: '1t',
+        max_contract_duration: '10t',
+        barriers,
+        supported: true
+      }
+    };
+  }
+
+  function resolveLibraryMarket(preferredSymbol, fallbackName = '') {
+    if (state.symbols.length) {
+      let match = state.symbols.find((s) => s.symbol === preferredSymbol && s.exchangeOpen)
+        || state.symbols.find((s) => s.symbol === preferredSymbol);
+      if (!match && preferredSymbol === 'stpRNG') {
+        match = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen)
+          || state.symbols.find((s) => /step index/i.test(s.name));
+      }
+      if (match) return { symbol: match.symbol, symbolName: match.name };
+    }
+    return { symbol: preferredSymbol, symbolName: fallbackName || preferredSymbol };
+  }
+
+  function renderBotLibrary() {
+    if (!els.botLibraryGrid) return;
+    const category = state.botLibraryCategory || 'all';
+    const items = category === 'all'
+      ? CATEGORY_BOT_TEMPLATES
+      : CATEGORY_BOT_TEMPLATES.filter((tpl) => tpl.category === category);
+
+    els.botLibraryGrid.replaceChildren();
+    for (const tpl of items) {
+      const card = document.createElement('article');
+      card.className = 'lib-bot-card';
+      card.dataset.templateId = tpl.id;
+
+      const top = document.createElement('div');
+      top.className = 'lib-bot-top';
+      const pill = document.createElement('span');
+      pill.className = 'lib-cat-pill';
+      pill.textContent = BOT_LIBRARY_CATEGORY_LABELS[tpl.category] || tpl.category;
+      const marketTag = document.createElement('span');
+      marketTag.className = 'lib-market-tag';
+      marketTag.textContent = tpl.marketTag || tpl.market;
+      top.append(pill, marketTag);
+
+      const title = document.createElement('h4');
+      title.className = 'lib-bot-title';
+      title.textContent = tpl.name;
+
+      const desc = document.createElement('p');
+      desc.className = 'lib-bot-desc';
+      desc.textContent = tpl.setup;
+
+      const statsWrap = document.createElement('div');
+      statsWrap.className = 'lib-stats';
+      for (const stat of tpl.stats) {
+        const cell = document.createElement('div');
+        const lbl = document.createElement('span');
+        lbl.textContent = stat.label;
+        const val = document.createElement('strong');
+        val.textContent = stat.value;
+        if (stat.isPos) val.className = 'is-pos';
+        else val.className = 'is-info';
+        cell.append(lbl, val);
+        statsWrap.append(cell);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'lib-actions';
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'lib-add-btn';
+      addBtn.textContent = 'Add Bot';
+      addBtn.addEventListener('click', () => addBotFromTemplate(tpl));
+
+      const customizeBtn = document.createElement('button');
+      customizeBtn.type = 'button';
+      customizeBtn.className = 'lib-customize-btn';
+      customizeBtn.textContent = 'Customize';
+      customizeBtn.addEventListener('click', () => customizeLibraryBot(tpl));
+
+      actions.append(addBtn, customizeBtn);
+      card.append(top, title, desc, statsWrap, actions);
+      els.botLibraryGrid.append(card);
+    }
+  }
+
+  function addBotFromTemplate(tpl) {
+    if (!tpl) return;
+    const spec = PAIR_TYPE_SPECS[tpl.pairType] || PAIR_TYPE_SPECS.rise_fall;
+    const resolved = resolveLibraryMarket(tpl.market, tpl.marketName);
+    const pairMeta = buildDefaultPairMeta(tpl.pairType, spec.contractTypeA, spec.contractTypeB);
+    const legAStake = tpl.asymmetricStake ? Number(tpl.stakeLegA) : Number((tpl.stake / 2).toFixed(2));
+    const legBStake = tpl.asymmetricStake ? Number(tpl.stakeLegB) : Number((tpl.stake / 2).toFixed(2));
+    const totalStake = Number(tpl.stake) || Strategy.roundCurrency(legAStake + legBStake, state.currency || 'USD');
+
+    const bot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: tpl.name,
+      symbol: resolved.symbol,
+      symbolName: resolved.symbolName,
+      market: resolved.symbol,
+      marketName: resolved.symbolName,
+      tradeMode: 'hedge',
+      pairType: tpl.pairType,
+      pairContracts: { A: spec.contractTypeA, B: spec.contractTypeB },
+      contractTypeA: spec.contractTypeA,
+      contractTypeB: spec.contractTypeB,
+      pairLabels: { A: spec.labelA, B: spec.labelB },
+      pairMeta,
+      hedgeCycle: tpl.hedgeCycle || 'synchronized',
+      gapLockOffset: 0.2,
+      gapLockMaxTicks: 4,
+      asymmetricStake: Boolean(tpl.asymmetricStake),
+      baseStake: totalStake,
+      stake: totalStake,
+      baseLegAStake: legAStake,
+      baseLegBStake: legBStake,
+      legAStake,
+      legBStake,
+      minProfitPct: tpl.minProfitPct ?? 0.1,
+      autoOptimizeTicks: Boolean(tpl.autoOptimizeTicks),
+      batchCount: tpl.batchCount || 1,
+      contractType: `${spec.contractTypeA}+${spec.contractTypeB}`,
+      expiryType: 'tick',
+      duration: tpl.duration,
+      durationUnit: tpl.durationUnit || 't',
+      barrier: '',
+      barrierTwo: '',
+      higherBarrier: tpl.higherBarrier || '',
+      higherBarrierTwo: '',
+      lowerBarrier: tpl.lowerBarrier || '',
+      lowerBarrierTwo: '',
+      entryTrigger: tpl.entryTrigger || 'immediate',
+      triggerParam: tpl.triggerParam ?? 3,
+      stakeStrategy: tpl.stakeStrategy || 'fixed',
+      stakeSteps: tpl.stakeSteps ?? 2,
+      minStakeLimit: Number(tpl.minStakeLimit) > 0 ? Number(tpl.minStakeLimit) : 0,
+      maxStakeLimit: Number(tpl.maxStakeLimit) > 0 ? Number(tpl.maxStakeLimit) : 0,
+      consecutiveWins: 0,
+      consecutiveLosses: 0,
+      cumulativeLoss: 0,
+      recoveryStep: 0,
+      paroliStep: 0,
+      lastPayoutRatio: 1.9,
+      cycleNetPnl: 0,
+      cycleStakeTotal: 0,
+      cyclePayoutTotal: 0,
+      maxTrades: tpl.maxTrades || 30,
+      trades: 0,
+      runTrades: 0,
+      runCount: 0,
+      activeRunNumber: 0,
+      runStartedAt: 0,
+      runEndedAt: 0,
+      runStartingStake: totalStake,
+      openPositions: 0,
+      status: 'stopped',
+      runId: 0,
+      starting: false,
+      pendingOrders: 0,
+      pendingLegs: { A: 0, B: 0 },
+      legsOpen: { A: 0, B: 0 },
+      pairOpening: false,
+      rollingScanning: false,
+      rollingRetryTimers: {},
+      profitGateSkipCount: 0,
+      rateLimitHits: 0,
+      waitingTrigger: false,
+      gapLockState: null,
+      retryTimer: null,
+      wins: 0,
+      losses: 0,
+      realizedPnl: 0,
+      peakPnl: 0,
+      equityHistory: [{ time: Date.now(), pnl: 0 }],
+      liveStatusText: 'Stopped',
+      stopReason: '',
+      stopDetail: '',
+      stopSeverity: 'neutral'
+    };
+
+    state.bots.push(bot);
+    renderBots();
+    logActivity('Bot added from library', `${bot.name} · ${bot.symbolName} · ${spec.labelA} + ${spec.labelB} · ${formatMoney(totalStake, state.currency)}.`);
+    showToast(`Added ${bot.name} — click Start or Edit anytime.`, 'success');
+  }
+
+  async function populateBuilderForm(config, { openAdvancedIfNonDefault = true } = {}) {
+    if (!config) return;
+    const targetMarketCode = config.market || config.symbol || '';
+    if (targetMarketCode && state.symbols.length) {
+      let targetMarket = state.symbols.find((s) => s.symbol === targetMarketCode && s.exchangeOpen)
+        || state.symbols.find((s) => s.symbol === targetMarketCode);
+      if (!targetMarket && targetMarketCode === 'stpRNG') {
+        targetMarket = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen)
+          || state.symbols.find((s) => /step index/i.test(s.name));
+      }
+      if (targetMarket && els.market.value !== targetMarket.symbol) {
+        els.market.value = targetMarket.symbol;
+        await loadMarketContracts(false);
+      }
+    }
+
+    const tradeMode = config.tradeMode || 'hedge';
+    const pairType = config.pairType || config.hedgePair || 'rise_fall';
+    const entryTrigger = config.entryTrigger || 'immediate';
+    const stakeStrategy = config.stakeStrategy || 'fixed';
+
+    els.botName.value = config.name || config.botName || 'Trend scout';
+    els.tradeMode.value = tradeMode;
+    if (els.hedgePair) els.hedgePair.value = pairType;
+    if (els.hedgeCycle) els.hedgeCycle.value = config.hedgeCycle || 'synchronized';
+    if (els.gapLockOffset) els.gapLockOffset.value = String(config.gapLockOffset ?? 0.2);
+    if (els.gapLockMaxTicks) els.gapLockMaxTicks.value = String(config.gapLockMaxTicks ?? 4);
+    if (els.asymmetricStakeToggle) els.asymmetricStakeToggle.checked = Boolean(config.asymmetricStake);
+    els.stake.value = String(config.baseStake ?? config.stake ?? 4);
+    els.stake.dataset.userEdited = 'true';
+    if (els.stakeLegA) els.stakeLegA.value = String(config.stakeLegA ?? config.baseLegAStake ?? config.legAStake ?? 2);
+    if (els.stakeLegB) els.stakeLegB.value = String(config.stakeLegB ?? config.baseLegBStake ?? config.legBStake ?? 2);
+    if (els.minProfitPct) els.minProfitPct.value = String(config.minProfitPct ?? 0.1);
+    if (els.autoOptimizeTicks) els.autoOptimizeTicks.checked = config.autoOptimizeTicks !== false;
+    if (els.batchCount) els.batchCount.value = String(config.batchCount ?? 1);
+    els.tradeLimit.value = String(config.maxTrades ?? 30);
+
+    if (tradeMode === 'single' && config.contractType && state.marketContracts.length) {
+      const match = state.marketContracts.find(
+        (m) => m.supported && m.contract_type === config.contractType && (!config.expiryType || m.expiry_type === config.expiryType)
+      ) || state.marketContracts.find((m) => m.supported && m.contract_type === config.contractType);
+      if (match) els.contractType.value = match.optionKey;
+    }
+
+    if (els.entryTrigger) els.entryTrigger.value = entryTrigger;
+    if (els.stakeStrategy) els.stakeStrategy.value = stakeStrategy;
+    updateAdvancedOptionsUI(false);
+    if (els.triggerParamInput && config.triggerParam != null) els.triggerParamInput.value = String(config.triggerParam);
+    if (els.stakeStepsInput && config.stakeSteps != null) els.stakeStepsInput.value = String(config.stakeSteps);
+    if (els.botMinStakeInput) els.botMinStakeInput.value = Number(config.minStakeLimit) > 0 ? String(config.minStakeLimit) : '';
+    if (els.botMaxStakeInput) els.botMaxStakeInput.value = Number(config.maxStakeLimit) > 0 ? String(config.maxStakeLimit) : '';
+    if (openAdvancedIfNonDefault && els.advancedBotOptions) {
+      if (entryTrigger !== 'immediate' || stakeStrategy !== 'fixed' || Number(config.minStakeLimit) > 0 || Number(config.maxStakeLimit) > 0) {
+        els.advancedBotOptions.open = true;
+      }
+    }
+
+    renderHedgeExpiryChoices();
+    updateTradeTypeFields(true);
+
+    if (config.durationUnit && [...els.durationUnit.options].some((o) => o.value === config.durationUnit && !o.disabled)) {
+      els.durationUnit.value = config.durationUnit;
+      updateDurationConstraints(selectedContractMetadata());
+    }
+    if (config.duration != null) els.duration.value = String(config.duration);
+
+    if (tradeMode === 'hedge' && (pairType === 'higher_lower' || pairType === 'over_under')) {
+      updateHedgeBarrierLabels(pairType);
+      els.hedgeBarrierFields.hidden = false;
+      els.higherBarrierField.hidden = false;
+      els.lowerBarrierField.hidden = false;
+    }
+    if (config.higherBarrier != null && config.higherBarrier !== '') els.higherBarrier.value = String(config.higherBarrier);
+    if (config.higherBarrierTwo != null && config.higherBarrierTwo !== '') els.higherBarrierTwo.value = String(config.higherBarrierTwo);
+    if (config.lowerBarrier != null && config.lowerBarrier !== '') els.lowerBarrier.value = String(config.lowerBarrier);
+    if (config.lowerBarrierTwo != null && config.lowerBarrierTwo !== '') els.lowerBarrierTwo.value = String(config.lowerBarrierTwo);
+    if (config.barrier != null && config.barrier !== '') els.barrier.value = String(config.barrier);
+    if (config.barrierTwo != null && config.barrierTwo !== '') els.barrierTwo.value = String(config.barrierTwo);
+
+    updateBatchRiskHint();
+  }
+
+  async function customizeLibraryBot(tpl) {
+    if (!tpl) return;
+    cancelEditBot();
+    await populateBuilderForm(tpl, { openAdvancedIfNonDefault: true });
+    if (els.botBuilder) {
+      els.botBuilder.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    showToast(`Loaded ${tpl.name} into Bot Builder.`, 'success');
+  }
+
+  async function beginEditBot(bot) {
+    if (!bot || bot.status === 'running' || bot.status === 'reconnecting' || bot.openPositions > 0 || bot.pendingOrders > 0 || bot.pairOpening || bot.starting) {
+      return;
+    }
+    state.editingBotId = bot.id;
+    await populateBuilderForm({ ...bot, market: bot.symbol }, { openAdvancedIfNonDefault: true });
+    if (els.botEditLabel) els.botEditLabel.textContent = `Editing: ${bot.name}`;
+    if (els.botEditBanner) els.botEditBanner.hidden = false;
+    if (els.createBotButton) els.createBotButton.textContent = 'Save bot changes';
+    if (els.botBuilder) {
+      els.botBuilder.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function cancelEditBot() {
+    state.editingBotId = null;
+    if (els.botEditBanner) els.botEditBanner.hidden = true;
+    if (els.botEditLabel) els.botEditLabel.textContent = 'Editing bot';
+    if (els.createBotButton) els.createBotButton.textContent = 'Add bot';
   }
 
   const BUILT_IN_PRESETS = [
@@ -5465,7 +8459,7 @@
         botName: String(cfg.botName || name).slice(0, 32),
         market: String(cfg.market || ''),
         tradeMode: cfg.tradeMode === 'single' ? 'single' : 'hedge',
-        hedgePair: ['rise_fall', 'higher_lower', 'even_odd', 'over_under'].includes(cfg.hedgePair) ? cfg.hedgePair : 'rise_fall',
+        hedgePair: ['rise_fall', 'rise_fall_equal', 'higher_lower', 'even_odd', 'over_under'].includes(cfg.hedgePair) ? cfg.hedgePair : 'rise_fall',
         hedgeCycle: ['synchronized', 'rolling', 'gap_lock'].includes(cfg.hedgeCycle) ? cfg.hedgeCycle : 'synchronized',
         gapLockOffset: Math.max(0.01, Number(cfg.gapLockOffset) || 0.2),
         gapLockMaxTicks: Math.max(1, Math.min(20, Math.floor(Number(cfg.gapLockMaxTicks) || 4))),
@@ -5486,7 +8480,9 @@
         triggerParam: Number.isFinite(Number(cfg.triggerParam)) ? Number(cfg.triggerParam) : 3,
         stakeStrategy: ['fixed', 'paroli', 'smart_recovery'].includes(cfg.stakeStrategy) ? cfg.stakeStrategy : 'fixed',
         stakeSteps: Math.max(1, Math.min(10, Math.floor(Number(cfg.stakeSteps) || 2))),
-        maxTrades: Math.max(1, Math.min(100, Math.floor(Number(cfg.maxTrades) || 20)))
+        minStakeLimit: Math.max(0, Number(cfg.minStakeLimit) || 0),
+        maxStakeLimit: Math.max(0, Number(cfg.maxStakeLimit) || 0),
+        maxTrades: Math.max(1, Math.min(500, Math.floor(Number(cfg.maxTrades) || 20)))
       }
     };
   }
@@ -5562,60 +8558,19 @@
       triggerParam: Number(els.triggerParamInput && els.triggerParamInput.value) || 3,
       stakeStrategy: els.stakeStrategy ? els.stakeStrategy.value : 'fixed',
       stakeSteps: Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2,
+      minStakeLimit: Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0),
+      maxStakeLimit: Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0),
       maxTrades: Number(els.tradeLimit.value) || 10
     };
   }
 
   async function applyPreset(preset) {
     if (!preset || !preset.config) return;
-    const cfg = preset.config;
-
-    if (cfg.market && state.symbols.length) {
-      let targetMarket = state.symbols.find((s) => s.symbol === cfg.market && s.exchangeOpen);
-      if (!targetMarket && cfg.market === 'stpRNG') {
-        targetMarket = state.symbols.find((s) => /step index/i.test(s.name) && s.exchangeOpen);
-      }
-      if (targetMarket && els.market.value !== targetMarket.symbol) {
-        els.market.value = targetMarket.symbol;
-        await loadMarketContracts(false);
-      }
-    }
-
-    els.botName.value = cfg.botName || preset.name;
-    els.tradeMode.value = cfg.tradeMode || 'hedge';
-    if (els.hedgePair) els.hedgePair.value = cfg.hedgePair || 'rise_fall';
-    if (els.hedgeCycle) els.hedgeCycle.value = cfg.hedgeCycle || 'synchronized';
-    if (els.gapLockOffset) els.gapLockOffset.value = String(cfg.gapLockOffset ?? 0.2);
-    if (els.gapLockMaxTicks) els.gapLockMaxTicks.value = String(cfg.gapLockMaxTicks ?? 4);
-    if (els.asymmetricStakeToggle) els.asymmetricStakeToggle.checked = Boolean(cfg.asymmetricStake);
-    els.stake.value = String(cfg.stake ?? 2);
-    els.stake.dataset.userEdited = 'true';
-    if (els.stakeLegA) els.stakeLegA.value = String(cfg.stakeLegA ?? 1);
-    if (els.stakeLegB) els.stakeLegB.value = String(cfg.stakeLegB ?? 1);
-    if (els.minProfitPct) els.minProfitPct.value = String(cfg.minProfitPct ?? 5);
-    if (els.autoOptimizeTicks) els.autoOptimizeTicks.checked = cfg.autoOptimizeTicks !== false;
-    if (els.batchCount) els.batchCount.value = String(cfg.batchCount ?? 1);
-    els.tradeLimit.value = String(cfg.maxTrades ?? 20);
-    if (els.entryTrigger) els.entryTrigger.value = cfg.entryTrigger || 'immediate';
-    if (els.stakeStrategy) els.stakeStrategy.value = cfg.stakeStrategy || 'fixed';
-    updateAdvancedOptionsUI(false);
-    if (els.triggerParamInput && cfg.triggerParam != null) els.triggerParamInput.value = String(cfg.triggerParam);
-    if (els.stakeStepsInput && cfg.stakeSteps != null) els.stakeStepsInput.value = String(cfg.stakeSteps);
-
-    renderHedgeExpiryChoices();
-    updateTradeTypeFields(true);
-
-    if (cfg.durationUnit && [...els.durationUnit.options].some((o) => o.value === cfg.durationUnit && !o.disabled)) {
-      els.durationUnit.value = cfg.durationUnit;
-      updateDurationConstraints(selectedContractMetadata());
-    }
-    if (cfg.duration) els.duration.value = String(cfg.duration);
-    if (cfg.higherBarrier) els.higherBarrier.value = cfg.higherBarrier;
-    if (cfg.lowerBarrier) els.lowerBarrier.value = cfg.lowerBarrier;
-    if (cfg.barrier) els.barrier.value = cfg.barrier;
-    if (cfg.barrierTwo) els.barrierTwo.value = cfg.barrierTwo;
-
-    updateBatchRiskHint();
+    cancelEditBot();
+    await populateBuilderForm(
+      { ...preset.config, botName: preset.config.botName || preset.name },
+      { openAdvancedIfNonDefault: true }
+    );
     showToast(`Loaded preset "${preset.name}".`, 'success');
   }
 
@@ -5713,11 +8668,1520 @@
     }
   }
 
+  function getSymbolLabel(symbol) {
+    if (!symbol) return 'Market';
+    const info = state.symbols.find((item) => item.symbol === symbol)
+      || (state.dt && Array.isArray(state.dt.symbols) ? state.dt.symbols.find((item) => item.symbol === symbol) : null);
+    return (info && info.name) ? info.name : String(symbol);
+  }
+
+  function formatTradeTimestamp(ts) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num <= 0) return '—';
+    const ms = num > 1e12 ? num : num * 1000;
+    try {
+      return new Date(ms).toLocaleString(undefined, {
+        month: 'short',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      });
+    } catch {
+      return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+    }
+  }
+
+  function formatTradeSpot(value, symbol, pipHint = null) {
+    if (value === null || value === undefined || value === '') return '—';
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '—';
+    const stream = symbol ? state.botTickStreams.get(symbol) : null;
+    const pip = Number.isInteger(pipHint)
+      ? pipHint
+      : (stream && Number.isInteger(stream.pipSize)
+        ? stream.pipSize
+        : (symbol && symbol === state.dt.symbol && Number.isInteger(state.dt.pipSize) ? state.dt.pipSize : null));
+    if (pip !== null && pip >= 0 && pip <= 6) {
+      return num.toFixed(pip);
+    }
+    return String(num);
+  }
+
+  function refreshLiveTelemetryViews() {
+    if (state.activePage === 'history') renderTradeHistory();
+    if (state.liveMonitorBotId) renderBotLiveMonitor();
+  }
+
+  async function syncDerivProfitTable(silent = false) {
+    if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
+      if (!silent) showToast('Connect a Deriv account before syncing trade history.', 'error');
+      return;
+    }
+    if (state.historyLoading) return;
+    state.historyLoading = true;
+    const connection = state.socket;
+    if (els.histRefreshButton) {
+      els.histRefreshButton.disabled = true;
+      els.histRefreshButton.textContent = 'Syncing…';
+    }
+    try {
+      const response = await socketRequest({ profit_table: 1, description: 1, limit: 100 });
+      if (state.socket !== connection || !state.connected) return;
+      const transactions = (response && response.profit_table && Array.isArray(response.profit_table.transactions))
+        ? response.profit_table.transactions
+        : [];
+      const curr = state.currency || 'USD';
+      for (const tx of transactions) {
+        const normalized = Strategy.normalizeDerivProfitTableRow(tx);
+        if (!normalized.contractId) continue;
+        normalized.currency = curr;
+        normalized.symbolName = getSymbolLabel(normalized.symbol);
+        const existing = state.closedTradeHistory.get(normalized.contractId);
+        if (existing && existing.fromSession) continue;
+        state.closedTradeHistory.set(normalized.contractId, normalized);
+      }
+      state.historySynced = true;
+      if (!silent) {
+        showToast(`Synced ${transactions.length} closed Deriv trade${transactions.length === 1 ? '' : 's'}.`, 'success');
+      }
+    } catch (error) {
+      if (!silent) showToast(`Could not sync Deriv history: ${error.message}`, 'error');
+      logActivity('History sync warning', error.message, 'error');
+    } finally {
+      state.historyLoading = false;
+      if (els.histRefreshButton) {
+        els.histRefreshButton.disabled = false;
+        els.histRefreshButton.textContent = 'Sync Deriv history';
+      }
+      renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+    }
+  }
+
+  function buildLedgerTradeFromRecord(id, record, curr = state.currency || 'USD') {
+    const bot = record.botId ? state.bots.find((item) => item.id === record.botId) : null;
+    const progress = getContractProgress(record);
+    const currentSpot = toFiniteNum(record.currentSpot) ?? (record.symbol === state.dt.symbol ? toFiniteNum(state.dt.lastPrice) : null);
+    return {
+      contractId: String(id),
+      source: record.botId ? 'bot' : 'manual',
+      sourceLabel: record.botId ? (bot ? bot.name : 'Bot') : (record.existing ? 'Deriv Open' : 'Manual'),
+      botId: record.botId || null,
+      botName: bot ? bot.name : '',
+      symbol: record.symbol || '',
+      symbolName: record.symbolName || getSymbolLabel(record.symbol),
+      contractType: record.contractType || 'Contract',
+      entryPrice: record.entryPrice ?? null,
+      entrySpot: record.entryPrice ?? null,
+      exitPrice: record.exitPrice ?? null,
+      exitSpot: record.exitPrice ?? null,
+      currentSpot,
+      barrier: record.barrier || '',
+      highBarrier: record.highBarrier || '',
+      lowBarrier: record.lowBarrier || record.barrierTwo || '',
+      dateStart: record.dateStart ?? null,
+      dateExpiry: record.dateExpiry ?? record.expiry ?? null,
+      entryEpoch: record.entryEpoch ?? record.dateStart ?? null,
+      exitEpoch: record.exitEpoch ?? null,
+      tickCount: record.tickCount ?? null,
+      tickStream: Array.isArray(record.tickStream)
+        ? record.tickStream.map((pt) => ({ ...pt }))
+        : [],
+      duration: record.duration ?? null,
+      durationUnit: record.durationUnit || '',
+      longcode: record.longcode || '',
+      buyPrice: record.buyPrice ?? record.stake ?? 0,
+      stake: record.buyPrice ?? record.stake ?? 0,
+      sellPrice: record.bidPrice ?? null,
+      payout: record.payout ?? 0,
+      profit: record.profit ?? 0,
+      purchaseTime: record.dateStart || record.entryEpoch || Math.floor(Date.now() / 1000),
+      sellTime: record.exitEpoch || 0,
+      status: record.settled ? normalizeContractStatus(record) : 'open',
+      settled: Boolean(record.settled),
+      fromSession: true,
+      progressText: progress.text,
+      progressPct: progress.pct,
+      isValidToSell: Boolean(record.isValidToSell),
+      selling: Boolean(record.selling),
+      bidPrice: record.bidPrice ?? null,
+      currency: curr,
+      pipSize: record.pipSize
+    };
+  }
+
+  function getLedgerTradeById(contractId) {
+    const id = String(contractId || '');
+    if (!id) return null;
+    const live = state.contracts.get(id);
+    if (live && !live.settled) return buildLedgerTradeFromRecord(id, live);
+    return state.closedTradeHistory.get(id) || null;
+  }
+
+  function getAllLedgerTrades() {
+    const curr = state.currency || 'USD';
+    const liveTrades = [];
+    for (const [id, record] of state.contracts.entries()) {
+      if (!record || record.settled) continue;
+      liveTrades.push(buildLedgerTradeFromRecord(id, record, curr));
+    }
+    return [...liveTrades, ...state.closedTradeHistory.values()];
+  }
+
+  function renderTradeHistory() {
+    if (!els.historySection) return;
+    const allTrades = getAllLedgerTrades();
+    const liveCount = allTrades.filter((t) => !t.settled).length;
+    const closedCount = allTrades.length - liveCount;
+
+    if (els.histAllCount) els.histAllCount.textContent = String(allTrades.length);
+    if (els.histLiveCount) els.histLiveCount.textContent = String(liveCount);
+    if (els.histClosedCount) els.histClosedCount.textContent = String(closedCount);
+
+    if (els.histSubtabs) {
+      for (const btn of els.histSubtabs.querySelectorAll('[data-hist-tab]')) {
+        const active = (btn.dataset.histTab || 'all') === state.historyFilters.tab;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+    }
+
+    if (els.histSourceFilter) {
+      const currentSource = state.historyFilters.source || 'all';
+      const botOptions = new Map();
+      for (const bot of state.bots) {
+        if (bot && bot.id) botOptions.set(bot.id, bot.name || 'Bot');
+      }
+      for (const trade of allTrades) {
+        if (trade && trade.botId && !botOptions.has(trade.botId)) {
+          botOptions.set(trade.botId, trade.botName || trade.sourceLabel || 'Bot');
+        }
+      }
+      const nextOptions = [
+        new Option('All sources', 'all'),
+        new Option('Manual only', 'manual'),
+        new Option('All bots', 'bots')
+      ];
+      for (const [botId, botName] of botOptions.entries()) {
+        nextOptions.push(new Option(`Bot: ${botName}`, `bot:${botId}`));
+      }
+      els.histSourceFilter.replaceChildren(...nextOptions);
+      const hasCurrent = nextOptions.some((opt) => opt.value === currentSource);
+      state.historyFilters.source = hasCurrent ? currentSource : 'all';
+      els.histSourceFilter.value = state.historyFilters.source;
+    }
+
+    const curr = state.currency || 'USD';
+    const filtered = Strategy.filterTradeHistory(allTrades, state.historyFilters);
+    const stats = Strategy.computeTradeHistoryStats(filtered, curr);
+
+    if (els.histBalance) {
+      els.histBalance.textContent = state.connected && state.balance !== null ? formatMoney(state.balance, curr) : '—';
+    }
+    if (els.histFloatingPnl) {
+      els.histFloatingPnl.textContent = stats.openCount > 0 ? formatMoney(stats.floatingPnl, curr, true) : formatMoney(0, curr);
+      els.histFloatingPnl.classList.toggle('positive', stats.openCount > 0 && stats.floatingPnl > 0);
+      els.histFloatingPnl.classList.toggle('negative', stats.openCount > 0 && stats.floatingPnl < 0);
+    }
+    if (els.histRealizedPnl) {
+      els.histRealizedPnl.textContent = stats.closedCount > 0 ? formatMoney(stats.realizedPnl, curr, true) : formatMoney(0, curr);
+      els.histRealizedPnl.classList.toggle('positive', stats.closedCount > 0 && stats.realizedPnl > 0);
+      els.histRealizedPnl.classList.toggle('negative', stats.closedCount > 0 && stats.realizedPnl < 0);
+    }
+    if (els.histWinRate) {
+      els.histWinRate.textContent = stats.closedCount > 0 ? `${stats.winRatePct.toFixed(1)}%` : '—';
+    }
+    if (els.histWlSub) {
+      els.histWlSub.textContent = `${stats.wins}W · ${stats.losses}L${stats.breakeven ? ` · ${stats.breakeven}BE` : ''}`;
+    }
+    if (els.histProfitFactor) {
+      els.histProfitFactor.textContent = stats.closedCount === 0
+        ? '—'
+        : (stats.profitFactor === Infinity ? '∞' : stats.profitFactor.toFixed(2));
+      els.histProfitFactor.classList.toggle('positive', stats.closedCount > 0 && (stats.profitFactor === Infinity || stats.profitFactor >= 1));
+      els.histProfitFactor.classList.toggle('negative', stats.closedCount > 0 && stats.profitFactor < 1 && stats.grossLoss > 0);
+    }
+    if (els.histVolumeSub) {
+      els.histVolumeSub.textContent = `${formatMoney(stats.totalStake, curr)} staked`;
+    }
+
+    if (els.histTableBody && els.histTable && els.histEmpty) {
+      els.histTableBody.replaceChildren();
+      if (!filtered.length) {
+        els.histTable.hidden = true;
+        els.histEmpty.hidden = false;
+        els.histEmpty.textContent = allTrades.length > 0
+          ? 'No trades match the selected filters.'
+          : 'No trades recorded yet. Connect your Deriv account to load history or start trading.';
+      } else {
+        els.histTable.hidden = false;
+        els.histEmpty.hidden = true;
+        for (const t of filtered) {
+          const tr = document.createElement('tr');
+          tr.className = !t.settled ? 'is-live is-clickable' : 'is-clickable';
+          tr.addEventListener('click', (event) => {
+            if (event.target && event.target.closest('button')) return;
+            openTradeDetailModal(t);
+          });
+
+          const tdTime = document.createElement('td');
+          const timeWrap = document.createElement('div');
+          timeWrap.className = 'hist-time-cell';
+          const timeMain = document.createElement('span');
+          timeMain.className = 'hist-time-main';
+          timeMain.textContent = formatTradeTimestamp(t.settled ? (t.sellTime || t.purchaseTime) : t.purchaseTime);
+          const idSub = document.createElement('span');
+          idSub.className = 'hist-id-sub';
+          idSub.textContent = `#${t.contractId || '—'}`;
+          timeWrap.append(timeMain, idSub);
+          tdTime.append(timeWrap);
+
+          const tdSource = document.createElement('td');
+          const matchingBot = t.botId ? state.bots.find((b) => b.id === t.botId) : null;
+          if (matchingBot) {
+            const srcBtn = document.createElement('button');
+            srcBtn.type = 'button';
+            srcBtn.className = 'hist-source-btn';
+            srcBtn.textContent = matchingBot.name || t.sourceLabel || 'Bot';
+            srcBtn.addEventListener('click', () => openBotLiveMonitor(matchingBot.id));
+            tdSource.append(srcBtn);
+          } else {
+            const srcPill = document.createElement('span');
+            srcPill.className = 'hist-source-pill';
+            srcPill.textContent = t.sourceLabel || (t.source === 'manual' ? 'Manual' : 'Deriv Account');
+            tdSource.append(srcPill);
+          }
+
+          const tdSymbol = document.createElement('td');
+          tdSymbol.textContent = t.symbolName || getSymbolLabel(t.symbol) || t.symbol || '—';
+
+          const tdType = document.createElement('td');
+          const typePill = document.createElement('span');
+          typePill.className = 'hist-source-pill';
+          typePill.textContent = CONTRACT_NAMES[t.contractType] || t.contractType || '—';
+          tdType.append(typePill);
+
+          const tdSpots = document.createElement('td');
+          const entryStr = formatTradeSpot(t.entryPrice ?? t.entrySpot, t.symbol, t.pipSize);
+          const exitOrSpot = t.settled ? (t.exitPrice ?? t.exitSpot ?? t.currentSpot) : (t.currentSpot ?? t.exitPrice);
+          const exitStr = formatTradeSpot(exitOrSpot, t.symbol, t.pipSize);
+          const barrierNote = t.barrier ? ` (${t.barrier})` : '';
+          tdSpots.textContent = (entryStr === '—' && exitStr === '—')
+            ? (t.barrier ? `Barrier ${t.barrier}` : '—')
+            : `${entryStr} → ${exitStr}${barrierNote}`;
+
+          const tdStake = document.createElement('td');
+          tdStake.textContent = formatMoney(t.buyPrice ?? t.stake ?? 0, curr);
+
+          const tdPayout = document.createElement('td');
+          const payoutVal = toFiniteNum(t.payout);
+          const sellVal = toFiniteNum(t.sellPrice);
+          tdPayout.textContent = payoutVal !== null && payoutVal > 0
+            ? formatMoney(payoutVal, curr)
+            : (sellVal !== null && sellVal > 0 ? formatMoney(sellVal, curr) : '—');
+
+          const tdStatus = document.createElement('td');
+          const statusPill = document.createElement('span');
+          if (!t.settled) {
+            statusPill.className = 'hist-status-pill is-open';
+            statusPill.textContent = t.progressText || 'Open';
+            tdStatus.append(statusPill);
+            if (t.isValidToSell) {
+              const sellBtn = document.createElement('button');
+              sellBtn.type = 'button';
+              sellBtn.className = 'dt-sell-early-btn';
+              if (t.selling) {
+                sellBtn.disabled = true;
+                sellBtn.textContent = 'Selling…';
+              } else {
+                sellBtn.textContent = t.bidPrice != null ? `Sell ${formatMoney(t.bidPrice, curr)}` : 'Sell';
+              }
+              sellBtn.addEventListener('click', () => sellContractEarly(t.contractId, sellBtn));
+              tdStatus.append(document.createTextNode(' '), sellBtn);
+            }
+          } else {
+            const st = t.status === 'won' ? 'won' : (t.status === 'lost' ? 'lost' : 'sold');
+            statusPill.className = `hist-status-pill is-${st}`;
+            statusPill.textContent = st === 'won' ? 'Won' : (st === 'lost' ? 'Lost' : 'Sold');
+            tdStatus.append(statusPill);
+          }
+
+          const tdProfit = document.createElement('td');
+          const profitVal = toFiniteNum(t.profit) ?? 0;
+          if (profitVal > 0) tdProfit.className = 'positive';
+          else if (profitVal < 0) tdProfit.className = 'negative';
+          tdProfit.textContent = formatMoney(profitVal, curr, true);
+
+          tr.append(tdTime, tdSource, tdSymbol, tdType, tdSpots, tdStake, tdPayout, tdStatus, tdProfit);
+          els.histTableBody.append(tr);
+        }
+      }
+    }
+
+    if (els.histFootSummary) {
+      els.histFootSummary.textContent = `Showing ${filtered.length} trade${filtered.length === 1 ? '' : 's'} (${stats.openCount} open · ${stats.closedCount} closed)`;
+    }
+    if (els.histFootStake) els.histFootStake.textContent = formatMoney(stats.totalStake, curr);
+    if (els.histFootPayout) els.histFootPayout.textContent = formatMoney(stats.totalPayout, curr);
+    if (els.histFootGross) {
+      els.histFootGross.textContent = `${formatMoney(stats.grossProfit, curr, true)} / -${formatMoney(stats.grossLoss, curr)}`;
+    }
+    if (els.histFootNet) {
+      els.histFootNet.textContent = formatMoney(stats.netPnl, curr, true);
+      els.histFootNet.classList.toggle('positive', stats.netPnl > 0);
+      els.histFootNet.classList.toggle('negative', stats.netPnl < 0);
+    }
+  }
+
+  function exportTradeHistoryCsv() {
+    const filtered = Strategy.filterTradeHistory(getAllLedgerTrades(), state.historyFilters);
+    if (!filtered.length) {
+      showToast('No trades to export for the current filters.', 'error');
+      return;
+    }
+    const csvText = Strategy.formatTradesCsv(filtered);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `orbit-trades-history-${dateStamp}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported ${filtered.length} trade${filtered.length === 1 ? '' : 's'} to CSV.`, 'success');
+  }
+
+  function renderBotEquitySparkline(canvas, points) {
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(240, Math.round(rect.width || canvas.clientWidth || 640));
+    const cssH = Math.max(120, Math.round(rect.height || canvas.clientHeight || 150));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const series = Array.isArray(points) && points.length
+      ? points.map((pt) => Number(pt && pt.pnl) || 0)
+      : [0];
+    if (series.length === 1) series.push(series[0]);
+
+    const minVal = Math.min(0, ...series);
+    const maxVal = Math.max(0, ...series);
+    const span = Math.max(0.5, maxVal - minVal);
+    const padX = 14;
+    const padY = 16;
+    const plotW = Math.max(20, cssW - padX * 2);
+    const plotH = Math.max(20, cssH - padY * 2);
+
+    const yFor = (val) => padY + ((maxVal - val) / span) * plotH;
+    const xFor = (idx) => padX + (idx / Math.max(1, series.length - 1)) * plotW;
+
+    const zeroY = yFor(0);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#cbd5d5';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padX, zeroY);
+    ctx.lineTo(cssW - padX, zeroY);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#7c878c';
+    ctx.font = '600 10px "DM Mono", monospace';
+    ctx.fillText('$0', padX + 2, Math.max(11, zeroY - 4));
+    ctx.restore();
+
+    const latest = series[series.length - 1];
+    const strokeColor = latest >= 0 ? '#0a7c5f' : '#d83f48';
+    const coords = series.map((val, idx) => ({ x: xFor(idx), y: yFor(val) }));
+
+    const grad = ctx.createLinearGradient(0, padY, 0, cssH - padY);
+    if (latest >= 0) {
+      grad.addColorStop(0, 'rgba(10, 124, 95, 0.24)');
+      grad.addColorStop(1, 'rgba(10, 124, 95, 0.02)');
+    } else {
+      grad.addColorStop(0, 'rgba(216, 63, 72, 0.04)');
+      grad.addColorStop(1, 'rgba(216, 63, 72, 0.24)');
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(coords[0].x, zeroY);
+    for (let i = 0; i < coords.length; i += 1) {
+      ctx.lineTo(coords[i].x, coords[i].y);
+    }
+    ctx.lineTo(coords[coords.length - 1].x, zeroY);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(coords[0].x, coords[0].y);
+    for (let i = 1; i < coords.length; i += 1) {
+      ctx.lineTo(coords[i].x, coords[i].y);
+    }
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2.25;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    const lastPt = coords[coords.length - 1];
+    ctx.beginPath();
+    ctx.arc(lastPt.x, lastPt.y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = latest >= 0 ? 'rgba(10, 124, 95, 0.22)' : 'rgba(216, 63, 72, 0.22)';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(lastPt.x, lastPt.y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = strokeColor;
+    ctx.fill();
+  }
+
+  const hydratingTradeIds = new Set();
+
+  function setBotLiveChartTab(tab) {
+    state.blmChartTab = tab === 'equity' ? 'equity' : 'price';
+    const isPrice = state.blmChartTab === 'price';
+    if (els.blmTabPrice) {
+      els.blmTabPrice.classList.toggle('is-active', isPrice);
+      els.blmTabPrice.setAttribute('aria-selected', isPrice ? 'true' : 'false');
+    }
+    if (els.blmTabEquity) {
+      els.blmTabEquity.classList.toggle('is-active', !isPrice);
+      els.blmTabEquity.setAttribute('aria-selected', !isPrice ? 'true' : 'false');
+    }
+    if (els.blmPriceStage) els.blmPriceStage.hidden = !isPrice;
+    if (els.blmEquityStage) els.blmEquityStage.hidden = isPrice;
+    window.requestAnimationFrame(() => {
+      if (isPrice && botLiveChart) {
+        botLiveChart.resize();
+        const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+        if (bot) syncBotLiveChartOverlays(bot);
+      } else if (!isPrice) {
+        renderBotLiveMonitor();
+      }
+    });
+  }
+
+  function buildBotRunLogPayload(bot) {
+    const curr = state.currency || 'USD';
+    const allBotTrades = [...state.closedTradeHistory.values()]
+      .filter((t) => t && t.botId === bot.id)
+      .sort((a, b) => (Number(a.purchaseTime || a.sellTime || 0) - Number(b.purchaseTime || b.sellTime || 0)));
+
+    const runNumber = bot.activeRunNumber || bot.runCount || 1;
+    let runTrades = bot.activeRunNumber > 0
+      ? allBotTrades.filter((t) => t.runNumber === bot.activeRunNumber)
+      : allBotTrades;
+    if (runTrades.length === 0 && allBotTrades.length > 0) {
+      runTrades = allBotTrades;
+    }
+
+    let wins = 0;
+    let losses = 0;
+    let netPnl = 0;
+    let peakPnl = 0;
+    for (const t of runTrades) {
+      const profit = toFiniteNum(t.profit) ?? 0;
+      netPnl = Strategy.roundCurrency(netPnl + profit, curr);
+      peakPnl = Math.max(peakPnl, netPnl);
+      if (t.status === 'won' || (t.status !== 'lost' && profit > 0)) {
+        wins += 1;
+      } else if (t.status === 'lost' || profit < 0) {
+        losses += 1;
+      }
+    }
+    const tradesCount = runTrades.length;
+    const totalDecided = wins + losses;
+    const winRatePct = totalDecided > 0 ? (wins / totalDecided) * 100 : 0;
+
+    return {
+      exportedAt: new Date().toISOString(),
+      account: {
+        id: state.connectedAccountId || (state.account && getAccountId(state.account)) || '',
+        type: state.account ? getAccountType(state.account) : '',
+        currency: curr
+      },
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        symbol: bot.symbol,
+        symbolName: bot.symbolName,
+        tradeMode: bot.tradeMode,
+        pairType: bot.pairType,
+        contractType: bot.contractType,
+        hedgeContractType: bot.hedgeContractType || (bot.tradeMode === 'hedge' && !String(bot.contractType || '').includes('+') ? (bot.contractTypeB || (bot.pairContracts && bot.pairContracts.B) || '') : ''),
+        duration: bot.duration,
+        durationUnit: bot.durationUnit,
+        barrier: bot.barrier || '',
+        higherBarrier: bot.higherBarrier || '',
+        lowerBarrier: bot.lowerBarrier || '',
+        higherBarrierTwo: bot.higherBarrierTwo || '',
+        lowerBarrierTwo: bot.lowerBarrierTwo || '',
+        batchCount: bot.batchCount || 1,
+        autoOptimizeTicks: Boolean(bot.autoOptimizeTicks),
+        entryTrigger: bot.entryTrigger || 'immediate',
+        triggerParam: bot.triggerParam,
+        hedgeCycle: bot.hedgeCycle || 'synchronized',
+        stakeStrategy: bot.stakeStrategy || 'fixed',
+        stakeSteps: bot.stakeSteps,
+        baseStake: bot.baseStake,
+        activeStake: bot.stake,
+        minStakeLimit: bot.minStakeLimit || 0,
+        maxStakeLimit: bot.maxStakeLimit || 0,
+        maxTrades: bot.maxTrades || 0,
+        status: bot.status,
+        stopReason: bot.stopReason || '',
+        stopDetail: bot.stopDetail || ''
+      },
+      run: {
+        runNumber,
+        totalRuns: bot.runCount || 1,
+        startedAt: bot.runStartedAt || null,
+        endedAt: bot.runEndedAt || (bot.status === 'stopped' ? Date.now() : null),
+        tradesCount,
+        wins,
+        losses,
+        winRatePct,
+        netPnl,
+        peakPnl,
+        startingStake: bot.runStartingStake || bot.baseStake || bot.stake,
+        finalStake: bot.stake,
+        lifetimeTrades: bot.trades || allBotTrades.length,
+        lifetimeWins: bot.wins || 0,
+        lifetimeLosses: bot.losses || 0,
+        lifetimePnl: bot.realizedPnl || 0
+      },
+      riskControls: {
+        lossLimit: state.lossLimit,
+        maxPositions: state.maxPositions,
+        minStakeLimit: state.minStakeLimit || 0,
+        maxStakeLimit: state.maxStakeLimit || 0,
+        takeProfit: state.takeProfit || 0,
+        trailingStop: state.trailingStop || 0,
+        maxConsecutiveLosses: state.maxConsecutiveLosses || 0
+      },
+      trades: runTrades.map((t, idx) => ({
+        index: idx + 1,
+        contractId: t.contractId || '',
+        leg: t.leg ?? null,
+        contractType: t.contractType || '',
+        symbol: t.symbol || bot.symbol || '',
+        duration: t.duration ?? null,
+        durationUnit: t.durationUnit || '',
+        stake: t.stake ?? t.buyPrice ?? 0,
+        payout: t.payout ?? 0,
+        profit: t.profit ?? 0,
+        status: t.status || '',
+        entrySpot: t.entrySpot ?? t.entryPrice ?? null,
+        exitSpot: t.exitSpot ?? t.exitPrice ?? t.currentSpot ?? null,
+        purchaseTime: t.purchaseTime ?? t.dateStart ?? null,
+        sellTime: t.sellTime ?? t.exitEpoch ?? null,
+        longcode: t.longcode || ''
+      }))
+    };
+  }
+
+  async function refreshLogFolderLabel() {
+    if (!els.blmFolderLabel) return;
+    if (!LogSaver || !LogSaver.supportsDirectoryPicker()) {
+      els.blmFolderLabel.textContent = 'Saves to device Downloads';
+      if (els.blmFolderBtn) els.blmFolderBtn.hidden = true;
+      return;
+    }
+    if (els.blmFolderBtn) els.blmFolderBtn.hidden = false;
+    try {
+      const folderName = await LogSaver.getSavedFolderName();
+      els.blmFolderLabel.textContent = folderName
+        ? `Default folder: ${folderName}`
+        : 'Default folder: Pick on first save';
+    } catch {
+      els.blmFolderLabel.textContent = 'Default folder: Pick on first save';
+    }
+  }
+
+  async function handleChangeLogFolder() {
+    if (!LogSaver || !LogSaver.supportsDirectoryPicker()) return;
+    try {
+      const picked = await LogSaver.pickDefaultFolder();
+      await refreshLogFolderLabel();
+      showToast(`Default log folder set to "${picked.folderName}".`, 'success');
+      logActivity('Log folder updated', `Bot run logs will save to "${picked.folderName}".`);
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      showToast((error && error.message) || 'Could not select folder.', 'error');
+    }
+  }
+
+  async function handleSaveBotRunLog(bot, { formatOverride } = {}) {
+    if (!bot || !LogSaver || state.blmSavingLog) return;
+    state.blmSavingLog = true;
+    const syncSaveLogButtons = (saving) => {
+      if (els.blmSaveLogBtn) {
+        els.blmSaveLogBtn.disabled = saving || !LogSaver;
+        els.blmSaveLogBtn.textContent = saving ? 'Saving…' : 'Save run log';
+      }
+      if (els.botList) {
+        for (const btn of els.botList.querySelectorAll('.bot-save-log-btn')) {
+          btn.disabled = saving || !LogSaver;
+          btn.textContent = saving ? 'Saving…' : 'Save log';
+        }
+      }
+    };
+    syncSaveLogButtons(true);
+    try {
+      const format = formatOverride || (els.blmLogFormat && els.blmLogFormat.value) || 'txt';
+      const payload = buildBotRunLogPayload(bot);
+      const result = await LogSaver.saveBotRunLog(payload, { format });
+      if (result && result.cancelled) return;
+      if (result && result.saved) {
+        await refreshLogFolderLabel();
+        const msg = result.mode === 'folder'
+          ? `Saved ${result.filename} to "${result.folderName}".`
+          : `Downloaded ${result.filename} to Downloads.`;
+        showToast(msg, 'success');
+        logActivity('Run log saved', msg);
+      }
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      showToast((error && error.message) || 'Could not save bot run log.', 'error');
+    } finally {
+      state.blmSavingLog = false;
+      syncSaveLogButtons(false);
+    }
+  }
+
+  function setBotLiveFullscreen(nextFullscreen) {
+    state.blmFullscreen = Boolean(nextFullscreen);
+    if (els.botLiveModal) {
+      els.botLiveModal.classList.toggle('is-fullscreen', state.blmFullscreen);
+    }
+    if (els.blmFullscreenBtn) {
+      els.blmFullscreenBtn.setAttribute('aria-pressed', String(state.blmFullscreen));
+      els.blmFullscreenBtn.textContent = state.blmFullscreen ? '⤡ Exit fullscreen' : '⤢ Fullscreen';
+    }
+    window.requestAnimationFrame(() => {
+      if (botLiveChart && state.blmChartTab === 'price' && !state.blmCollapsed && els.botLiveModal && !els.botLiveModal.hidden) {
+        botLiveChart.resize();
+      }
+      renderBotLiveMonitor();
+    });
+  }
+
+  function setBotLiveCollapsed(nextCollapsed) {
+    state.blmCollapsed = Boolean(nextCollapsed);
+    if (state.blmCollapsed) {
+      if (state.blmFullscreen) {
+        state.blmFullscreen = false;
+        if (els.botLiveModal) els.botLiveModal.classList.remove('is-fullscreen');
+        if (els.blmFullscreenBtn) {
+          els.blmFullscreenBtn.setAttribute('aria-pressed', 'false');
+          els.blmFullscreenBtn.textContent = '⤢ Fullscreen';
+        }
+      }
+      if (els.botLiveModal) els.botLiveModal.hidden = true;
+      if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = !state.liveMonitorBotId;
+      renderBotLiveMonitor();
+    } else {
+      if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
+      if (state.liveMonitorBotId && els.botLiveModal) {
+        els.botLiveModal.hidden = false;
+        renderBotLiveMonitor();
+        window.requestAnimationFrame(() => {
+          if (botLiveChart && state.blmChartTab === 'price') botLiveChart.resize();
+          renderBotLiveMonitor();
+        });
+      }
+    }
+  }
+
+  function openBotLiveMonitor(botId) {
+    const bot = state.bots.find((item) => item.id === botId);
+    if (!bot || !els.botLiveModal) return;
+    state.liveMonitorBotId = bot.id;
+    state.blmCollapsed = false;
+    if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
+    els.botLiveModal.hidden = false;
+    setBotLiveChartTab(state.blmChartTab || 'price');
+    renderBotLiveMonitor();
+    subscribeBotLiveChartFeed(bot.symbol);
+    refreshLogFolderLabel().catch(() => {});
+    window.requestAnimationFrame(() => {
+      if (botLiveChart && state.blmChartTab === 'price') botLiveChart.resize();
+      if (els.blmCloseBtn) els.blmCloseBtn.focus();
+    });
+  }
+
+  function closeBotLiveMonitor() {
+    state.blmFeedSeq += 1;
+    forgetBotLiveChartFeed();
+    state.blmFeedSymbol = '';
+    state.blmLastPrice = null;
+    state.liveMonitorBotId = null;
+    state.blmFullscreen = false;
+    state.blmCollapsed = false;
+    if (els.botLiveModal) {
+      els.botLiveModal.classList.remove('is-fullscreen');
+      els.botLiveModal.hidden = true;
+    }
+    if (els.blmFullscreenBtn) {
+      els.blmFullscreenBtn.setAttribute('aria-pressed', 'false');
+      els.blmFullscreenBtn.textContent = '⤢ Fullscreen';
+    }
+    if (els.blmCollapsedBar) els.blmCollapsedBar.hidden = true;
+  }
+
+  function renderBotLiveMonitor() {
+    if (!state.liveMonitorBotId) return;
+    if ((!els.botLiveModal || els.botLiveModal.hidden) && !state.blmCollapsed) return;
+    const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+    if (!bot) {
+      closeBotLiveMonitor();
+      return;
+    }
+
+    const curr = state.currency || 'USD';
+    const openContracts = [];
+    let floatingPnl = 0;
+    for (const [id, record] of state.contracts.entries()) {
+      if (!record || record.settled || record.botId !== bot.id) continue;
+      openContracts.push({ id: String(id), record });
+      floatingPnl += Number(record.profit) || 0;
+    }
+    floatingPnl = Strategy.roundCurrency(floatingPnl, curr);
+    const realizedPnl = Strategy.roundCurrency(bot.realizedPnl || 0, curr);
+    const netPnl = Strategy.roundCurrency(realizedPnl + floatingPnl, curr);
+
+    const closedTrades = [...state.closedTradeHistory.values()]
+      .filter((t) => t && t.botId === bot.id)
+      .sort((a, b) => (Number(b.sellTime || b.purchaseTime || 0) - Number(a.sellTime || a.purchaseTime || 0)));
+
+    const totalClosed = (bot.wins || 0) + (bot.losses || 0);
+    const winRatePct = totalClosed > 0 ? ((bot.wins || 0) / totalClosed) * 100 : 0;
+
+    const isActiveOrReconnecting = bot.status === 'running' || bot.status === 'reconnecting';
+    const statusLabel = bot.status === 'running'
+      ? 'Running'
+      : bot.status === 'reconnecting'
+        ? 'Reconnecting…'
+        : (bot.status === 'paused' ? 'Paused' : 'Stopped');
+    const settling = !isActiveOrReconnecting && (bot.pendingOrders > 0 || bot.pairOpening || bot.openPositions > 0);
+    const runTrades = bot.runTrades || 0;
+
+    if (els.blmMiniStatusPill) {
+      els.blmMiniStatusPill.className = `blm-status-pill ${isActiveOrReconnecting ? 'is-running' : 'is-stopped'}`;
+      els.blmMiniStatusPill.textContent = statusLabel;
+    }
+    if (els.blmMiniTitle) els.blmMiniTitle.textContent = bot.name;
+    if (els.blmMiniPnl) {
+      els.blmMiniPnl.textContent = formatMoney(netPnl, curr, true);
+      els.blmMiniPnl.classList.toggle('is-pos', netPnl > 0);
+      els.blmMiniPnl.classList.toggle('is-neg', netPnl < 0);
+    }
+    if (els.blmMiniTrades) {
+      els.blmMiniTrades.textContent = `${runTrades} / ${bot.maxTrades || 0} trades`;
+    }
+    if (els.blmMiniToggleBtn) {
+      if (settling) {
+        els.blmMiniToggleBtn.textContent = 'Settling…';
+        els.blmMiniToggleBtn.disabled = true;
+      } else if (!isActiveOrReconnecting && bot.starting) {
+        els.blmMiniToggleBtn.textContent = 'Starting…';
+        els.blmMiniToggleBtn.disabled = true;
+      } else if (isActiveOrReconnecting) {
+        els.blmMiniToggleBtn.textContent = 'Stop';
+        els.blmMiniToggleBtn.disabled = false;
+      } else {
+        els.blmMiniToggleBtn.textContent = 'Start';
+        els.blmMiniToggleBtn.disabled = !state.connected || !state.sessionReady || state.riskLocked || !state.currency;
+      }
+    }
+
+    if (state.blmCollapsed || !els.botLiveModal || els.botLiveModal.hidden) return;
+
+    if (els.blmStatusPill) {
+      els.blmStatusPill.className = `blm-status-pill ${isActiveOrReconnecting ? 'is-running' : 'is-stopped'}`;
+      els.blmStatusPill.textContent = statusLabel;
+    }
+    if (els.blmTitle) els.blmTitle.textContent = bot.name;
+    if (els.blmSubtitle) {
+      const modeLabel = bot.tradeMode === 'hedge'
+        ? (bot.pairLabels ? `${bot.pairLabels.A} + ${bot.pairLabels.B}` : 'Dual-Leg')
+        : (CONTRACT_NAMES[bot.contractType] || bot.contractType);
+      els.blmSubtitle.textContent = `${bot.symbolName || bot.symbol} · ${modeLabel} · ${bot.duration}${bot.durationUnit}`;
+    }
+
+    if (els.blmToggleBtn) {
+      if (settling) {
+        els.blmToggleBtn.textContent = 'Settling…';
+        els.blmToggleBtn.disabled = true;
+      } else if (!isActiveOrReconnecting && bot.starting) {
+        els.blmToggleBtn.textContent = 'Starting…';
+        els.blmToggleBtn.disabled = true;
+      } else if (isActiveOrReconnecting) {
+        els.blmToggleBtn.textContent = 'Stop bot';
+        els.blmToggleBtn.disabled = false;
+      } else {
+        els.blmToggleBtn.textContent = 'Start bot';
+        els.blmToggleBtn.disabled = !state.connected || !state.sessionReady || state.riskLocked || !state.currency;
+      }
+      els.blmToggleBtn.classList.toggle('button-danger', isActiveOrReconnecting);
+      els.blmToggleBtn.classList.toggle('button-dark', !isActiveOrReconnecting);
+    }
+
+    if (els.blmSaveLogBtn) {
+      const highlightSave = bot.status === 'stopped' && (bot.trades > 0 || bot.runCount > 0);
+      els.blmSaveLogBtn.classList.toggle('blm-save-log-highlight', highlightSave);
+      if (!state.blmSavingLog) {
+        els.blmSaveLogBtn.disabled = !LogSaver;
+      }
+    }
+
+    if (isActiveOrReconnecting) {
+      if (els.blmLiveBanner) els.blmLiveBanner.className = 'blm-live-banner is-running';
+      if (els.blmLiveDot) els.blmLiveDot.className = 'blm-live-dot is-running';
+      if (els.blmLiveStatus) {
+        els.blmLiveStatus.textContent = bot.liveStatusText || (bot.status === 'reconnecting' ? 'Reconnecting…' : 'Running — monitoring open positions');
+      }
+      if (els.blmStopDetail) {
+        els.blmStopDetail.hidden = true;
+        els.blmStopDetail.textContent = '';
+      }
+      if (els.blmUnlockBtn) els.blmUnlockBtn.hidden = true;
+    } else {
+      const sev = ['error', 'warning', 'success'].includes(bot.stopSeverity)
+        ? bot.stopSeverity
+        : (state.riskLocked ? 'error' : '');
+      if (els.blmLiveBanner) {
+        els.blmLiveBanner.className = sev ? `blm-live-banner is-${sev}` : 'blm-live-banner';
+      }
+      if (els.blmLiveDot) els.blmLiveDot.className = 'blm-live-dot';
+      if (els.blmLiveStatus) {
+        els.blmLiveStatus.textContent = bot.stopReason || bot.liveStatusText || 'Stopped';
+      }
+      const detailText = bot.stopDetail || (state.riskLocked ? getSessionRiskLockDetail() : '');
+      if (els.blmStopDetail) {
+        els.blmStopDetail.hidden = !detailText;
+        els.blmStopDetail.textContent = detailText;
+      }
+      if (els.blmUnlockBtn) {
+        els.blmUnlockBtn.hidden = !state.riskLocked;
+        if (state.riskLocked) {
+          els.blmUnlockBtn.textContent = state.riskLockReason === 'loss_limit'
+            ? 'Raise Loss Limit'
+            : 'Go to Risk Controls';
+        }
+      }
+    }
+
+    if (els.blmNetPnl) {
+      els.blmNetPnl.textContent = formatMoney(netPnl, curr, true);
+      els.blmNetPnl.classList.toggle('positive', netPnl > 0);
+      els.blmNetPnl.classList.toggle('negative', netPnl < 0);
+    }
+    if (els.blmFloatingPnl) {
+      els.blmFloatingPnl.textContent = formatMoney(floatingPnl, curr, true);
+      els.blmFloatingPnl.classList.toggle('positive', floatingPnl > 0);
+      els.blmFloatingPnl.classList.toggle('negative', floatingPnl < 0);
+    }
+    const pairNote = bot.tradeMode === 'hedge' && runTrades > 0 ? ` (${Math.floor(runTrades / 2)} pairs)` : '';
+    if (els.blmTradesText) els.blmTradesText.textContent = `Run: ${runTrades} / ${bot.maxTrades || 0}${pairNote}`;
+    if (els.blmTradesProgress) {
+      const pct = Math.min(100, Math.round((runTrades / Math.max(1, bot.maxTrades)) * 100));
+      els.blmTradesProgress.value = pct;
+    }
+    if (els.blmWinRate) {
+      els.blmWinRate.textContent = totalClosed > 0
+        ? `${winRatePct.toFixed(1)}% (${bot.wins || 0}W/${bot.losses || 0}L)`
+        : '—';
+    }
+    if (els.blmStakeInfo) {
+      els.blmStakeInfo.textContent = bot.asymmetricStake && bot.tradeMode === 'hedge'
+        ? `${formatMoney(bot.legAStake, curr)} / ${formatMoney(bot.legBStake, curr)}`
+        : formatMoney(bot.stake, curr);
+    }
+    if (els.blmPeakInfo) {
+      els.blmPeakInfo.textContent = `Peak: ${formatMoney(bot.peakPnl || 0, curr, true)}`;
+    }
+    if (els.blmLivePrice && Number.isFinite(state.blmLastPrice)) {
+      els.blmLivePrice.textContent = formatDtPrice(state.blmLastPrice, state.blmPipSize);
+    }
+
+    if (state.blmChartTab === 'price') {
+      syncBotLiveChartOverlays(bot);
+    } else {
+      const baseHistory = Array.isArray(bot.equityHistory) && bot.equityHistory.length
+        ? bot.equityHistory
+        : [{ time: Date.now(), pnl: 0 }];
+      const livePoints = openContracts.length
+        ? [...baseHistory, { time: Date.now(), pnl: netPnl }]
+        : baseHistory;
+      renderBotEquitySparkline(els.blmEquityCanvas, livePoints);
+    }
+
+    if (els.blmOpenCount) els.blmOpenCount.textContent = `${openContracts.length} active`;
+    if (els.blmOpenList) {
+      els.blmOpenList.replaceChildren();
+      if (!openContracts.length) {
+        const empty = document.createElement('p');
+        empty.className = 'blm-empty';
+        empty.textContent = 'No open positions for this bot.';
+        els.blmOpenList.append(empty);
+      } else {
+        for (const { id, record } of openContracts) {
+          const item = document.createElement('div');
+          item.className = 'blm-open-item is-clickable';
+          item.addEventListener('click', (event) => {
+            if (event.target && event.target.closest('button')) return;
+            openTradeDetailModal(getLedgerTradeById(id) || buildLedgerTradeFromRecord(id, record, curr));
+          });
+
+          const top = document.createElement('div');
+          top.className = 'blm-open-top';
+          const title = document.createElement('strong');
+          const legPrefix = record.leg ? `Leg ${record.leg} · ` : '';
+          title.textContent = `${legPrefix}${CONTRACT_NAMES[record.contractType] || record.contractType || 'Contract'}`;
+          const pnlSpan = document.createElement('span');
+          const pVal = toFiniteNum(record.profit) ?? 0;
+          pnlSpan.className = `blm-open-pnl ${pVal >= 0 ? 'positive' : 'negative'}`;
+          pnlSpan.textContent = formatMoney(pVal, curr, true);
+          top.append(title, pnlSpan);
+
+          const meta = document.createElement('div');
+          meta.className = 'blm-open-meta';
+          const entryStr = formatTradeSpot(record.entryPrice, record.symbol, record.pipSize);
+          const spotVal = toFiniteNum(record.currentSpot) ?? (record.symbol === state.dt.symbol ? toFiniteNum(state.dt.lastPrice) : null);
+          const spotStr = formatTradeSpot(spotVal, record.symbol, record.pipSize);
+          const progress = getContractProgress(record);
+          const infoSpan = document.createElement('span');
+          infoSpan.textContent = `Entry ${entryStr} · Spot ${spotStr} · ${progress.text}`;
+          meta.append(infoSpan);
+
+          if (record.isValidToSell) {
+            const sellBtn = document.createElement('button');
+            sellBtn.type = 'button';
+            sellBtn.className = 'dt-sell-early-btn';
+            if (record.selling) {
+              sellBtn.disabled = true;
+              sellBtn.textContent = 'Selling…';
+            } else {
+              sellBtn.textContent = record.bidPrice != null ? `Sell ${formatMoney(record.bidPrice, curr)}` : 'Sell';
+            }
+            sellBtn.addEventListener('click', () => sellContractEarly(id, sellBtn));
+            meta.append(sellBtn);
+          }
+
+          item.append(top, meta);
+          els.blmOpenList.append(item);
+        }
+      }
+    }
+
+    if (els.blmClosedCount) els.blmClosedCount.textContent = `${closedTrades.length} closed`;
+    if (els.blmClosedBody && els.blmClosedEmpty) {
+      els.blmClosedBody.replaceChildren();
+      els.blmClosedEmpty.hidden = closedTrades.length > 0;
+      for (const trade of closedTrades.slice(0, 50)) {
+        const tr = document.createElement('tr');
+        tr.className = 'is-clickable';
+        tr.addEventListener('click', (event) => {
+          if (event.target && event.target.closest('button')) return;
+          openTradeDetailModal(trade);
+        });
+        const tdTime = document.createElement('td');
+        tdTime.textContent = formatTradeTimestamp(trade.sellTime || trade.purchaseTime);
+        const tdLeg = document.createElement('td');
+        tdLeg.textContent = trade.contractType || '—';
+        const tdSpots = document.createElement('td');
+        const eStr = formatTradeSpot(trade.entryPrice ?? trade.entrySpot, trade.symbol, trade.pipSize);
+        const xStr = formatTradeSpot(trade.exitPrice ?? trade.exitSpot ?? trade.currentSpot, trade.symbol, trade.pipSize);
+        tdSpots.textContent = `${eStr} → ${xStr}`;
+        const tdStatus = document.createElement('td');
+        const pill = document.createElement('span');
+        const st = trade.status === 'won' ? 'won' : (trade.status === 'lost' ? 'lost' : 'sold');
+        pill.className = `hist-status-pill is-${st}`;
+        pill.textContent = st === 'won' ? 'Won' : (st === 'lost' ? 'Lost' : 'Sold');
+        tdStatus.append(pill);
+        const tdProfit = document.createElement('td');
+        const pNum = toFiniteNum(trade.profit) ?? 0;
+        if (pNum > 0) tdProfit.className = 'positive';
+        else if (pNum < 0) tdProfit.className = 'negative';
+        tdProfit.textContent = formatMoney(pNum, curr, true);
+
+        tr.append(tdTime, tdLeg, tdSpots, tdStatus, tdProfit);
+        els.blmClosedBody.append(tr);
+      }
+    }
+  }
+
+  function resolveTradePipDecimals(trade) {
+    if (trade && Number.isInteger(trade.pipSize) && trade.pipSize >= 0 && trade.pipSize <= 6) {
+      return trade.pipSize;
+    }
+    const stream = trade && trade.symbol ? state.botTickStreams.get(trade.symbol) : null;
+    if (stream && Number.isInteger(stream.pipSize)) return stream.pipSize;
+    if (trade && trade.symbol === state.dt.symbol && Number.isInteger(state.dt.pipSize)) return state.dt.pipSize;
+    const sample = toFiniteNum(trade && (trade.entryPrice ?? trade.entrySpot ?? trade.exitPrice ?? trade.currentSpot));
+    if (sample !== null) {
+      return detectDtPipSize([String(sample)], null);
+    }
+    return 2;
+  }
+
+  function renderTradeDetailTickCanvas(canvas, trade, isHydrating = false) {
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(240, Math.round(rect.width || canvas.clientWidth || 640));
+    const cssH = Math.max(120, Math.round(rect.height || canvas.clientHeight || 140));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#121417';
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    const pip = resolveTradePipDecimals(trade);
+    const entrySpot = toFiniteNum(trade && (trade.entryPrice ?? trade.entrySpot));
+    const exitOrSpot = trade && trade.settled
+      ? toFiniteNum(trade.exitPrice ?? trade.exitSpot ?? trade.currentSpot)
+      : toFiniteNum(trade && (trade.currentSpot ?? trade.exitPrice));
+
+    let points = Array.isArray(trade && trade.tickStream)
+      ? trade.tickStream
+          .map((t, idx) => ({
+            epoch: toFiniteNum(t && t.epoch) ?? idx,
+            quote: toFiniteNum(t && (t.quote ?? t.tick))
+          }))
+          .filter((t) => t.quote !== null)
+      : [];
+
+    if (!points.length && entrySpot !== null) {
+      points.push({ epoch: toFiniteNum(trade.entryEpoch ?? trade.purchaseTime) ?? 0, quote: entrySpot });
+      if (exitOrSpot !== null) {
+        points.push({ epoch: toFiniteNum(trade.exitEpoch ?? trade.sellTime) ?? 1, quote: exitOrSpot });
+      }
+    }
+
+    const padL = 16;
+    const padR = 76;
+    const padT = 18;
+    const padB = 20;
+    const plotW = Math.max(40, cssW - padL - padR);
+    const plotH = Math.max(30, cssH - padT - padB);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i += 1) {
+      const y = padT + (i / 3) * plotH;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(cssW - padR, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (!points.length) {
+      ctx.save();
+      ctx.fillStyle = '#9eaab4';
+      ctx.font = '600 11px "DM Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        isHydrating ? 'Fetching tick path from Deriv…' : 'No tick stream recorded for this contract.',
+        cssW / 2,
+        cssH / 2
+      );
+      ctx.restore();
+      return;
+    }
+
+    const refPrice = entrySpot !== null ? entrySpot : points[0].quote;
+    const barrierVals = [];
+    const mainBarrier = chartBarrierPrice(refPrice, trade && trade.barrier);
+    const highBarrier = chartBarrierPrice(refPrice, trade && trade.highBarrier);
+    const lowBarrier = chartBarrierPrice(refPrice, trade && trade.lowBarrier);
+    if (mainBarrier !== null) barrierVals.push(mainBarrier);
+    if (highBarrier !== null && highBarrier !== mainBarrier) barrierVals.push(highBarrier);
+    if (lowBarrier !== null && lowBarrier !== mainBarrier && lowBarrier !== highBarrier) barrierVals.push(lowBarrier);
+
+    const allVals = [...points.map((p) => p.quote), ...barrierVals];
+    let minVal = Math.min(...allVals);
+    let maxVal = Math.max(...allVals);
+    if (Math.abs(maxVal - minVal) < 1e-6) {
+      const pad = Math.max(0.1, Math.abs(minVal) * 0.0005);
+      minVal -= pad;
+      maxVal += pad;
+    } else {
+      const margin = (maxVal - minVal) * 0.16;
+      minVal -= margin;
+      maxVal += margin;
+    }
+    const span = Math.max(1e-6, maxVal - minVal);
+    const yFor = (val) => padT + ((maxVal - val) / span) * plotH;
+    const xFor = (idx) => points.length === 1
+      ? padL + plotW * 0.5
+      : padL + (idx / (points.length - 1)) * plotW;
+
+    for (const bVal of barrierVals) {
+      const by = yFor(bVal);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(padL, by);
+      ctx.lineTo(cssW - padR, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(cssW - padR + 4, by - 9, padR - 8, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 9px "DM Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(bVal.toFixed(pip), cssW - padR + 4 + (padR - 8) / 2, by);
+      ctx.restore();
+    }
+
+    const profitNum = toFiniteNum(trade && trade.profit) ?? 0;
+    const status = String((trade && trade.status) || 'open').toLowerCase();
+    const isWin = status === 'won' || (status !== 'lost' && profitNum > 0);
+    const isLoss = status === 'lost' || profitNum < 0;
+    const lineColor = isWin ? '#10b981' : (isLoss ? '#f43f5e' : '#38bdf8');
+
+    const coords = points.map((pt, idx) => ({ x: xFor(idx), y: yFor(pt.quote), quote: pt.quote }));
+
+    if (coords.length > 1) {
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+      if (isWin) {
+        grad.addColorStop(0, 'rgba(16, 185, 129, 0.28)');
+        grad.addColorStop(1, 'rgba(16, 185, 129, 0.02)');
+      } else if (isLoss) {
+        grad.addColorStop(0, 'rgba(244, 63, 94, 0.28)');
+        grad.addColorStop(1, 'rgba(244, 63, 94, 0.02)');
+      } else {
+        grad.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
+        grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+      }
+      ctx.beginPath();
+      ctx.moveTo(coords[0].x, padT + plotH);
+      for (let i = 0; i < coords.length; i += 1) ctx.lineTo(coords[i].x, coords[i].y);
+      ctx.lineTo(coords[coords.length - 1].x, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(coords[0].x, coords[0].y);
+      for (let i = 1; i < coords.length; i += 1) ctx.lineTo(coords[i].x, coords[i].y);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 2.25;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < coords.length; i += 1) {
+      const c = coords[i];
+      const isFirst = i === 0;
+      const isLast = i === coords.length - 1;
+      if (isLast && coords.length > 1) {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = isWin ? 'rgba(16, 185, 129, 0.25)' : (isLoss ? 'rgba(244, 63, 94, 0.25)' : 'rgba(56, 189, 248, 0.25)');
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, (isFirst || isLast) ? 4 : 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = isFirst ? '#60a5fa' : (isLast ? lineColor : '#cbd5e1');
+      ctx.fill();
+    }
+
+    const lastPt = coords[coords.length - 1];
+    ctx.save();
+    ctx.fillStyle = lineColor;
+    ctx.fillRect(cssW - padR + 4, Math.max(4, Math.min(cssH - 22, lastPt.y - 9)), padR - 8, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 9px "DM Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lastPt.quote.toFixed(pip), cssW - padR + 4 + (padR - 8) / 2, Math.max(13, Math.min(cssH - 13, lastPt.y)));
+    ctx.restore();
+  }
+
+  async function hydrateTradeDetailFromDeriv(contractId) {
+    const id = String(contractId || '');
+    if (!id || hydratingTradeIds.has(id)) return;
+    if (!state.connected || !state.socket || state.socket.readyState !== WebSocket.OPEN) return;
+    if (!/^\d+$/.test(id)) return;
+
+    hydratingTradeIds.add(id);
+    if (state.detailTradeId === id && els.tdmTicksMeta) {
+      els.tdmTicksMeta.textContent = 'Fetching tick path from Deriv…';
+    }
+    try {
+      const resp = await socketRequest({ proposal_open_contract: 1, contract_id: Number(id) });
+      const c = resp && resp.proposal_open_contract;
+      if (!c) return;
+      const tickStream = Array.isArray(c.tick_stream)
+        ? c.tick_stream
+            .map((t) => ({
+              epoch: toFiniteNum(t && t.epoch),
+              quote: toFiniteNum(t && (t.tick ?? t.quote))
+            }))
+            .filter((t) => t.epoch !== null && t.quote !== null)
+        : [];
+      const patch = {
+        entryPrice: toFiniteNum(c.entry_tick ?? c.entry_spot),
+        entrySpot: toFiniteNum(c.entry_tick ?? c.entry_spot),
+        exitPrice: toFiniteNum(c.exit_tick ?? c.exit_spot ?? c.current_spot),
+        exitSpot: toFiniteNum(c.exit_tick ?? c.exit_spot ?? c.current_spot),
+        entryEpoch: toFiniteNum(c.entry_tick_time ?? c.entry_spot_time),
+        exitEpoch: toFiniteNum(c.exit_tick_time ?? c.exit_spot_time),
+        dateStart: toFiniteNum(c.date_start),
+        dateExpiry: toFiniteNum(c.date_expiry ?? c.expiry_time),
+        tickCount: toFiniteNum(c.tick_count),
+        tickStream,
+        barrier: c.barrier != null && c.barrier !== '' ? String(c.barrier) : '',
+        highBarrier: c.high_barrier != null && c.high_barrier !== '' ? String(c.high_barrier) : '',
+        lowBarrier: c.low_barrier != null && c.low_barrier !== '' ? String(c.low_barrier) : '',
+        longcode: c.longcode ? String(c.longcode) : '',
+        payout: toFiniteNum(c.payout)
+      };
+
+      const existingClosed = state.closedTradeHistory.get(id);
+      if (existingClosed) {
+        if (patch.entryPrice !== null) existingClosed.entryPrice = existingClosed.entrySpot = patch.entryPrice;
+        if (patch.exitPrice !== null) existingClosed.exitPrice = existingClosed.exitSpot = patch.exitPrice;
+        if (patch.entryEpoch !== null) existingClosed.entryEpoch = patch.entryEpoch;
+        if (patch.exitEpoch !== null) existingClosed.exitEpoch = patch.exitEpoch;
+        if (patch.dateStart !== null) existingClosed.dateStart = patch.dateStart;
+        if (patch.dateExpiry !== null) existingClosed.dateExpiry = patch.dateExpiry;
+        if (patch.tickCount !== null) existingClosed.tickCount = patch.tickCount;
+        if (patch.tickStream.length) existingClosed.tickStream = patch.tickStream;
+        if (patch.barrier) existingClosed.barrier = patch.barrier;
+        if (patch.highBarrier) existingClosed.highBarrier = patch.highBarrier;
+        if (patch.lowBarrier) existingClosed.lowBarrier = patch.lowBarrier;
+        if (patch.longcode) existingClosed.longcode = patch.longcode;
+        if (patch.payout !== null && patch.payout > 0) existingClosed.payout = patch.payout;
+      }
+
+      if (state.detailTradeId === id && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+        const refreshed = getLedgerTradeById(id);
+        if (refreshed) renderTradeDetailModal(refreshed, { skipHydrate: true });
+      }
+      if (state.activePage === 'history') renderTradeHistory();
+      if (state.liveMonitorBotId) renderBotLiveMonitor();
+    } catch {
+      if (state.detailTradeId === id && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+        const current = getLedgerTradeById(id);
+        if (current) renderTradeDetailModal(current, { skipHydrate: true });
+      }
+    } finally {
+      hydratingTradeIds.delete(id);
+    }
+  }
+
+  function renderTradeDetailModal(trade, { skipHydrate = false } = {}) {
+    if (!trade || !els.tradeDetailModal) return;
+    const curr = trade.currency || state.currency || 'USD';
+    const contractId = String(trade.contractId || '');
+    const settled = Boolean(trade.settled);
+    const profitVal = toFiniteNum(trade.profit) ?? 0;
+    const status = !settled
+      ? 'open'
+      : (trade.status === 'won' ? 'won' : (trade.status === 'lost' ? 'lost' : 'sold'));
+    const statusLabel = status === 'open' ? 'Open' : (status === 'won' ? 'Won' : (status === 'lost' ? 'Lost' : 'Sold'));
+
+    if (els.tdmStatusPill) {
+      els.tdmStatusPill.className = `tdm-status-pill is-${status}`;
+      els.tdmStatusPill.textContent = statusLabel;
+    }
+    const typeName = CONTRACT_NAMES[trade.contractType] || trade.contractType || 'Trade';
+    const symName = trade.symbolName || getSymbolLabel(trade.symbol) || trade.symbol || 'Market';
+    if (els.tdmTitle) els.tdmTitle.textContent = `${typeName} · ${symName}`;
+    if (els.tdmSubtitle) {
+      els.tdmSubtitle.textContent = `${trade.symbol || '—'} · Contract #${contractId || '—'}`;
+    }
+
+    if (els.tdmProfitStrip) {
+      els.tdmProfitStrip.className = settled && (status === 'won' || profitVal > 0)
+        ? 'tdm-profit-strip is-won'
+        : (settled && (status === 'lost' || profitVal < 0)
+            ? 'tdm-profit-strip is-lost'
+            : 'tdm-profit-strip');
+    }
+    if (els.tdmProfit) {
+      els.tdmProfit.textContent = formatMoney(profitVal, curr, true);
+      els.tdmProfit.className = profitVal > 0
+        ? 'tdm-profit-val positive'
+        : (profitVal < 0 ? 'tdm-profit-val negative' : 'tdm-profit-val');
+    }
+
+    const stakeVal = toFiniteNum(trade.buyPrice ?? trade.stake) ?? 0;
+    if (els.tdmRoiText) {
+      if (stakeVal > 0) {
+        const roi = (profitVal / stakeVal) * 100;
+        els.tdmRoiText.textContent = `ROI ${roi >= 0 ? '+' : ''}${roi.toFixed(1)}%`;
+      } else {
+        els.tdmRoiText.textContent = '—';
+      }
+    }
+    if (els.tdmSourceBadge) {
+      els.tdmSourceBadge.textContent = trade.sourceLabel || trade.botName || (trade.source === 'manual' ? 'Manual' : 'Deriv Account');
+    }
+    if (els.tdmId) els.tdmId.textContent = contractId ? `#${contractId}` : '—';
+
+    if (els.tdmDuration) {
+      const tickCount = toFiniteNum(trade.tickCount);
+      if (tickCount !== null && tickCount > 0) {
+        if (!settled && Array.isArray(trade.tickStream) && trade.tickStream.length > 0) {
+          els.tdmDuration.textContent = `${Math.max(0, trade.tickStream.length - 1)} / ${tickCount} ticks`;
+        } else {
+          els.tdmDuration.textContent = `${tickCount} tick${tickCount === 1 ? '' : 's'}`;
+        }
+      } else if (trade.duration && trade.durationUnit) {
+        els.tdmDuration.textContent = `${trade.duration}${trade.durationUnit}`;
+      } else if (trade.dateStart && trade.dateExpiry && trade.dateExpiry > trade.dateStart) {
+        els.tdmDuration.textContent = `${Math.round(trade.dateExpiry - trade.dateStart)}s`;
+      } else if (trade.purchaseTime && trade.sellTime && trade.sellTime > trade.purchaseTime) {
+        els.tdmDuration.textContent = `${Math.round(trade.sellTime - trade.purchaseTime)}s`;
+      } else {
+        els.tdmDuration.textContent = '—';
+      }
+    }
+
+    if (els.tdmStake) els.tdmStake.textContent = formatMoney(stakeVal, curr);
+    const payoutVal = toFiniteNum(trade.payout);
+    const sellVal = toFiniteNum(trade.sellPrice);
+    if (els.tdmPayout) {
+      els.tdmPayout.textContent = payoutVal !== null && payoutVal > 0
+        ? formatMoney(payoutVal, curr)
+        : (sellVal !== null && sellVal > 0 ? formatMoney(sellVal, curr) : '—');
+    }
+
+    const entryStr = formatTradeSpot(trade.entryPrice ?? trade.entrySpot, trade.symbol, trade.pipSize);
+    const exitOrSpot = settled
+      ? (trade.exitPrice ?? trade.exitSpot ?? trade.currentSpot)
+      : (trade.currentSpot ?? trade.exitPrice);
+    const exitStr = formatTradeSpot(exitOrSpot, trade.symbol, trade.pipSize);
+    if (els.tdmEntry) els.tdmEntry.textContent = entryStr;
+    if (els.tdmBarrier) {
+      els.tdmBarrier.textContent = (trade.highBarrier && trade.lowBarrier)
+        ? `${trade.lowBarrier} / ${trade.highBarrier}`
+        : (trade.barrier || '—');
+    }
+    if (els.tdmExit) els.tdmExit.textContent = exitStr;
+    if (els.tdmTimes) {
+      const openTime = formatTradeTimestamp(trade.dateStart || trade.entryEpoch || trade.purchaseTime);
+      const closeTime = settled ? formatTradeTimestamp(trade.exitEpoch || trade.sellTime) : 'Live';
+      els.tdmTimes.textContent = `${openTime} → ${closeTime}`;
+    }
+
+    const ticks = Array.isArray(trade.tickStream)
+      ? trade.tickStream.filter((pt) => pt && toFiniteNum(pt.quote ?? pt.tick) !== null)
+      : [];
+    const isHydrating = hydratingTradeIds.has(contractId);
+    if (els.tdmTicksMeta) {
+      els.tdmTicksMeta.textContent = isHydrating
+        ? 'Fetching tick path from Deriv…'
+        : (ticks.length > 0
+            ? `${ticks.length} tick${ticks.length === 1 ? '' : 's'} recorded`
+            : 'No tick stream recorded');
+    }
+
+    if (els.tdmTickList) {
+      els.tdmTickList.replaceChildren();
+      const pip = resolveTradePipDecimals(trade);
+      for (let i = 0; i < ticks.length; i += 1) {
+        const quote = toFiniteNum(ticks[i].quote ?? ticks[i].tick);
+        const chip = document.createElement('span');
+        const isEntry = i === 0;
+        const isExit = settled && i === ticks.length - 1 && ticks.length > 1;
+        if (isEntry) {
+          chip.className = 'tdm-tick-chip is-entry';
+          chip.textContent = `Entry ${quote.toFixed(pip)}`;
+        } else {
+          const prevQuote = toFiniteNum(ticks[i - 1].quote ?? ticks[i - 1].tick);
+          const diff = prevQuote !== null ? quote - prevQuote : 0;
+          const arrow = diff > 1e-9 ? '▲' : (diff < -1e-9 ? '▼' : '•');
+          const deltaStr = Math.abs(diff) > 1e-9 ? ` ${diff > 0 ? '+' : ''}${diff.toFixed(pip)}` : '';
+          chip.className = isExit
+            ? 'tdm-tick-chip is-exit'
+            : (diff > 1e-9 ? 'tdm-tick-chip is-up' : (diff < -1e-9 ? 'tdm-tick-chip is-down' : 'tdm-tick-chip'));
+          const prefix = isExit ? `T${i} (Exit)` : `T${i}`;
+          chip.textContent = `${prefix} ${quote.toFixed(pip)} ${arrow}${deltaStr}`;
+        }
+        els.tdmTickList.append(chip);
+      }
+    }
+
+    if (els.tdmLongcode) {
+      if (trade.longcode) {
+        els.tdmLongcode.hidden = false;
+        els.tdmLongcode.textContent = trade.longcode;
+      } else {
+        els.tdmLongcode.hidden = true;
+        els.tdmLongcode.textContent = '';
+      }
+    }
+
+    renderTradeDetailTickCanvas(els.tdmTickCanvas, trade, isHydrating);
+    window.requestAnimationFrame(() => {
+      if (state.detailTradeId === contractId && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+        renderTradeDetailTickCanvas(els.tdmTickCanvas, trade, hydratingTradeIds.has(contractId));
+      }
+    });
+
+    if (!skipHydrate && !ticks.length && state.connected && /^\d+$/.test(contractId)) {
+      hydrateTradeDetailFromDeriv(contractId);
+    }
+  }
+
+  function openTradeDetailModal(trade) {
+    if (!trade || !els.tradeDetailModal) return;
+    const id = String(trade.contractId || '');
+    state.detailTradeId = id;
+    els.tradeDetailModal.hidden = false;
+    const resolved = (id && getLedgerTradeById(id)) || trade;
+    renderTradeDetailModal(resolved);
+    if (els.tdmCloseBtn) {
+      window.requestAnimationFrame(() => els.tdmCloseBtn.focus());
+    }
+  }
+
+  function closeTradeDetailModal() {
+    state.detailTradeId = null;
+    if (els.tradeDetailModal) els.tradeDetailModal.hidden = true;
+  }
+
   function showPage(page) {
     const links = [...document.querySelectorAll('.side-nav .nav-link')];
     const normalized = page === 'bots' || page === 'bot-builder'
       ? 'bots'
-      : (page === 'manual-trades' || page === 'manual-trades-section' ? 'manual-trades' : 'overview');
+      : (page === 'manual-trades' || page === 'manual-trades-section'
+        ? 'manual-trades'
+        : (page === 'history' || page === 'history-section' ? 'history' : 'overview'));
+    state.activePage = normalized;
     const navigationPage = page === 'activity' ? 'activity' : normalized;
     const activeLink = links.find((link) => link.dataset.page === navigationPage) || links[0];
     for (const section of document.querySelectorAll('section[data-page]')) {
@@ -5736,6 +10200,12 @@
       window.requestAnimationFrame(() => {
         if (dtraderChart) dtraderChart.resize();
       });
+    } else if (normalized === 'history') {
+      renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+      if (state.connected && !state.historySynced && !state.historyLoading) {
+        syncDerivProfitTable(true).catch(() => {});
+      }
     }
     if (page === 'connection' || page === 'bot-builder' || page === 'activity') {
       window.requestAnimationFrame(() => {
@@ -5760,12 +10230,6 @@
   window.addEventListener('hashchange', () => updateActiveNavigation());
   updateActiveNavigation();
 
-  els.form.addEventListener('submit', handleLoadAccounts);
-  if (els.toggleTokenVisibility) {
-    els.toggleTokenVisibility.addEventListener('click', () => {
-      setTokenVisibility(els.token.type === 'password');
-    });
-  }
   if (els.oauthLogin) {
     els.oauthLogin.addEventListener('click', (event) => {
       if (els.oauthLogin.classList.contains('loading')) {
@@ -5774,24 +10238,29 @@
       }
       els.oauthLogin.classList.add('loading');
       els.oauthLogin.setAttribute('aria-disabled', 'true');
-      els.oauthLogin.textContent = 'Redirecting to Deriv…';
+      els.oauthLogin.textContent = 'Redirecting to auth.deriv.com…';
     });
   }
   if (els.oauthLogout) els.oauthLogout.addEventListener('click', signOutOAuth);
   if (els.unlockRiskButton) els.unlockRiskButton.addEventListener('click', unlockRiskLock);
-  els.accountSelect.addEventListener('change', rememberSelectedAccount);
-  els.rememberToken.addEventListener('change', () => {
-    if (els.rememberToken.checked) return;
-    try {
-      clearSavedPat();
-      els.forgetSavedCredentials.hidden = true;
-    } catch {
-      showToast('Could not clear the saved tab credentials.', 'error');
-    }
-  });
-  els.forgetSavedCredentials.addEventListener('click', forgetPatSession);
   els.connect.addEventListener('click', () => connectAccount());
   els.botForm.addEventListener('submit', addBot);
+  if (els.cancelBotEditButton) {
+    els.cancelBotEditButton.addEventListener('click', cancelEditBot);
+  }
+  if (els.botLibraryFilters) {
+    for (const btn of els.botLibraryFilters.querySelectorAll('[data-lib-cat]')) {
+      btn.addEventListener('click', () => {
+        state.botLibraryCategory = btn.dataset.libCat || 'all';
+        for (const tab of els.botLibraryFilters.querySelectorAll('[data-lib-cat]')) {
+          const active = tab === btn;
+          tab.classList.toggle('is-active', active);
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+        renderBotLibrary();
+      });
+    }
+  }
   els.market.addEventListener('change', () => {
     loadMarketContracts(true);
   });
@@ -6002,8 +10471,152 @@
 
   document.addEventListener('click', () => closeAllDTraderPopovers());
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeAllDTraderPopovers();
+    if (e.key === 'Escape') {
+      closeAllDTraderPopovers();
+      if (state.detailTradeId && els.tradeDetailModal && !els.tradeDetailModal.hidden) {
+        closeTradeDetailModal();
+        return;
+      }
+      if (state.liveMonitorBotId && els.botLiveModal && !els.botLiveModal.hidden) {
+        if (state.blmFullscreen) {
+          setBotLiveFullscreen(false);
+          return;
+        }
+        closeBotLiveMonitor();
+      }
+    }
   });
+
+  if (els.histRefreshButton) {
+    els.histRefreshButton.addEventListener('click', () => syncDerivProfitTable(false));
+  }
+  if (els.histExportCsv) {
+    els.histExportCsv.addEventListener('click', exportTradeHistoryCsv);
+  }
+  if (els.histSubtabs) {
+    for (const btn of els.histSubtabs.querySelectorAll('[data-hist-tab]')) {
+      btn.addEventListener('click', () => {
+        state.historyFilters.tab = btn.dataset.histTab || 'all';
+        renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+      });
+    }
+  }
+  if (els.histSourceFilter) {
+    els.histSourceFilter.addEventListener('change', () => {
+      state.historyFilters.source = els.histSourceFilter.value || 'all';
+      renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+    });
+  }
+  if (els.histResultFilter) {
+    els.histResultFilter.addEventListener('change', () => {
+      state.historyFilters.result = els.histResultFilter.value || 'all';
+      renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+    });
+  }
+  if (els.histPeriodFilter) {
+    els.histPeriodFilter.addEventListener('change', () => {
+      state.historyFilters.period = els.histPeriodFilter.value || 'all';
+      renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
+    });
+  }
+  function toggleLiveMonitorBot() {
+    if (!state.liveMonitorBotId) return;
+    const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+    if (!bot) return;
+    if (bot.status === 'running' || bot.status === 'reconnecting') {
+      stopBot(bot, 'Stopped manually', 'Stopped manually.', 'neutral');
+    } else {
+      startBot(bot);
+    }
+    renderBotLiveMonitor();
+  }
+
+  if (els.blmCloseBtn) {
+    els.blmCloseBtn.addEventListener('click', closeBotLiveMonitor);
+  }
+  if (els.botLiveModal) {
+    els.botLiveModal.addEventListener('click', (event) => {
+      if (event.target === els.botLiveModal) closeBotLiveMonitor();
+    });
+  }
+  if (els.blmToggleBtn) {
+    els.blmToggleBtn.addEventListener('click', toggleLiveMonitorBot);
+  }
+  if (els.blmFullscreenBtn) {
+    els.blmFullscreenBtn.addEventListener('click', () => setBotLiveFullscreen(!state.blmFullscreen));
+  }
+  if (els.blmCollapseBtn) {
+    els.blmCollapseBtn.addEventListener('click', () => setBotLiveCollapsed(true));
+  }
+  if (els.blmExpandBtn) {
+    els.blmExpandBtn.addEventListener('click', () => setBotLiveCollapsed(false));
+  }
+  if (els.blmMiniCloseBtn) {
+    els.blmMiniCloseBtn.addEventListener('click', closeBotLiveMonitor);
+  }
+  if (els.blmMiniToggleBtn) {
+    els.blmMiniToggleBtn.addEventListener('click', toggleLiveMonitorBot);
+  }
+  if (els.blmSaveLogBtn) {
+    els.blmSaveLogBtn.addEventListener('click', () => {
+      const bot = state.bots.find((item) => item.id === state.liveMonitorBotId);
+      if (bot) handleSaveBotRunLog(bot);
+    });
+  }
+  if (els.blmFolderBtn) {
+    els.blmFolderBtn.addEventListener('click', handleChangeLogFolder);
+  }
+  if (els.blmUnlockBtn) {
+    els.blmUnlockBtn.addEventListener('click', () => {
+      closeBotLiveMonitor();
+      showPage('overview');
+      window.requestAnimationFrame(() => {
+        const useLossInput = state.riskLockReason === 'loss_limit' && els.lossLimit;
+        const target = useLossInput
+          ? els.lossLimit
+          : (els.riskLockBanner && !els.riskLockBanner.hidden ? els.riskLockBanner : els.lossLimit);
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (useLossInput && typeof els.lossLimit.focus === 'function') {
+          els.lossLimit.focus();
+        } else if (els.unlockRiskButton && !els.unlockRiskButton.hidden && typeof els.unlockRiskButton.focus === 'function') {
+          els.unlockRiskButton.focus();
+        }
+      });
+    });
+  }
+  if (els.blmTabPrice) {
+    els.blmTabPrice.addEventListener('click', () => setBotLiveChartTab('price'));
+  }
+  if (els.blmTabEquity) {
+    els.blmTabEquity.addEventListener('click', () => setBotLiveChartTab('equity'));
+  }
+  if (els.blmZoomIn) {
+    els.blmZoomIn.addEventListener('click', () => { if (botLiveChart) botLiveChart.zoomIn(); });
+  }
+  if (els.blmZoomOut) {
+    els.blmZoomOut.addEventListener('click', () => { if (botLiveChart) botLiveChart.zoomOut(); });
+  }
+  if (els.blmZoomReset) {
+    els.blmZoomReset.addEventListener('click', () => {
+      if (!botLiveChart) return;
+      botLiveChart.resetView();
+      botLiveChart.jumpToLive();
+    });
+  }
+  if (els.tdmCloseBtn) {
+    els.tdmCloseBtn.addEventListener('click', closeTradeDetailModal);
+  }
+  if (els.tradeDetailModal) {
+    els.tradeDetailModal.addEventListener('click', (event) => {
+      if (event.target === els.tradeDetailModal) closeTradeDetailModal();
+    });
+  }
 
   if (els.dtTradeTypeSelect) {
     els.dtTradeTypeSelect.addEventListener('change', () => {
@@ -6130,22 +10743,85 @@
   }
 
   if (els.dtBuyButton) els.dtBuyButton.addEventListener('click', executeDTraderBuy);
-  if (els.dtHedgeButton) els.dtHedgeButton.addEventListener('click', executeDTraderHedge);
+  if (els.dtCcSellBtn) {
+    els.dtCcSellBtn.addEventListener('click', () => {
+      const id = els.dtContractCard && els.dtContractCard.dataset.contractId;
+      if (id) sellContractEarly(id, els.dtCcSellBtn);
+    });
+  }
+  if (els.dtCcDismiss) {
+    els.dtCcDismiss.addEventListener('click', () => {
+      const id = els.dtContractCard && els.dtContractCard.dataset.contractId;
+      if (!id) return;
+      const isSettled = els.dtContractCard.dataset.settled === '1';
+      if (isSettled) {
+        state.recentSettledContracts = state.recentSettledContracts.filter(
+          (item) => item && String(item.contractId) !== id
+        );
+      } else {
+        const rec = state.contracts.get(id);
+        if (rec) rec.cardDismissed = true;
+      }
+      if (state.dt.focusedContractId === id) {
+        state.dt.focusedContractId = null;
+      }
+      syncDTraderChartOverlays();
+      renderDTraderContractCard();
+      renderDTraderPositions();
+    });
+  }
   els.disconnect.addEventListener('click', disconnect);
-  els.lossLimit.addEventListener('change', updateLossLimit);
+  if (els.lossLimit) {
+    els.lossLimit.addEventListener('input', markRiskControlsDirty);
+    els.lossLimit.addEventListener('change', updateLossLimit);
+  }
   for (const riskEl of [els.takeProfitInput, els.trailingStopInput, els.maxConsecLossesInput]) {
     if (riskEl) {
+      riskEl.addEventListener('input', markRiskControlsDirty);
       riskEl.addEventListener('change', () => {
         readRiskControlsFromInputs();
         if (state.connected) checkSessionRiskGuard(true);
       });
     }
   }
-  $('#position-minus').addEventListener('click', () => setPositionLimit(state.maxPositions - 1));
-  $('#position-plus').addEventListener('click', () => setPositionLimit(state.maxPositions + 1));
+  for (const stakeLimitEl of [els.minStakeLimitInput, els.maxStakeLimitInput]) {
+    if (stakeLimitEl) {
+      stakeLimitEl.addEventListener('input', markRiskControlsDirty);
+      stakeLimitEl.addEventListener('change', () => {
+        const minVal = Math.max(0, Number(els.minStakeLimitInput && els.minStakeLimitInput.value) || 0);
+        const maxVal = Math.max(0, Number(els.maxStakeLimitInput && els.maxStakeLimitInput.value) || 0);
+        if (minVal > 0 && maxVal > 0 && minVal > maxVal) {
+          showToast('Minimum stake limit cannot be greater than maximum stake limit.', 'error');
+          return;
+        }
+        readRiskControlsFromInputs();
+        renderBots();
+      });
+    }
+  }
+  $('#position-minus').addEventListener('click', () => {
+    setPositionLimit(state.maxPositions - 1);
+    markRiskControlsDirty();
+  });
+  $('#position-plus').addEventListener('click', () => {
+    setPositionLimit(state.maxPositions + 1);
+    markRiskControlsDirty();
+  });
   if (els.maxPositionsInput) {
-    els.maxPositionsInput.addEventListener('input', () => setPositionLimit(els.maxPositionsInput.value));
-    els.maxPositionsInput.addEventListener('change', () => setPositionLimit(els.maxPositionsInput.value));
+    els.maxPositionsInput.addEventListener('input', () => {
+      if (els.maxPositionsInput.value.trim() !== '') {
+        setPositionLimit(els.maxPositionsInput.value);
+      }
+      markRiskControlsDirty();
+    });
+    els.maxPositionsInput.addEventListener('change', () => {
+      setPositionLimit(els.maxPositionsInput.value);
+      els.maxPositionsInput.value = String(state.maxPositions);
+      markRiskControlsDirty();
+    });
+  }
+  if (els.saveRiskControlsBtn) {
+    els.saveRiskControlsBtn.addEventListener('click', () => saveRiskControls({ showFeedback: true }));
   }
   $('#clear-activity-button').addEventListener('click', () => {
     els.activity.replaceChildren();
@@ -6154,36 +10830,54 @@
     empty.textContent = 'Activity will appear here when you connect and run a bot.';
     els.activity.append(empty);
   });
-  window.addEventListener('pageshow', () => {
+  window.addEventListener('pageshow', (event) => {
     resetOAuthLoginButton();
+    if (event && event.persisted) handleBrowserWake();
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') maybeAutoReconnect();
+    if (document.visibilityState === 'visible') handleBrowserWake();
+  });
+  window.addEventListener('focus', () => {
+    handleBrowserWake({ throttleMs: 1500 });
   });
   window.addEventListener('online', () => {
-    maybeAutoReconnect();
+    if (state.reconnectInGrace) {
+      state.reconnectAttempts = 0;
+    }
+    handleBrowserWake();
+  });
+  window.addEventListener('offline', () => {
+    if (state.reconnectInGrace) {
+      cancelReconnectTimer();
+      setConnectionState('connecting', 'Offline · waiting for network…');
+    }
   });
   window.addEventListener('beforeunload', (event) => {
-    if (state.connected && state.bots.some((bot) => bot.status === 'running')) {
+    if ((state.connected || state.reconnectInGrace) &&
+        state.bots.some((bot) => bot.status === 'running' || bot.status === 'reconnecting')) {
       event.preventDefault();
       event.returnValue = '';
     }
   });
 
+  renderBotLibrary();
   loadPresets();
   updateAdvancedOptionsUI(false);
   syncDTraderOrderTicket(true);
   renderDTraderQuote();
+  loadSavedRiskControls();
   updateSummary();
   renderOpenContracts();
   renderDTraderPositions();
+  renderDTraderContractCard();
+  renderTradeHistory();
+  refreshLogFolderLabel().catch(() => {});
   (async () => {
     try {
       await initializeOAuth();
-      if (state.authMode !== 'oauth' && !state.oauthCallbackAttempted) await restorePatSession();
     } catch (error) {
-      showToast(error.message || 'Could not restore the saved tab session.', 'error');
-      logActivity('Tab session restore failed', error.message || 'Could not restore the saved tab session.', 'error');
+      showToast(error.message || 'Could not initialize Deriv OAuth.', 'error');
+      logActivity('OAuth initialization failed', error.message || 'Could not initialize Deriv OAuth.', 'error');
     }
   })();
 })();

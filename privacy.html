@@ -3,32 +3,63 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How Orbit handles account authentication, browser storage and trading data.">
-  <title>Privacy | Orbit</title>
-  <link rel="stylesheet" href="trust.css">
+  <meta name="theme-color" content="#182026">
+  <meta name="description" content="Orbit privacy notice, official Deriv OAuth authentication details, and trading risk disclosure.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
+  <title>Privacy &amp; Risk Notice — Orbit</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <main class="trust-page">
-    <a class="brand" href="/">ORBIT</a>
-    <p class="eyebrow">Privacy notice</p>
-    <h1>Your account data stays protected.</h1>
-    <section>
-      <h2>Authentication</h2>
-      <p>Deriv OAuth tokens are encrypted in secure, HttpOnly, SameSite cookies by the Orbit server. Orbit never receives or stores your Deriv password. Personal Access Tokens are used only when you explicitly choose the PAT option and are not sent to third parties.</p>
-    </section>
-    <section>
-      <h2>Browser storage</h2>
-      <p>Bot configurations are stored locally in your browser under a dedicated storage key. PAT credentials are stored in session storage only when you opt in and are cleared when the tab closes or you choose Forget saved PAT.</p>
-    </section>
-    <section>
-      <h2>Trading data</h2>
-      <p>Market data is requested directly from Deriv. Orbit does not sell personal data or use advertising trackers. Account balances and trading requests are sent only to the Deriv APIs required for the selected account.</p>
-    </section>
-    <section>
-      <h2>Control</h2>
-      <p>You can disconnect, sign out, clear saved credentials and delete locally saved configurations at any time.</p>
-    </section>
-    <a class="back-link" href="/">← Return to Orbit</a>
+<body class="legal-body">
+  <main class="legal-shell">
+    <header class="legal-header">
+      <a class="brand" href="index.html" aria-label="Orbit home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M16 3.5 28 10v12L16 28.5 4 22V10L16 3.5Z" stroke="currentColor" stroke-width="1.5"/>
+            <path d="m10 19 4-6 3 4 5-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="22" cy="10" r="2" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-copy"><strong>orbit</strong><small>INDEPENDENT BOT STUDIO</small></span>
+      </a>
+      <a class="button button-outline button-small" href="index.html">← Back to Orbit</a>
+    </header>
+
+    <article class="legal-card panel">
+      <p class="eyebrow">TRANSPARENCY &amp; COMPLIANCE</p>
+      <h1>Privacy &amp; Risk Notice</h1>
+      <p class="legal-lead">Orbit is an independent third-party interface built on the official Deriv API. Orbit is not affiliated with, endorsed by, or operated by Deriv.com.</p>
+
+      <section class="legal-section">
+        <h2>1. Official Deriv OAuth 2.0 Authentication</h2>
+        <p>Account sign-in is handled exclusively via Deriv’s official OAuth 2.0 authorization server (<code>auth.deriv.com</code>) using Authorization Code + PKCE. Authorization tokens are encrypted server-side in secure, <code>HttpOnly</code>, <code>SameSite</code> session cookies. You can disconnect or revoke access at any time.</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>2. Zero Password or Payment Storage</h2>
+        <p>Orbit never asks for, receives, transmits, or stores account passwords, multi-factor codes, or payment details. All credential entry occurs directly on <code>auth.deriv.com</code>.</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>3. Zero Tracking &amp; Local Preferences</h2>
+        <p>Orbit uses zero third-party analytics, advertising pixels, or behavioral trackers. Bot presets and chart display preferences are stored locally in your own browser storage, while market ticks and trade requests communicate directly with official Deriv API endpoints.</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>4. Trading Risk Disclosure</h2>
+        <p>Trading options and automated strategies carries a significant risk of financial loss, including loss of your entire stake. Always validate strategies on a Deriv demo account and simulator before connecting a real account, and never trade funds you cannot afford to lose.</p>
+      </section>
+
+      <footer class="legal-footer">
+        <a class="button oauth-login-button" href="index.html">Return to Orbit workspace <span>→</span></a>
+        <div class="legal-links">
+          <a href="safety.html">Trading Safety</a>
+          <a href="execution-drawer.html">Simulator</a>
+          <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">Deriv API Docs ↗</a>
+        </div>
+      </footer>
+    </article>
   </main>
 </body>
 </html>

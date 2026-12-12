@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ff444f">
-  <meta name="description" content="Build and supervise configurable Deriv trading bots from one dashboard.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
+  <meta name="theme-color" content="#182026">
+  <meta name="description" content="Orbit — Independent third-party Deriv API trading & hedging studio using official Deriv OAuth.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.derivws.com wss://api.derivws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
   <title>Orbit — Deriv Bot Studio</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -34,6 +34,9 @@
         </a>
         <a class="nav-link" href="#manual-trades" data-page="manual-trades" title="Manual Trades" aria-label="Manual Trades">
           <span class="nav-icon" aria-hidden="true">⇄</span> Manual Trades
+        </a>
+        <a class="nav-link" href="#history" data-page="history" title="Trades History" aria-label="Trades History">
+          <span class="nav-icon" aria-hidden="true">▤</span> Trades History
         </a>
         <a class="nav-link" href="#activity" data-page="activity" title="Activity" aria-label="Activity">
           <span class="nav-icon" aria-hidden="true">↗</span> Activity
@@ -65,7 +68,6 @@
         <div class="topbar-actions">
           <span class="environment-pill"><span class="environment-dot"></span><span id="environment-label">NOT CONNECTED</span></span>
           <button class="button button-quiet button-small" id="disconnect-button" type="button" hidden>Disconnect</button>
-          <button class="button button-quiet button-small" id="forget-saved-credentials" type="button" hidden>Forget saved PAT</button>
           <a class="help-link" href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">Deriv API docs <span aria-hidden="true">↗</span></a>
         </div>
       </header>
@@ -137,33 +139,14 @@
           </div>
           <div class="connection-content" id="connection-form-wrap">
             <div class="connection-copy">
-              <h3>Sign in securely with Deriv</h3>
-              <p>Continue to Deriv to sign in and approve access. Orbit never asks for your Deriv email password.</p>
+              <h3>Connect via Official Deriv OAuth</h3>
+              <p>Authorize access directly on <strong>auth.deriv.com</strong>. Orbit is an independent third-party interface built on the official Deriv API and never collects passwords.</p>
               <div class="security-note"><span aria-hidden="true">⌑</span> Your authorization is held in a secure, HttpOnly session cookie. You can disconnect without signing out.</div>
             </div>
             <div class="connect-form oauth-connect-block" id="oauth-connect-block">
-              <a class="button button-primary oauth-login-button connect-submit" id="oauth-login-button" href="/api/oauth/start">Continue with Deriv <span aria-hidden="true">→</span></a>
-              <p class="form-hint" id="oauth-hint">Sign in on Deriv’s secure website to load and connect your demo or real accounts in one click.</p>
+              <a class="button oauth-login-button connect-submit" id="oauth-login-button" href="/api/oauth/start">Connect on auth.deriv.com <span aria-hidden="true">→</span></a>
+              <p class="form-hint" id="oauth-hint">You will be redirected to Deriv’s official OAuth server (auth.deriv.com) to grant trade scope. You can revoke access anytime.</p>
             </div>
-            <details class="pat-fallback" id="pat-fallback">
-              <summary>Use a Personal Access Token instead</summary>
-              <form class="connect-form" id="credentials-form">
-                <label for="app-id">Deriv App ID</label>
-                <input id="app-id" name="appId" type="text" maxlength="128" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Enter your registered App ID" required>
-                <label for="api-token">Personal Access Token</label>
-                <div class="token-input">
-                  <input id="api-token" name="token" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste a trade-scoped token" required>
-                  <button class="token-toggle" id="toggle-token-visibility" type="button" aria-label="Show token" aria-pressed="false">Show</button>
-                </div>
-                <label class="remember-token" for="remember-token">
-                  <input id="remember-token" type="checkbox">
-                  <span>Remember App ID and token until this tab closes</span>
-                </label>
-                <p class="form-hint remember-warning">Saved in this tab only. Scripts running on this site can access session storage.</p>
-                <button class="button button-dark connect-submit" id="load-accounts-button" type="submit">Load my accounts <span aria-hidden="true">→</span></button>
-                <p class="form-hint">Enter the numeric or alphanumeric App ID for your registered application (not its name or OAuth client ID). Create or find it at <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">developers.deriv.com ↗</a></p>
-              </form>
-            </details>
           </div>
           <div class="account-pick" id="account-pick" hidden>
             <div>
@@ -191,6 +174,26 @@
               <h2>Your bots <span class="heading-count" id="bots-heading-count">0</span></h2>
             </div>
             <span class="section-caption">Independent strategies · shared risk controls</span>
+          </div>
+
+          <div class="card bot-library" id="bot-library">
+            <div class="bot-library-head">
+              <div>
+                <p class="eyebrow">LIVE-TESTED STRATEGIES</p>
+                <h3>Ready-Made Bot Library</h3>
+                <p class="bot-library-sub">Dual-leg bots tested across 5,000 real Deriv ticks with live quotes. Add any bot in one click or open it in the builder to customize.</p>
+              </div>
+              <div class="bot-library-filters" id="bot-library-filters" role="tablist" aria-label="Filter bots by category">
+                <button type="button" class="lib-filter-btn is-active" data-lib-cat="all" role="tab" aria-selected="true">All</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="rise_fall" role="tab" aria-selected="false">Rise / Fall</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="rise_fall_equal" role="tab" aria-selected="false">Rise/Eq · Ties</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="higher_lower" role="tab" aria-selected="false">Higher / Lower</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="over_under" role="tab" aria-selected="false">Over / Under</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="even_odd" role="tab" aria-selected="false">Even / Odd</button>
+              </div>
+            </div>
+            <div class="bot-library-grid" id="bot-library-grid"></div>
+            <p class="bot-library-note">Test results reflect 5,000 real historical Deriv ticks &amp; live quotes. Always test on Demo first and keep Take-Profit / Loss-Limit active.</p>
           </div>
 
           <div class="bot-layout">
@@ -223,6 +226,10 @@
                   <button class="button button-quiet button-small" id="import-presets-button" type="button">Import</button>
                   <input type="file" id="import-presets-file" accept=".json,application/json" hidden>
                 </div>
+              </div>
+              <div class="bot-edit-banner" id="bot-edit-banner" hidden>
+                <span id="bot-edit-label">Editing bot</span>
+                <button class="text-button" id="cancel-bot-edit-button" type="button">Cancel edit</button>
               </div>
               <form id="bot-form">
                 <label for="bot-name">Bot name</label>
@@ -260,6 +267,7 @@
                       <label for="hedge-pair-select">Pair type</label>
                       <select id="hedge-pair-select">
                         <option value="rise_fall">Rise + Fall (Best on Step Index even ticks &gt;200%)</option>
+                        <option value="rise_fall_equal">Rise/Eq + Fall/Eq (Lowest 1.7% Edge · Ties Win Both)</option>
                         <option value="higher_lower">Higher + Lower (Custom barriers)</option>
                         <option value="even_odd">Even + Odd (Digits)</option>
                         <option value="over_under">Over + Under (Digit strangle)</option>
@@ -307,7 +315,7 @@
                       <div class="scanner-gate-field">
                         <label for="min-profit-pct-input">Min net profit % per win</label>
                         <div class="input-with-suffix">
-                          <input id="min-profit-pct-input" type="number" min="0" max="500" step="1" value="5">
+                          <input id="min-profit-pct-input" type="number" min="0.01" max="500" step="0.1" value="0.1">
                           <span>%</span>
                         </div>
                       </div>
@@ -417,6 +425,16 @@
                       <label for="stake-steps-input" id="stake-steps-label">Max compounding steps</label>
                       <input id="stake-steps-input" type="number" min="1" max="5" step="1" value="2">
                     </div>
+                    <div class="field">
+                      <label for="bot-min-stake-input">Min stake per trade (optional)</label>
+                      <input id="bot-min-stake-input" type="number" min="0" step="0.01" value="" placeholder="Global / default">
+                      <small class="field-hint">Floor for this bot's trade stake (0 or blank = use global/default).</small>
+                    </div>
+                    <div class="field">
+                      <label for="bot-max-stake-input">Max stake per trade (optional)</label>
+                      <input id="bot-max-stake-input" type="number" min="0" step="0.01" value="" placeholder="No cap / global">
+                      <small class="field-hint">Cap for this bot's trade stake (clamps recovery/Paroli growth).</small>
+                    </div>
                   </div>
                 </details>
 
@@ -424,8 +442,8 @@
                   <div class="strategy-icon" aria-hidden="true">↗</div>
                   <div class="strategy-copy"><strong>Immediate · repeat until stopped</strong><span>Starting places the selected contract(s) now. Settled positions are replenished while the bot is running and limits allow.</span></div>
                 </div>
-                <label for="trade-limit-input">Max contracts purchased by this bot</label>
-                <div class="input-with-suffix"><input id="trade-limit-input" type="number" min="1" max="100" step="1" value="10" required><span>per session</span></div>
+                <label for="trade-limit-input">Trades per run</label>
+                <div class="input-with-suffix"><input id="trade-limit-input" type="number" min="1" max="500" step="1" value="10" required><span>per run</span></div>
 
                 <button class="button button-primary builder-submit" id="create-bot-button" type="submit">Add bot <span aria-hidden="true">+</span></button>
                 <p class="builder-footnote">A hedge uses two position slots. Orders stop at the per-bot, global position, or session loss limit. Open contracts remain in Deriv after Stop.</p>
@@ -485,6 +503,30 @@
 
                   <!-- Subtle hover crosshair HUD (only visible when hovering) -->
                   <div class="dt-crosshair-hud" id="dt-crosshair-hud" hidden></div>
+
+                  <!-- Floating Deriv-style Live / Settled Contract Tracker Card -->
+                  <div class="dt-contract-card" id="dt-contract-card" hidden>
+                    <div class="dt-cc-head">
+                      <span class="dt-cc-status" id="dt-cc-status">Open</span>
+                      <strong class="dt-cc-title" id="dt-cc-title">Higher</strong>
+                      <span class="dt-cc-progress-text" id="dt-cc-progress-text">0 / 10 ticks</span>
+                      <button class="dt-cc-dismiss" id="dt-cc-dismiss" type="button" title="Dismiss from chart" aria-label="Dismiss contract overlay">×</button>
+                    </div>
+                    <progress class="dt-cc-progress" id="dt-cc-progress" max="100" value="0"></progress>
+                    <div class="dt-cc-grid">
+                      <div><span>Stake</span><strong id="dt-cc-stake">—</strong></div>
+                      <div><span>Payout</span><strong id="dt-cc-payout">—</strong></div>
+                      <div><span>Entry</span><strong id="dt-cc-entry">—</strong></div>
+                      <div><span>Target</span><strong id="dt-cc-barrier">—</strong></div>
+                    </div>
+                    <div class="dt-cc-foot">
+                      <div class="dt-cc-pnl-wrap">
+                        <span id="dt-cc-pnl-label">Indicative P&amp;L</span>
+                        <strong class="dt-cc-pnl" id="dt-cc-pnl">—</strong>
+                      </div>
+                      <button class="dt-cc-sell-btn" id="dt-cc-sell-btn" type="button" hidden>Sell</button>
+                    </div>
+                  </div>
 
                   <!-- Bottom-left minimal vertical floating icon stack (just like Deriv!) -->
                   <div class="dt-float-left">
@@ -653,6 +695,105 @@
           </div>
         </section>
 
+        <section class="history-section" id="history-section" data-page="history" hidden>
+          <div class="hist-header">
+            <div class="hist-header-copy">
+              <p class="eyebrow">TRADING LEDGER</p>
+              <h2>Trades History</h2>
+              <p class="hist-subtitle">Live positions and closed trade performance across manual trades and bots (MT4/MT5 style).</p>
+            </div>
+            <div class="hist-header-actions">
+              <button class="button button-outline" id="hist-refresh-button" type="button">Sync Deriv history</button>
+              <button class="button button-outline" id="hist-export-csv" type="button">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="hist-kpi-grid" aria-label="Account trading summary">
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Balance</span>
+              <strong class="hist-kpi-value" id="hist-balance">—</strong>
+              <span class="hist-kpi-sub">Account equity</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Floating P&amp;L</span>
+              <strong class="hist-kpi-value" id="hist-floating-pnl">—</strong>
+              <span class="hist-kpi-sub">Open positions</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Realized Profit</span>
+              <strong class="hist-kpi-value" id="hist-realized-pnl">—</strong>
+              <span class="hist-kpi-sub">Closed net P&amp;L</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Win Rate</span>
+              <strong class="hist-kpi-value" id="hist-win-rate">—</strong>
+              <span class="hist-kpi-sub" id="hist-wl-sub">0W · 0L</span>
+            </article>
+            <article class="hist-kpi-card">
+              <span class="hist-kpi-label">Profit Factor</span>
+              <strong class="hist-kpi-value" id="hist-profit-factor">—</strong>
+              <span class="hist-kpi-sub" id="hist-volume-sub">$0.00 staked</span>
+            </article>
+          </div>
+
+          <div class="hist-toolbar">
+            <div class="hist-subtabs" id="hist-subtabs" role="tablist" aria-label="Trade view">
+              <button type="button" class="hist-tab-btn is-active" id="hist-tab-all" data-hist-tab="all" role="tab" aria-selected="true">All <span class="hist-tab-pill" id="hist-all-count">0</span></button>
+              <button type="button" class="hist-tab-btn" id="hist-tab-live" data-hist-tab="live" role="tab" aria-selected="false">Live Trades <span class="hist-tab-pill" id="hist-live-count">0</span></button>
+              <button type="button" class="hist-tab-btn" id="hist-tab-closed" data-hist-tab="closed" role="tab" aria-selected="false">Closed History <span class="hist-tab-pill" id="hist-closed-count">0</span></button>
+            </div>
+            <div class="hist-filters">
+              <select id="hist-source-filter" aria-label="Filter by source">
+                <option value="all">All sources</option>
+                <option value="manual">Manual only</option>
+                <option value="bots">All bots</option>
+              </select>
+              <select id="hist-result-filter" aria-label="Filter by outcome">
+                <option value="all">All outcomes</option>
+                <option value="open">Live / Open</option>
+                <option value="won">Won</option>
+                <option value="lost">Lost</option>
+                <option value="sold">Sold early</option>
+              </select>
+              <select id="hist-period-filter" aria-label="Filter by period">
+                <option value="all">All loaded</option>
+                <option value="session">This session</option>
+                <option value="today">Today</option>
+                <option value="7d">Last 7 days</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="hist-table-wrap">
+            <table class="hist-table" id="hist-table">
+              <thead>
+                <tr>
+                  <th>Time / ID</th>
+                  <th>Source</th>
+                  <th>Symbol</th>
+                  <th>Type</th>
+                  <th>Entry → Spot / Exit</th>
+                  <th>Stake</th>
+                  <th>Payout</th>
+                  <th>Status</th>
+                  <th>Profit</th>
+                </tr>
+              </thead>
+              <tbody id="hist-table-body"></tbody>
+              <tfoot id="hist-table-foot">
+                <tr>
+                  <td colspan="5" id="hist-foot-summary">Showing 0 trades</td>
+                  <td id="hist-foot-stake">—</td>
+                  <td id="hist-foot-payout">—</td>
+                  <td id="hist-foot-gross">—</td>
+                  <td id="hist-foot-net">—</td>
+                </tr>
+              </tfoot>
+            </table>
+            <p class="hist-empty" id="hist-empty">No trades recorded yet. Connect your Deriv account to load history or start trading.</p>
+          </div>
+        </section>
+
         <section class="risk-section panel" id="risk-controls" data-page="overview">
           <div class="section-heading">
             <div><p class="eyebrow">SESSION GUARDRAILS</p><h2>Risk controls</h2></div>
@@ -685,6 +826,20 @@
               <div><strong>Max streak losses</strong><small>Pause trading after consecutive losing cycles.</small></div>
               <div class="input-with-suffix risk-input"><input id="max-consec-losses-input" type="number" min="0" max="50" step="1" value="0" placeholder="Off" aria-label="Max streak losses"><span>streak</span></div>
             </div>
+            <div class="risk-setting risk-setting-range">
+              <div><strong>Trade stake range</strong><small>Min and max stake allowed per trade (0 = off).</small></div>
+              <div class="risk-range-inputs">
+                <div class="input-with-suffix risk-range-input"><span>Min</span><input id="min-stake-limit-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Minimum stake per trade"></div>
+                <div class="input-with-suffix risk-range-input"><span>Max</span><input id="max-stake-limit-input" type="number" min="0" step="0.01" value="0" placeholder="Off" aria-label="Maximum stake per trade"></div>
+              </div>
+            </div>
+          </div>
+          <div class="risk-actions-row">
+            <div class="risk-save-meta">
+              <span class="risk-save-status is-saved" id="risk-save-status" aria-live="polite">Saved</span>
+              <small class="risk-save-hint">Saved risk controls persist on this device across reloads and sessions.</small>
+            </div>
+            <button class="button button-primary button-small" id="save-risk-controls-button" type="button">Save risk controls</button>
           </div>
           <div class="risk-warning"><span aria-hidden="true">!</span> New bot and manual orders stop when a limit is reached. Existing contracts remain open until they expire or are closed in your Deriv account.</div>
         </section>
@@ -702,10 +857,13 @@
           </div>
         </section>
         <footer class="page-footer">
-          <span>Orbit is an independent third-party interface and is not affiliated with Deriv.</span>
-          <a href="https://developers.deriv.com/docs/" target="_blank" rel="noreferrer">API documentation ↗</a>
-          <a href="privacy.html">Privacy</a>
-          <a href="safety.html">Trading safety</a>
+          <span>Orbit is an independent third-party application powered by the official Deriv API. Orbit is not affiliated with, endorsed by, or operated by Deriv.com. Trading options carries risk of loss.</span>
+          <div class="page-footer-links">
+            <a href="privacy.html">Privacy &amp; Risk Notice</a>
+            <a href="safety.html">Trading Safety</a>
+            <a href="execution-drawer.html">Simulator</a>
+            <a href="https://developers.deriv.com/" target="_blank" rel="noreferrer">Deriv API Docs ↗</a>
+          </div>
         </footer>
       </div>
     </main>
@@ -721,8 +879,174 @@
       </div>
     </div>
   </div>
+  <div class="modal-backdrop bot-live-backdrop" id="bot-live-modal" hidden role="dialog" aria-modal="true" aria-labelledby="blm-title">
+    <div class="bot-live-card">
+      <div class="blm-head">
+        <div class="blm-head-title">
+          <span class="blm-status-pill" id="blm-status-pill">Stopped</span>
+          <div>
+            <h3 id="blm-title">Bot Monitor</h3>
+            <p class="blm-subtitle" id="blm-subtitle">—</p>
+          </div>
+        </div>
+        <div class="blm-head-actions">
+          <button class="button button-quiet button-small" id="blm-collapse-btn" type="button" title="Collapse live monitor to bottom bar" aria-label="Collapse live monitor">▾ Collapse</button>
+          <button class="button button-quiet button-small" id="blm-fullscreen-btn" type="button" aria-pressed="false" title="Toggle fullscreen live view" aria-label="Toggle fullscreen live view">⤢ Fullscreen</button>
+          <button class="button button-dark" id="blm-toggle-btn" type="button">Start bot</button>
+          <button class="button button-outline" id="blm-close-btn" type="button" aria-label="Close live monitor">Close</button>
+        </div>
+      </div>
+
+      <div class="blm-live-banner" id="blm-live-banner">
+        <span class="blm-live-dot" id="blm-live-dot" aria-hidden="true"></span>
+        <div class="blm-live-copy">
+          <strong id="blm-live-status">Idle</strong>
+          <span class="blm-stop-detail" id="blm-stop-detail" hidden></span>
+        </div>
+        <button class="button button-outline blm-unlock-btn" id="blm-unlock-btn" type="button" hidden>Go to Risk Controls</button>
+      </div>
+
+      <div class="blm-kpi-grid">
+        <div class="blm-kpi"><span>Net P&amp;L</span><strong id="blm-net-pnl">$0.00</strong></div>
+        <div class="blm-kpi"><span>Floating P&amp;L</span><strong id="blm-floating-pnl">$0.00</strong></div>
+        <div class="blm-kpi">
+          <span>Trades</span>
+          <strong id="blm-trades-text">0 / 0</strong>
+          <progress class="blm-progress" id="blm-trades-progress" max="100" value="0"></progress>
+        </div>
+        <div class="blm-kpi"><span>Win Rate</span><strong id="blm-win-rate">—</strong></div>
+        <div class="blm-kpi"><span>Active Stake</span><strong id="blm-stake-info">—</strong></div>
+      </div>
+
+      <div class="blm-log-bar" id="blm-log-bar">
+        <div class="blm-log-meta">
+          <span class="blm-log-label">Run logs</span>
+          <span class="blm-folder-pill" id="blm-folder-label">Default folder: Not selected</span>
+        </div>
+        <div class="blm-log-actions">
+          <label class="sr-only" for="blm-log-format">Log format</label>
+          <select class="blm-log-format" id="blm-log-format" aria-label="Log file format">
+            <option value="txt">Report (.txt)</option>
+            <option value="csv">Trades (.csv)</option>
+            <option value="json">Full data (.json)</option>
+          </select>
+          <button class="button button-quiet button-small" id="blm-folder-btn" type="button">Change folder</button>
+          <button class="button button-outline button-small" id="blm-save-log-btn" type="button">Save run log</button>
+        </div>
+      </div>
+
+      <div class="blm-chart-box">
+        <div class="blm-section-head">
+          <div class="blm-chart-tabs" id="blm-chart-tabs" role="tablist">
+            <button type="button" class="blm-chart-tab is-active" id="blm-tab-price" data-blm-chart="price" role="tab" aria-selected="true">Live Market Chart</button>
+            <button type="button" class="blm-chart-tab" id="blm-tab-equity" data-blm-chart="equity" role="tab" aria-selected="false">Equity Curve</button>
+          </div>
+          <div class="blm-chart-meta">
+            <span class="blm-live-price-tag" id="blm-live-price">—</span>
+            <span id="blm-peak-info">Peak: $0.00</span>
+          </div>
+        </div>
+        <div class="blm-price-stage" id="blm-price-stage">
+          <canvas class="blm-price-canvas" id="blm-price-canvas"></canvas>
+          <div class="blm-zoom-pill">
+            <button type="button" id="blm-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+            <button type="button" id="blm-zoom-reset" title="Jump to live" aria-label="Jump to live">◎</button>
+            <button type="button" id="blm-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+          </div>
+          <p class="blm-price-overlay" id="blm-price-overlay" hidden>Loading live market chart…</p>
+        </div>
+        <div class="blm-equity-stage" id="blm-equity-stage" hidden>
+          <canvas class="blm-equity-canvas" id="blm-equity-canvas"></canvas>
+        </div>
+      </div>
+
+      <div class="blm-split">
+        <div class="blm-pane">
+          <div class="blm-section-head">
+            <strong>Open Positions</strong>
+            <span id="blm-open-count">0 active</span>
+          </div>
+          <div class="blm-open-list" id="blm-open-list"></div>
+        </div>
+        <div class="blm-pane">
+          <div class="blm-section-head">
+            <strong>Bot Trade History</strong>
+            <span id="blm-closed-count">0 closed</span>
+          </div>
+          <div class="blm-closed-wrap">
+            <table class="blm-mini-table">
+              <thead><tr><th>Time</th><th>Leg</th><th>Entry → Exit</th><th>Status</th><th>Profit</th></tr></thead>
+              <tbody id="blm-closed-body"></tbody>
+            </table>
+            <p class="blm-empty" id="blm-closed-empty">No settled trades for this bot yet.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="blm-collapsed-bar" id="blm-collapsed-bar" role="region" aria-label="Minimized bot live monitor" hidden>
+    <div class="blm-mini-info">
+      <span class="blm-status-pill" id="blm-mini-status-pill">Running</span>
+      <strong class="blm-mini-title" id="blm-mini-title">Bot</strong>
+      <span class="blm-mini-metric" id="blm-mini-pnl">$0.00</span>
+      <span class="blm-mini-metric muted" id="blm-mini-trades">0 trades</span>
+    </div>
+    <div class="blm-mini-actions">
+      <button class="button button-primary button-small" id="blm-expand-btn" type="button">▴ Expand</button>
+      <button class="button button-outline button-small" id="blm-mini-toggle-btn" type="button">Stop</button>
+      <button class="button button-quiet button-small" id="blm-mini-close-btn" type="button" aria-label="Close monitor">✕</button>
+    </div>
+  </div>
+  <div class="modal-backdrop trade-detail-backdrop" id="trade-detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="tdm-title">
+    <div class="trade-detail-card">
+      <div class="tdm-head">
+        <div class="tdm-head-left">
+          <span class="tdm-status-pill" id="tdm-status-pill">Closed</span>
+          <div>
+            <h3 id="tdm-title">Trade Details</h3>
+            <p class="tdm-subtitle" id="tdm-subtitle">—</p>
+          </div>
+        </div>
+        <button class="button button-outline" id="tdm-close-btn" type="button" aria-label="Close trade details">Close</button>
+      </div>
+
+      <div class="tdm-profit-strip" id="tdm-profit-strip">
+        <div>
+          <span>Net Profit / Loss</span>
+          <strong class="tdm-profit-val" id="tdm-profit">$0.00</strong>
+        </div>
+        <div class="tdm-profit-right">
+          <span id="tdm-roi-text">—</span>
+          <strong id="tdm-source-badge">Manual</strong>
+        </div>
+      </div>
+
+      <div class="tdm-grid">
+        <div class="tdm-cell"><span>Contract ID</span><strong id="tdm-id">—</strong></div>
+        <div class="tdm-cell"><span>Duration / Ticks</span><strong id="tdm-duration">—</strong></div>
+        <div class="tdm-cell"><span>Stake</span><strong id="tdm-stake">—</strong></div>
+        <div class="tdm-cell"><span>Payout</span><strong id="tdm-payout">—</strong></div>
+        <div class="tdm-cell"><span>Entry Spot</span><strong id="tdm-entry">—</strong></div>
+        <div class="tdm-cell"><span>Target Barrier</span><strong id="tdm-barrier">—</strong></div>
+        <div class="tdm-cell"><span>Exit / Spot</span><strong id="tdm-exit">—</strong></div>
+        <div class="tdm-cell"><span>Open → Close</span><strong id="tdm-times">—</strong></div>
+      </div>
+
+      <div class="tdm-ticks-box" id="tdm-ticks-box">
+        <div class="tdm-ticks-head">
+          <strong>Tick-by-Tick Path</strong>
+          <span id="tdm-ticks-meta">—</span>
+        </div>
+        <canvas class="tdm-tick-canvas" id="tdm-tick-canvas"></canvas>
+        <div class="tdm-tick-list" id="tdm-tick-list"></div>
+      </div>
+
+      <p class="tdm-longcode" id="tdm-longcode" hidden></p>
+    </div>
+  </div>
   <script src="strategy-engine.js"></script>
   <script src="dtrader-chart.js"></script>
+  <script src="bot-log-saver.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -14,13 +14,20 @@ const {
   roundCurrency,
   splitPairStake,
   evaluateDualLegPayoff,
+  computeBinomialTieProbability,
+  computeStepIndexEfficiency,
+  runMonteCarloSessions,
   rankScannedPairs,
   getCandidateTickDurations,
   computeNextStake,
   evaluateSessionGuard,
   evaluateEntryTrigger,
   evaluateGapLockTrigger,
-  runTickBacktest
+  runTickBacktest,
+  normalizeDerivProfitTableRow,
+  filterTradeHistory,
+  computeTradeHistoryStats,
+  formatTradesCsv
 } = OrbitStrategy;
 
 // ---------------------------------------------------------------------------
@@ -684,4 +691,531 @@ test('runTickBacktest supports dual_even_odd, single_fall, digit_streak trigger,
   assert.equal(sf.wins, 2);
   assert.equal(sf.losses, 1);
   assert.ok(sf.trades[2].stake > 2); // Recovery stake stepped up after cycle 2 loss
+});
+
+// ---------------------------------------------------------------------------
+// 8. Rise/Fall Equal, Default 0.01% Gate, Binomial Ties, Efficiency, Monte Carlo & Sort Modes
+// ---------------------------------------------------------------------------
+test('evaluateDualLegPayoff supports rise_fall_equal (CALLE+PUTE) and 0.01% default profit gate', () => {
+  // Tiny cents profit ($4.02 on $4.00 = +0.50%) passes default 0.01% gate
+  const centsPass = evaluateDualLegPayoff({
+    legA: { stake: 2, payout: 4.02, contractType: 'CALL' },
+    legB: { stake: 2, payout: 4.02, contractType: 'PUT' },
+    pairType: 'rise_fall',
+    currency: 'USD'
+  });
+  assert.equal(centsPass.minSingleLegNet, 0.02);
+  assert.equal(centsPass.minSingleLegRoiPct, 0.5);
+  assert.equal(centsPass.passesProfitGate, true);
+  assert.equal(centsPass.status, 'profitable_single');
+
+  // CALLE + PUTE: non-tie returns 1 leg ($2.80 -> -$1.20), tie wins BOTH ($5.60 -> +$1.60)
+  const rfe = evaluateDualLegPayoff({
+    legA: { stake: 2, payout: 2.80, contractType: 'CALLE' },
+    legB: { stake: 2, payout: 2.80, contractType: 'PUTE' },
+    pairType: 'rise_fall_equal',
+    currency: 'USD'
+  });
+  assert.equal(rfe.bothWinPossible, true);
+  assert.equal(rfe.bothWinNet, 1.6);
+  assert.equal(rfe.bothWinRoiPct, 40);
+  assert.equal(rfe.minSingleLegNet, -1.2);
+  assert.equal(rfe.singleLegProfitable, false);
+  assert.equal(rfe.passesProfitGate, true);
+  assert.equal(rfe.status, 'profitable_overlap');
+});
+
+test('computeBinomialTieProbability returns exact symmetric random-walk tie probabilities', () => {
+  assert.equal(computeBinomialTieProbability(0), 0);
+  assert.equal(computeBinomialTieProbability(-2), 0);
+  assert.equal(computeBinomialTieProbability(1), 0);
+  assert.equal(computeBinomialTieProbability(3), 0);
+  assert.equal(computeBinomialTieProbability(2), 0.5);
+  assert.equal(computeBinomialTieProbability(4), 0.375);
+  assert.equal(computeBinomialTieProbability(6), 0.3125);
+  assert.equal(computeBinomialTieProbability(8), 0.2734375);
+  assert.equal(computeBinomialTieProbability(10), 0.24609375);
+});
+
+test('computeStepIndexEfficiency computes EV, efficiency %, house edge %, and win rate for CALL+PUT and CALLE+PUTE', () => {
+  const rf2 = computeStepIndexEfficiency({
+    durationTicks: 2,
+    payoutA: 7.63,
+    payoutB: 7.63,
+    totalStake: 4,
+    pairType: 'rise_fall'
+  });
+  assert.equal(rf2.tieProb, 0.5);
+  assert.equal(rf2.winRatePct, 50);
+  assert.equal(rf2.expectedPayout, 3.815);
+  assert.equal(rf2.expectedNet, -0.185);
+  assert.equal(rf2.efficiencyPct, 95.375);
+  assert.equal(rf2.expectedRoiPct, -4.625);
+  assert.equal(rf2.houseEdgePct, 4.625);
+
+  const rfe4 = computeStepIndexEfficiency({
+    durationTicks: 4,
+    payoutA: 2.80,
+    payoutB: 2.80,
+    totalStake: 4,
+    pairType: 'rise_fall_equal'
+  });
+  // 0.625 * 2.80 + 0.375 * 5.60 = 1.75 + 2.10 = 3.85 -> 96.25% efficiency
+  assert.equal(rfe4.tieProb, 0.375);
+  assert.equal(rfe4.winRatePct, 37.5);
+  assert.equal(rfe4.expectedPayout, 3.85);
+  assert.equal(rfe4.efficiencyPct, 96.25);
+  assert.equal(rfe4.houseEdgePct, 3.75);
+  assert.equal(rfe4.bothWinNet, 1.6);
+});
+
+test('rankScannedPairs supports sortBy efficiency, win_rate, and roi', () => {
+  const candidates = [
+    {
+      duration: 2,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 7.63, contractType: 'CALL' },
+      legB: { stake: 2, payout: 7.63, contractType: 'PUT' }
+    },
+    {
+      duration: 6,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 5.70, contractType: 'CALL' },
+      legB: { stake: 2, payout: 5.70, contractType: 'PUT' }
+    },
+    {
+      duration: 10,
+      durationUnit: 't',
+      pairType: 'rise_fall',
+      legA: { stake: 2, payout: 5.06, contractType: 'CALL' },
+      legB: { stake: 2, payout: 5.06, contractType: 'PUT' }
+    }
+  ];
+
+  // ROI mode: 2-tick (+90.75%) wins
+  const byRoi = rankScannedPairs(candidates, { sortBy: 'roi' });
+  assert.equal(byRoi.best.duration, 2);
+
+  // Efficiency mode: 6-tick (0.6875 * 5.70 / 4 = 97.96875%) beats 10-tick (95.37%) & 2-tick (95.375%)
+  const byEff = rankScannedPairs(candidates, { sortBy: 'efficiency' });
+  assert.equal(byEff.best.duration, 6);
+
+  // Win-rate mode: 10-tick (75.39%) wins
+  const byWin = rankScannedPairs(candidates, { sortBy: 'win_rate' });
+  assert.equal(byWin.best.duration, 10);
+});
+
+test('runMonteCarloSessions is deterministic with seed and respects TP/SL bounds', () => {
+  const mc1 = runMonteCarloSessions({
+    winProb: 0.5,
+    winNet: 3.63,
+    lossNet: -4.0,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 42
+  });
+  const mc2 = runMonteCarloSessions({
+    winProb: 0.5,
+    winNet: 3.63,
+    lossNet: -4.0,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 42
+  });
+
+  assert.deepEqual(mc1, mc2);
+  assert.equal(mc1.sessions, 500);
+  assert.equal(mc1.tpHits + mc1.slHits + mc1.timeouts, 500);
+  assert.ok(mc1.tpHitRatePct > 30 && mc1.tpHitRatePct < 80);
+
+  // 3-outcome CALLE+PUTE simulation
+  const mc3 = runMonteCarloSessions({
+    winProb: 0.375,
+    winNet: 1.60,
+    bothWinProb: 0,
+    bothWinNet: 0,
+    lossNet: -1.20,
+    takeProfit: 15,
+    stopLoss: 20,
+    sessions: 500,
+    maxCyclesPerSession: 400,
+    seed: 99
+  });
+  assert.equal(mc3.tpHits + mc3.slHits + mc3.timeouts, 500);
+});
+
+test('runTickBacktest supports dual_rise_fall_equal, dual_over_under, and dual_even_odd asymmetric stakes', () => {
+  // 1. dual_rise_fall_equal: tie wins BOTH legs (+$1.60), non-tie returns 1 leg (-$1.20)
+  const rfeTicks = [
+    { epoch: 1, quote: 8500.0 },
+    { epoch: 2, quote: 8500.1 },
+    { epoch: 3, quote: 8500.0 }, // Cycle 1 (0->2): tie! both win -> 2.80+2.80-4.00 = +1.60
+    { epoch: 4, quote: 8500.1 },
+    { epoch: 5, quote: 8500.2 }  // Cycle 2 (2->4): rise! 1 leg wins -> 2.80-4.00 = -1.20
+  ];
+  const rfeBt = runTickBacktest({
+    ticks: rfeTicks,
+    mode: 'dual_rise_fall_equal',
+    durationTicks: 2,
+    stakeA: 2,
+    stakeB: 2,
+    payoutMultiplierA: 1.4,
+    payoutMultiplierB: 1.4
+  });
+  assert.equal(rfeBt.totalCycles, 2);
+  assert.equal(rfeBt.bothWins, 1);
+  assert.equal(rfeBt.singleWins, 1);
+  assert.equal(rfeBt.wins, 1);
+  assert.equal(rfeBt.losses, 1);
+  assert.equal(rfeBt.ties, 1);
+  assert.equal(rfeBt.netPnl, 0.4);
+
+  // 2. dual_over_under: Over 5 / Under 4 with pipSize 0.1
+  const ouTicks = [
+    { epoch: 1, quote: 100.0 },
+    { epoch: 2, quote: 100.7 }, // digit 7 (>5) -> legA wins (+$0.76)
+    { epoch: 3, quote: 100.2 }, // digit 2 (<4) -> legB wins (+$0.76)
+    { epoch: 4, quote: 100.5 }  // digit 5 -> both lose (-$4.00)
+  ];
+  const ouBt = runTickBacktest({
+    ticks: ouTicks,
+    mode: 'dual_over_under',
+    durationTicks: 1,
+    stakeA: 2,
+    stakeB: 2,
+    payoutMultiplierA: 2.38,
+    payoutMultiplierB: 2.38,
+    digitA: 5,
+    digitB: 4,
+    pipSize: 0.1
+  });
+  assert.equal(ouBt.totalCycles, 3);
+  assert.equal(ouBt.wins, 2);
+  assert.equal(ouBt.losses, 1);
+  assert.equal(ouBt.bothLosses, 1);
+  assert.equal(ouBt.netPnl, -2.48); // 0.76 + 0.76 - 4.00
+
+  // 3. dual_even_odd asymmetric stakes ($3 Even + $1 Odd, 1.95x) with smart_recovery
+  const asymTicks = [
+    { epoch: 1, quote: 100.0 },
+    { epoch: 2, quote: 100.1 }, // Odd -> $1 leg wins ($1.95 - $4.00 = -$2.05 loss!)
+    { epoch: 3, quote: 100.2 }  // Even -> $3 leg wins with recovery scaling!
+  ];
+  const asymBt = runTickBacktest({
+    ticks: asymTicks,
+    mode: 'dual_even_odd',
+    durationTicks: 1,
+    stakeA: 3,
+    stakeB: 1,
+    payoutMultiplierA: 1.95,
+    payoutMultiplierB: 1.95,
+    stakeStrategy: 'smart_recovery',
+    stakeParams: { maxRecoverySteps: 2, maxStake: 40 },
+    pipSize: 0.1
+  });
+  assert.equal(asymBt.totalCycles, 2);
+  assert.equal(asymBt.losses, 1);
+  assert.equal(asymBt.wins, 1);
+  assert.equal(asymBt.trades[0].stake, 4);
+  assert.equal(asymBt.trades[0].netPnl, -2.05);
+  assert.ok(asymBt.trades[1].stake > 4);
+  assert.ok(asymBt.netPnl > 0);
+});
+
+// ---------------------------------------------------------------------------
+// 7. MT4/MT5 Trade History Normalization, Filtering, Stats & Safe CSV Export
+// ---------------------------------------------------------------------------
+test('normalizeDerivProfitTableRow parses Step Index, R_100, and 1HZ100V shortcodes & derives profit/status', () => {
+  const stpWin = normalizeDerivProfitTableRow({
+    contract_id: 2450192831,
+    buy_price: '2.00',
+    sell_price: '3.82',
+    payout: '3.82',
+    purchase_time: 1700000100,
+    sell_time: 1700000110,
+    shortcode: 'CALL_STPRNG_2_1700000100_2T_S0P_0',
+    longcode: 'Win payout if Step Index is strictly higher than entry spot after 2 ticks.'
+  });
+
+  assert.equal(stpWin.contractId, '2450192831');
+  assert.equal(stpWin.source, 'deriv');
+  assert.equal(stpWin.sourceLabel, 'Deriv Account');
+  assert.equal(stpWin.botId, null);
+  assert.equal(stpWin.botName, '');
+  assert.equal(stpWin.contractType, 'CALL');
+  assert.equal(stpWin.symbol, 'stpRNG');
+  assert.equal(stpWin.buyPrice, 2);
+  assert.equal(stpWin.sellPrice, 3.82);
+  assert.equal(stpWin.payout, 3.82);
+  assert.equal(stpWin.profit, 1.82);
+  assert.equal(stpWin.purchaseTime, 1700000100);
+  assert.equal(stpWin.sellTime, 1700000110);
+  assert.equal(stpWin.status, 'won');
+  assert.equal(stpWin.settled, true);
+  assert.match(stpWin.longcode, /Step Index/);
+
+  const stp2Tie = normalizeDerivProfitTableRow({
+    transaction_id: 998877,
+    buy_price: 2,
+    sell_price: 2,
+    payout: 3.10,
+    purchase_time: 1700000200,
+    sell_time: 1700000204,
+    shortcode: 'CALLE_STPRNG2_2_1700000200_2T_S0P_0'
+  });
+  assert.equal(stp2Tie.contractId, '998877');
+  assert.equal(stp2Tie.contractType, 'CALLE');
+  assert.equal(stp2Tie.symbol, 'stpRNG2');
+  assert.equal(stp2Tie.profit, 0);
+  assert.equal(stp2Tie.status, 'sold');
+
+  const r100Loss = normalizeDerivProfitTableRow({
+    contract_id: 556677,
+    buy_price: 2,
+    sell_price: 0,
+    payout: 3.91,
+    purchase_time: 1700000300,
+    sell_time: 1700000305,
+    shortcode: 'DIGITOVER_R_100_2_1700000300_1T_5_0'
+  });
+  assert.equal(r100Loss.contractType, 'DIGITOVER');
+  assert.equal(r100Loss.symbol, 'R_100');
+  assert.equal(r100Loss.profit, -2);
+  assert.equal(r100Loss.status, 'lost');
+
+  const hzExplicit = normalizeDerivProfitTableRow({
+    contract_id: 112233,
+    contract_type: 'HIGHER',
+    underlying_symbol: '1HZ100V',
+    buy_price: 5,
+    sell_price: 7.5,
+    payout: 7.5,
+    profit: 2.45, // explicit finite profit overrides sell - buy
+    purchase_time: 1700000400,
+    sell_time: 1700000420,
+    shortcode: 'CALL_1HZ100V_5_1700000400_5T_S0P_0'
+  });
+  assert.equal(hzExplicit.contractType, 'HIGHER');
+  assert.equal(hzExplicit.symbol, '1HZ100V');
+  assert.equal(hzExplicit.profit, 2.45);
+  assert.equal(hzExplicit.status, 'won');
+});
+
+test('filterTradeHistory filters across tabs, sources, results, and periods and sorts open first then newest', () => {
+  const nowDate = new Date(2026, 5, 15, 15, 0, 0); // June 15, 2026 15:00 local
+  const nowMs = nowDate.getTime();
+  const nowSec = Math.floor(nowMs / 1000);
+  const dayStartSec = Math.floor(new Date(2026, 5, 15, 0, 0, 0).getTime() / 1000);
+
+  const trades = [
+    {
+      contractId: 'open-old',
+      source: 'manual',
+      botId: null,
+      settled: false,
+      status: 'open',
+      fromSession: true,
+      purchaseTime: nowSec - 120,
+      sellTime: 0
+    },
+    {
+      contractId: 'open-new',
+      source: 'bot',
+      botId: 'bot-alpha',
+      settled: false,
+      status: 'open',
+      fromSession: true,
+      purchaseTime: nowSec - 30,
+      sellTime: 0
+    },
+    {
+      contractId: 'closed-today-win',
+      source: 'bot',
+      botId: 'bot-alpha',
+      settled: true,
+      status: 'won',
+      fromSession: true,
+      purchaseTime: dayStartSec + 60,
+      sellTime: dayStartSec + 120
+    },
+    {
+      contractId: 'closed-3d-loss',
+      source: 'bot',
+      botId: 'bot-beta',
+      settled: true,
+      status: 'lost',
+      fromSession: false,
+      purchaseTime: nowSec - 3 * 86400,
+      sellTime: nowSec - 3 * 86400 + 10
+    },
+    {
+      contractId: 'closed-10d-sold',
+      source: 'manual',
+      botId: null,
+      settled: true,
+      status: 'sold',
+      fromSession: false,
+      purchaseTime: nowSec - 10 * 86400,
+      sellTime: nowSec - 10 * 86400 + 15
+    }
+  ];
+
+  // Tab 'all': open trades first (newest purchaseTime), then closed (newest sellTime)
+  const all = filterTradeHistory(trades, { tab: 'all', nowMs });
+  assert.deepEqual(all.map(t => t.contractId), [
+    'open-new',
+    'open-old',
+    'closed-today-win',
+    'closed-3d-loss',
+    'closed-10d-sold'
+  ]);
+
+  // Tab 'live' & 'closed'
+  assert.deepEqual(filterTradeHistory(trades, { tab: 'live' }).map(t => t.contractId), ['open-new', 'open-old']);
+  assert.deepEqual(filterTradeHistory(trades, { tab: 'closed' }).map(t => t.contractId), [
+    'closed-today-win',
+    'closed-3d-loss',
+    'closed-10d-sold'
+  ]);
+
+  // Source filters
+  assert.deepEqual(filterTradeHistory(trades, { source: 'manual' }).map(t => t.contractId), ['open-old', 'closed-10d-sold']);
+  assert.deepEqual(filterTradeHistory(trades, { source: 'bots' }).map(t => t.contractId), [
+    'open-new',
+    'closed-today-win',
+    'closed-3d-loss'
+  ]);
+  assert.deepEqual(filterTradeHistory(trades, { source: 'bot:bot-alpha' }).map(t => t.contractId), [
+    'open-new',
+    'closed-today-win'
+  ]);
+
+  // Result filters
+  assert.deepEqual(filterTradeHistory(trades, { result: 'open' }).map(t => t.contractId), ['open-new', 'open-old']);
+  assert.deepEqual(filterTradeHistory(trades, { result: 'won' }).map(t => t.contractId), ['closed-today-win']);
+  assert.deepEqual(filterTradeHistory(trades, { result: 'lost' }).map(t => t.contractId), ['closed-3d-loss']);
+  assert.deepEqual(filterTradeHistory(trades, { result: 'sold' }).map(t => t.contractId), ['closed-10d-sold']);
+
+  // Period filters
+  assert.deepEqual(filterTradeHistory(trades, { period: 'session', nowMs }).map(t => t.contractId), [
+    'open-new',
+    'open-old',
+    'closed-today-win'
+  ]);
+  assert.deepEqual(filterTradeHistory(trades, { period: 'today', nowMs }).map(t => t.contractId), [
+    'open-new',
+    'open-old',
+    'closed-today-win'
+  ]);
+  assert.deepEqual(filterTradeHistory(trades, { period: '7d', nowMs }).map(t => t.contractId), [
+    'open-new',
+    'open-old',
+    'closed-today-win',
+    'closed-3d-loss'
+  ]);
+});
+
+test('computeTradeHistoryStats computes MT4/MT5 floating/realized P&L, win rate, profit factor, and extremes', () => {
+  const stats = computeTradeHistoryStats([
+    { settled: false, buyPrice: 2, payout: 3.82, profit: 0.45, status: 'open' },
+    { settled: false, buyPrice: 3, payout: 5.50, profit: -0.20, status: 'open' },
+    { settled: true, buyPrice: 2, sellPrice: 3.82, payout: 3.82, profit: 1.82, status: 'won' },
+    { settled: true, buyPrice: 2, sellPrice: 4.18, payout: 4.18, profit: 2.18, status: 'won' },
+    { settled: true, buyPrice: 2, sellPrice: 0, payout: 3.82, profit: -2.00, status: 'lost' },
+    { settled: true, buyPrice: 1, sellPrice: 1, payout: 1.90, profit: 0, status: 'sold' }
+  ], 'USD');
+
+  assert.equal(stats.totalCount, 6);
+  assert.equal(stats.openCount, 2);
+  assert.equal(stats.closedCount, 4);
+  assert.equal(stats.wins, 2);
+  assert.equal(stats.losses, 1);
+  assert.equal(stats.breakeven, 1);
+  assert.equal(stats.winRatePct, 50);
+  assert.equal(stats.floatingPnl, 0.25);
+  assert.equal(stats.realizedPnl, 2);
+  assert.equal(stats.netPnl, 2.25);
+  assert.equal(stats.grossProfit, 4);
+  assert.equal(stats.grossLoss, 2);
+  assert.equal(stats.profitFactor, 2);
+  assert.equal(stats.totalStake, 12);
+  assert.equal(stats.totalPayout, 17.32); // open: 3.82 + 5.50, closed wins: 3.82 + 4.18
+  assert.equal(stats.bestTrade, 2.18);
+  assert.equal(stats.worstTrade, -2);
+
+  // Edge cases: empty & wins-only Infinity profitFactor
+  const emptyStats = computeTradeHistoryStats([], 'USD');
+  assert.equal(emptyStats.totalCount, 0);
+  assert.equal(emptyStats.winRatePct, 0);
+  assert.equal(emptyStats.profitFactor, 0);
+  assert.equal(emptyStats.bestTrade, 0);
+  assert.equal(emptyStats.worstTrade, 0);
+
+  const winOnlyStats = computeTradeHistoryStats([
+    { settled: true, buyPrice: 2, sellPrice: 3.82, payout: 3.82, profit: 1.82, status: 'won' }
+  ], 'USD');
+  assert.equal(winOnlyStats.profitFactor, Infinity);
+});
+
+test('formatTradesCsv quotes special chars and neutralizes formula injection while keeping numeric signs', () => {
+  const csv = formatTradesCsv([
+    {
+      contractId: 'C100',
+      purchaseTime: 1700000100,
+      sellTime: 1700000110,
+      source: 'manual',
+      sourceLabel: 'Manual, "Desk"',
+      symbol: 'stpRNG',
+      contractType: 'CALL',
+      entrySpot: 8500.1,
+      exitSpot: 8500.3,
+      barrier: '+0.50',
+      buyPrice: 2,
+      payout: 3.14,
+      status: 'won',
+      settled: true,
+      profit: 1.14
+    },
+    {
+      contractId: '=CMD|calc',
+      purchaseTime: 1700000200,
+      sellTime: 1700000210,
+      source: 'bot',
+      botName: '+SUM(A1:A2)',
+      symbol: '@R_100',
+      contractType: '-EVIL',
+      entrySpot: '\t=1+1',
+      exitSpot: '\r=2+2',
+      barrier: '-0.30',
+      buyPrice: 2,
+      payout: 3.82,
+      status: 'lost',
+      settled: true,
+      profit: -2
+    }
+  ]);
+
+  const lines = csv.split('\n');
+  assert.equal(
+    lines[0],
+    'Contract ID,Open Time,Close Time,Source,Symbol,Type,Entry Spot,Exit/Current Spot,Barrier,Stake,Payout,Status,Profit'
+  );
+  assert.equal(lines.length, 3);
+
+  // Row 1: proper quoting of comma & double quotes, signed numeric +0.50 & +1.14 preserved unescaped
+  assert.ok(lines[1].includes('"Manual, ""Desk"""'));
+  assert.ok(lines[1].includes(',+0.50,2.00,3.14,won,+1.14'));
+
+  // Row 2: formula payloads prefixed with ', while numeric -0.30 and -2.00 stay unprefixed
+  assert.ok(lines[2].startsWith("'=CMD|calc,"));
+  assert.ok(lines[2].includes(",'+SUM(A1:A2),'@R_100,'-EVIL,"));
+  assert.ok(lines[2].includes(",'\t=1+1,"));
+  assert.ok(lines[2].includes("\"\'\r=2+2\"".replace(/\\'/g, "'")));
+  assert.ok(lines[2].includes(',-0.30,2.00,3.82,lost,-2.00'));
 });
