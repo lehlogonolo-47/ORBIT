@@ -1932,6 +1932,26 @@ canvas[data-cursor="ns-resize"] { cursor: ns-resize; }
 .dt-hedge-cta strong { font-size: 12px; }
 .dt-hedge-cta span { color: var(--dt-text-muted); font-size: 9px; }
 
+.dt-auto-panel {
+  display: grid;
+  gap: 9px;
+  padding: 11px;
+  border: 1px solid var(--dt-border);
+  border-radius: 12px;
+  background: var(--dt-card);
+}
+.dt-auto-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dt-auto-head > div { display: flex; flex-direction: column; gap: 2px; }
+.dt-auto-head strong { color: var(--dt-text); font-size: 11px; }
+.dt-auto-head span { color: var(--dt-text-subtle); font-size: 9px; }
+.dt-auto-head select { width: 84px; height: 30px; padding: 0 7px; border: 1px solid var(--dt-border-strong); border-radius: 7px; background: var(--dt-surface); color: var(--dt-text); font-size: 10px; }
+.dt-auto-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.dt-auto-fields label { display: grid; gap: 4px; min-width: 0; color: var(--dt-text-muted); font-size: 8px; font-weight: 700; }
+.dt-auto-fields input { width: 100%; height: 34px; padding: 0 7px; border: 1px solid var(--dt-border); border-radius: 7px; background: var(--dt-surface); color: var(--dt-text); font-size: 10px; }
+.dt-auto-button { min-height: 38px; border: 1px solid var(--dt-border-strong); border-radius: 8px; background: var(--dt-elevated); color: var(--dt-text); font-size: 11px; font-weight: 750; }
+.dt-auto-button:hover { border-color: var(--dt-amber); }
+.dt-auto-button.is-running { border-color: var(--dt-red); color: var(--dt-side-b-text); }
+
 .dt-ticket-status {
   margin: 0;
   padding: 2px 4px;

@@ -193,6 +193,13 @@
       quoteTimer: null,
       quote: null,
       quoteTimestamp: 0,
+      auto: {
+        running: false,
+        completedRuns: 0,
+        totalRuns: 0,
+        initialPnl: 0,
+        status: 'Ready'
+      },
       lastPrice: null,
       prevPrice: null,
       pipSize: 2,
@@ -374,6 +381,12 @@
     dtAllowEquals: $('#dt-allow-equals'),
     dtBuyButton: $('#dt-buy-button'),
     dtHedgeButton: $('#dt-hedge-button'),
+    dtAutoButton: $('#dt-auto-button'),
+    dtAutoMode: $('#dt-auto-mode'),
+    dtAutoRuns: $('#dt-auto-runs'),
+    dtAutoTakeProfit: $('#dt-auto-take-profit'),
+    dtAutoStopLoss: $('#dt-auto-stop-loss'),
+    dtAutoStatus: $('#dt-auto-status'),
     dtBuyTitle: $('#dt-buy-title'),
     dtBuyPayout: $('#dt-buy-payout'),
     dtQuoteStatus: $('#dt-quote-status'),
@@ -4165,7 +4178,7 @@
   }
 
   function updateDTraderActionButtons() {
-    const readyBase = state.connected && state.sessionReady && !state.riskLocked && !state.dt.busy;
+    const readyBase = state.connected && state.sessionReady && !state.riskLocked && !state.dt.busy && !state.dt.auto.running;
     const freeSlots = state.maxPositions - state.openPositions - state.pendingPurchases;
     if (els.dtBuyButton) {
       els.dtBuyButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 1);
@@ -4317,13 +4330,16 @@
     return contractId;
   }
 
-  async function executeDTraderOrders(plans, isHedge = false) {
+  async function executeDTraderOrders(plans, isHedge = false, options = {}) {
     if (state.dt.busy) return;
     if (!state.connected || !state.sessionReady) {
       return showToast('Connect a Deriv account in Overview before placing trades.', 'error');
     }
     if (state.riskLocked) {
       return showToast('The session risk guard has stopped new trades.', 'error');
+    }
+    if (state.dt.busy) {
+      return showToast('Wait for the current manual trade to finish.', 'error');
     }
     if (checkSessionRiskGuard(true)) return;
     if (!Array.isArray(plans) || !plans.length) {
@@ -4359,7 +4375,7 @@
     updateDTraderActionButtons();
 
     try {
-      if (accountType === 'real') {
+      if (accountType === 'real' && options.confirmReal !== false) {
         const orderSummary = plans.map((plan, index) => {
           const quote = previewQuotes[index];
           return quote
@@ -4379,6 +4395,7 @@
         throw new Error('The Deriv connection changed before the order could be placed.');
       }
       if (state.riskLocked) throw new Error('The session risk guard stopped new trades.');
+      if (options.cancelIf && options.cancelIf()) return null;
       if (state.openPositions + state.pendingPurchases + requiredSlots > state.maxPositions) {
         throw new Error('Global open-position limit reached.');
       }
@@ -4413,6 +4430,7 @@
         return freshQuote;
       }));
 
+      if (options.cancelIf && options.cancelIf()) return null;
       state.dt.quote = null;
       state.dt.quoteTimestamp = 0;
       const buyResults = await Promise.allSettled(activeQuotes.map((quote) => (
@@ -4466,9 +4484,11 @@
         ? `Manual hedge opened: ${contractIds.map((id) => `#${id}`).join(' + ')}.`
         : `${activeQuotes[0].label} contract #${contractIds[0]} opened.`,
         'success');
+      return contractIds;
     } catch (err) {
       showToast(err.message, 'error');
       logActivity('Manual trade failed', err.message, 'error');
+      return null;
     } finally {
       if (state.socket === connection) {
         if (reservedSlots > 0) {
@@ -4496,6 +4516,150 @@
     const result = buildDTraderHedgePlans();
     if (result.error || !result.plans) return showToast(result.error || 'Check trade parameters.', 'error');
     await executeDTraderOrders(result.plans, true);
+  }
+
+  function updateManualAutoUi() {
+    const auto = state.dt.auto;
+    if (els.dtAutoButton) {
+      els.dtAutoButton.textContent = auto.running ? 'Stop auto trade' : 'Start auto trade';
+      els.dtAutoButton.classList.toggle('is-running', auto.running);
+    }
+    if (els.dtAutoStatus) {
+      els.dtAutoStatus.textContent = auto.running
+        ? `${auto.status} · ${auto.completedRuns}/${auto.totalRuns} runs`
+        : auto.status;
+    }
+    for (const control of [els.dtAutoMode, els.dtAutoRuns, els.dtAutoTakeProfit, els.dtAutoStopLoss]) {
+      if (control) control.disabled = auto.running;
+    }
+  }
+
+  function stopManualAuto(reason = 'Stopped by user.', severity = 'neutral') {
+    const auto = state.dt.auto;
+    if (!auto.running) return;
+    auto.running = false;
+    auto.status = reason;
+    updateManualAutoUi();
+    logActivity('Manual auto trade stopped', reason, severity === 'error' ? 'error' : 'info');
+    showToast(reason, severity === 'error' ? 'error' : 'success');
+  }
+
+  async function waitForManualContracts(contractIds, durationUnit, duration) {
+    const timeoutMs = ['h', 'd'].includes(durationUnit)
+      ? (durationUnit === 'd' ? 26 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000)
+      : 30 * 60 * 1000;
+    const startedAt = Date.now();
+    while (state.dt.auto.running && Date.now() - startedAt < timeoutMs) {
+      if (!state.connected || state.socket.readyState !== WebSocket.OPEN) {
+        throw new Error('Deriv connection closed during auto trade.');
+      }
+      const settled = contractIds.every((id) => (
+        !state.contracts.has(id) ||
+        state.recentSettledContracts.some((item) => item && String(item.contractId) === String(id))
+      ));
+      if (settled) return;
+      await sleep(500);
+    }
+    if (!state.dt.auto.running) return;
+    throw new Error('A manual auto-trade contract did not settle in time.');
+  }
+
+  function manualAutoLimitMessage() {
+    const auto = state.dt.auto;
+    const pnl = Strategy.roundCurrency(state.sessionPnl - auto.initialPnl, state.currency || 'USD');
+    const takeProfit = Math.max(0, Number(els.dtAutoTakeProfit && els.dtAutoTakeProfit.value) || 0);
+    const stopLoss = Math.max(0, Number(els.dtAutoStopLoss && els.dtAutoStopLoss.value) || 0);
+    if (takeProfit > 0 && pnl >= takeProfit) {
+      return `Take-profit reached (${formatMoney(pnl, state.currency, true)}).`;
+    }
+    if (stopLoss > 0 && pnl <= -stopLoss) {
+      return `Stop-loss reached (${formatMoney(pnl, state.currency, true)}).`;
+    }
+    return '';
+  }
+
+  async function runManualAutoTrade() {
+    if (state.dt.auto.running) {
+      stopManualAuto('Manual auto trade stopped by user.');
+      return;
+    }
+    if (!state.connected || !state.sessionReady) {
+      return showToast('Connect a Deriv account before starting auto trade.', 'error');
+    }
+    if (state.riskLocked) {
+      return showToast('The session risk guard has stopped new trades.', 'error');
+    }
+
+    const runs = Math.floor(Number(els.dtAutoRuns && els.dtAutoRuns.value));
+    const takeProfit = Math.max(0, Number(els.dtAutoTakeProfit && els.dtAutoTakeProfit.value) || 0);
+    const stopLoss = Math.max(0, Number(els.dtAutoStopLoss && els.dtAutoStopLoss.value) || 0);
+    const mode = els.dtAutoMode ? els.dtAutoMode.value : 'single';
+    if (!Number.isInteger(runs) || runs < 1 || runs > 100) {
+      return showToast('Runs must be a whole number from 1 to 100.', 'error');
+    }
+    if (!['single', 'hedge'].includes(mode)) {
+      return showToast('Choose a valid auto-trade mode.', 'error');
+    }
+
+    const accountType = getAccountType(state.account);
+    if (accountType === 'real') {
+      const accepted = await showConfirmModal({
+        title: 'Start real manual auto trade?',
+        message: `Run ${runs} ${mode === 'hedge' ? 'hedge' : 'single-contract'} trade${runs === 1 ? '' : 's'} on ${state.dt.symbol} (REAL)?\n\nTake profit: ${takeProfit > 0 ? formatMoney(takeProfit, state.currency) : 'Off'} · Stop loss: ${stopLoss > 0 ? formatMoney(stopLoss, state.currency) : 'Off'}\n\nContracts can lose the full stake.`,
+        confirmLabel: 'Start real auto trade',
+        danger: true
+      });
+      if (!accepted) return;
+    }
+
+    const auto = state.dt.auto;
+    auto.running = true;
+    auto.completedRuns = 0;
+    auto.totalRuns = runs;
+    auto.initialPnl = state.sessionPnl;
+    auto.status = 'Starting';
+    updateManualAutoUi();
+    logActivity('Manual auto trade started', `${runs} ${mode} run${runs === 1 ? '' : 's'} · TP ${takeProfit || 'off'} · SL ${stopLoss || 'off'}.`);
+
+    try {
+      for (let run = 1; run <= runs && auto.running; run += 1) {
+        auto.status = `Run ${run} of ${runs}`;
+        updateManualAutoUi();
+        const result = mode === 'hedge'
+          ? buildDTraderHedgePlans()
+          : buildDTraderProposalPlan();
+        if (result.error || !(mode === 'hedge' ? result.plans : result.plan)) {
+          throw new Error(result.error || 'Check trade parameters.');
+        }
+        const plans = mode === 'hedge' ? result.plans : [result.plan];
+        const contractIds = await executeDTraderOrders(plans, mode === 'hedge', {
+          confirmReal: false,
+          cancelIf: () => !auto.running
+        });
+        if (!contractIds || !contractIds.length) throw new Error('The current run could not be confirmed.');
+        await waitForManualContracts(contractIds, plans[0].durationUnit, plans[0].duration);
+        if (!auto.running) return;
+        auto.completedRuns = run;
+        updateManualAutoUi();
+
+        const limitMessage = manualAutoLimitMessage();
+        if (limitMessage) {
+          stopManualAuto(limitMessage, 'success');
+          return;
+        }
+      }
+      if (auto.running) {
+        auto.running = false;
+        auto.status = `Completed ${runs} run${runs === 1 ? '' : 's'}`;
+        updateManualAutoUi();
+        showToast(auto.status, 'success');
+        logActivity('Manual auto trade completed', auto.status);
+      }
+    } catch (error) {
+      if (auto.running) {
+        stopManualAuto(error.message || 'Manual auto trade stopped.', 'error');
+      }
+    }
   }
 
   async function executeDTraderBuyLegacy() {
@@ -5273,6 +5437,7 @@
     } else {
       renderRiskLockBanner();
     }
+    if (state.dt.auto.running) stopManualAuto('Auto trade stopped because the Deriv connection closed.', 'error');
     updateDTraderActionButtons();
   }
 
@@ -11006,6 +11171,7 @@
 
   if (els.dtBuyButton) els.dtBuyButton.addEventListener('click', executeDTraderBuy);
   if (els.dtHedgeButton) els.dtHedgeButton.addEventListener('click', executeDTraderHedge);
+  if (els.dtAutoButton) els.dtAutoButton.addEventListener('click', runManualAutoTrade);
   if (els.dtCcSellBtn) {
     els.dtCcSellBtn.addEventListener('click', () => {
       const id = els.dtContractCard && els.dtContractCard.dataset.contractId;
