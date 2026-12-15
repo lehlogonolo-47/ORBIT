@@ -3935,15 +3935,71 @@
     return 1;
   }
 
+  function formatSignedDtBarrier(rawBarrier, targetSide = null) {
+    const trimmed = String(rawBarrier ?? '').trim();
+    if (!/^[+-]/.test(trimmed)) return '';
+    const magnitude = trimmed.slice(1);
+    if (magnitude === '' || /^[+-]/.test(magnitude) || !Number.isFinite(Number(magnitude))) {
+      return '';
+    }
+    if (targetSide === 'A') return `+${magnitude}`;
+    if (targetSide === 'B') return `-${magnitude}`;
+    if (targetSide === null) return `${trimmed.startsWith('+') ? '-' : '+'}${magnitude}`;
+    return '';
+  }
+
   function getDefaultDtBarrier(pair, tradeType, side) {
     if (tradeType !== 'higher_lower' && tradeType !== 'touch_no_touch') return '';
     const leg = side === 'B' ? (pair && pair.legB) : (pair && pair.legA);
     const raw = leg && (leg.barrier ?? (side === 'B' ? leg.low_barrier : leg.high_barrier));
     if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
-      return String(raw).trim();
+      const trimmedRaw = String(raw).trim();
+      if (tradeType === 'higher_lower' && /^[+-]/.test(trimmedRaw)) {
+        return formatSignedDtBarrier(trimmedRaw, side) || trimmedRaw;
+      }
+      return trimmedRaw;
     }
     if (tradeType === 'higher_lower') return side === 'B' ? '-0.78' : '+0.78';
     return '+0.78';
+  }
+
+  function resolveHigherLowerHedgeBarriers(rawBarrier, pair) {
+    const trimmed = String(rawBarrier ?? '').trim();
+    let higherBarrier = '';
+    let lowerBarrier = '';
+    if (!trimmed) {
+      higherBarrier = getDefaultDtBarrier(pair, 'higher_lower', 'A');
+      lowerBarrier = getDefaultDtBarrier(pair, 'higher_lower', 'B');
+    } else if (/^[+-]/.test(trimmed)) {
+      higherBarrier = formatSignedDtBarrier(trimmed, 'A');
+      lowerBarrier = formatSignedDtBarrier(trimmed, 'B');
+    } else {
+      const num = Number(trimmed);
+      if (Number.isFinite(num)) {
+        if (
+          Number.isFinite(state.dt.lastPrice) &&
+          state.dt.lastPrice > 0 &&
+          Math.abs(num - state.dt.lastPrice) < Math.abs(state.dt.lastPrice) * 0.25
+        ) {
+          const diff = Math.abs(num - state.dt.lastPrice);
+          const pip = Number.isInteger(state.dt.pipSize) ? state.dt.pipSize : 2;
+          higherBarrier = (state.dt.lastPrice + diff).toFixed(pip);
+          lowerBarrier = (state.dt.lastPrice - diff).toFixed(pip);
+        } else {
+          higherBarrier = `+${trimmed}`;
+          lowerBarrier = `-${trimmed}`;
+        }
+      }
+    }
+    if (
+      !higherBarrier ||
+      !lowerBarrier ||
+      !Number.isFinite(Number(higherBarrier)) ||
+      !Number.isFinite(Number(lowerBarrier))
+    ) {
+      return { higherBarrier: '', lowerBarrier: '', error: 'Enter a numeric barrier.' };
+    }
+    return { higherBarrier, lowerBarrier, error: '' };
   }
 
   async function loadDTraderContracts(symbol) {
@@ -4090,7 +4146,7 @@
     updateDTraderActionButtons();
   }
 
-  function buildDTraderProposalPlan(side = state.dt.activeSide) {
+  function buildDTraderProposalPlan(side = state.dt.activeSide, options = {}) {
     const symbol = state.dt.symbol;
     const symList = state.dt.symbols.length ? state.dt.symbols : state.symbols;
     const symbolInfo = symList.find((item) => item.symbol === symbol);
@@ -4113,9 +4169,14 @@
 
     let barrier = '';
     if (state.dt.tradeType === 'higher_lower' || state.dt.tradeType === 'touch_no_touch') {
-      barrier = side === state.dt.activeSide
-        ? String(state.dt.barrier || '').trim()
-        : getDefaultDtBarrier(pair, state.dt.tradeType, side);
+      const override = options && options.barrierOverride !== undefined && options.barrierOverride !== null
+        ? String(options.barrierOverride).trim()
+        : '';
+      barrier = override !== ''
+        ? override
+        : (side === state.dt.activeSide
+          ? String(state.dt.barrier || '').trim()
+          : getDefaultDtBarrier(pair, state.dt.tradeType, side));
       if (!barrier || !Number.isFinite(Number(barrier))) {
         return { plan: null, error: 'Enter a numeric barrier.' };
       }
@@ -4184,7 +4245,8 @@
       els.dtBuyButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 1);
     }
     if (els.dtHedgeButton) {
-      els.dtHedgeButton.disabled = !(readyBase && state.dt.quote && freeSlots >= 2 && getDTraderActivePair());
+      const hedgePlanReady = !buildDTraderHedgePlans().error;
+      els.dtHedgeButton.disabled = !(readyBase && freeSlots >= 2 && getDTraderActivePair() && hedgePlanReady);
     }
   }
 
@@ -4256,6 +4318,20 @@
   }
 
   function buildDTraderHedgePlans() {
+    if (state.dt.tradeType === 'higher_lower') {
+      const pair = getDTraderActivePair();
+      if (!pair) {
+        const missing = buildDTraderProposalPlan('A');
+        return { plans: null, error: missing.error || 'Selected trade type is unavailable on this market.' };
+      }
+      const resolved = resolveHigherLowerHedgeBarriers(state.dt.barrier, pair);
+      if (resolved.error) return { plans: null, error: resolved.error };
+      const resA = buildDTraderProposalPlan('A', { barrierOverride: resolved.higherBarrier });
+      if (resA.error || !resA.plan) return { plans: null, error: resA.error || 'Check trade parameters.' };
+      const resB = buildDTraderProposalPlan('B', { barrierOverride: resolved.lowerBarrier });
+      if (resB.error || !resB.plan) return { plans: null, error: resB.error || 'Check trade parameters.' };
+      return { plans: [resA.plan, resB.plan], error: '' };
+    }
     const plans = [];
     for (const side of ['A', 'B']) {
       const result = buildDTraderProposalPlan(side);
@@ -4365,7 +4441,7 @@
     const connection = state.socket;
     const accountType = getAccountType(state.account);
     const previewQuotes = plans.map((plan) => (
-      plan.legKey === state.dt.activeSide && quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null
+      !isHedge && plan.legKey === state.dt.activeSide && quoteMatchesPlan(state.dt.quote, plan) ? state.dt.quote : null
     ));
 
     state.dt.busy = true;
@@ -4420,7 +4496,7 @@
           freshQuote.payout < previewQuote.payout * 0.97;
         if (stakeExceeded || payoutDropped) {
           driftAborted = true;
-          if (plan.legKey === state.dt.activeSide) {
+          if (!isHedge && plan.legKey === state.dt.activeSide) {
             state.dt.quote = freshQuote;
             state.dt.quoteTimestamp = Date.now();
             renderDTraderQuote();
@@ -4501,7 +4577,7 @@
         renderDTraderContractCard();
         updateDTraderActionButtons();
         refreshLiveTelemetryViews();
-        if (!driftAborted) scheduleDTraderQuote();
+        if (!driftAborted && !state.dt.auto.running) scheduleDTraderQuote();
       }
     }
   }
@@ -4660,6 +4736,9 @@
       if (auto.running) {
         stopManualAuto(error.message || 'Manual auto trade stopped.', 'error');
       }
+    } finally {
+      updateDTraderActionButtons();
+      scheduleDTraderQuote();
     }
   }
 
@@ -10856,12 +10935,8 @@
     if (state.dt.activeSide === nextSide) return;
     state.dt.activeSide = nextSide;
     if (state.dt.tradeType === 'higher_lower') {
-      const b = String(state.dt.barrier || '').trim();
-      if (/^[+-]/.test(b)) {
-        state.dt.barrier = (b.startsWith('+') ? '-' : '+') + b.slice(1);
-      } else {
-        state.dt.barrier = getDefaultDtBarrier(getDTraderActivePair(), 'higher_lower', nextSide);
-      }
+      state.dt.barrier = formatSignedDtBarrier(state.dt.barrier, nextSide)
+        || getDefaultDtBarrier(getDTraderActivePair(), 'higher_lower', nextSide);
     }
     syncDTraderOrderTicket(false);
     scheduleDTraderQuote();
@@ -10945,6 +11020,7 @@
     els.dtBarrierInput.addEventListener('input', () => {
       state.dt.barrier = els.dtBarrierInput.value.trim();
       syncDTraderChartOverlays();
+      updateDTraderActionButtons();
       scheduleDTraderQuote();
     });
   }
