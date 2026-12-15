@@ -5365,26 +5365,31 @@
       els.triggerParamInput.max = '20';
       els.triggerParamInput.step = '1';
       if (resetDefaults) els.triggerParamInput.value = '4';
+    } else if (trigger === 'ema_trend') {
+      els.triggerParamWrap.hidden = false;
+      els.triggerParamLabel.textContent = 'Fast EMA ticks (Slow = 3x)';
+      els.triggerParamInput.min = '2';
+      els.triggerParamInput.max = '20';
+      els.triggerParamInput.step = '1';
+      if (resetDefaults) els.triggerParamInput.value = '5';
+    } else if (trigger === 'rsi_reversion') {
+      els.triggerParamWrap.hidden = false;
+      els.triggerParamLabel.textContent = 'RSI period (ticks, <=25 / >=75)';
+      els.triggerParamInput.min = '3';
+      els.triggerParamInput.max = '25';
+      els.triggerParamInput.step = '1';
+      if (resetDefaults) els.triggerParamInput.value = '7';
+    } else if (trigger === 'momentum_breakout') {
+      els.triggerParamWrap.hidden = false;
+      els.triggerParamLabel.textContent = 'Breakout lookback (ticks)';
+      els.triggerParamInput.min = '3';
+      els.triggerParamInput.max = '30';
+      els.triggerParamInput.step = '1';
+      if (resetDefaults) els.triggerParamInput.value = '8';
     }
 
-    const stakeStrat = els.stakeStrategy.value;
-    if (stakeStrat === 'fixed') {
-      els.stakeStepsWrap.hidden = true;
-    } else if (stakeStrat === 'paroli') {
-      els.stakeStepsWrap.hidden = false;
-      els.stakeStepsLabel.textContent = 'Max compounding steps (Paroli)';
-      els.stakeStepsInput.min = '1';
-      els.stakeStepsInput.max = '10';
-      els.stakeStepsInput.step = '1';
-      if (resetDefaults) els.stakeStepsInput.value = '3';
-    } else if (stakeStrat === 'smart_recovery') {
-      els.stakeStepsWrap.hidden = false;
-      els.stakeStepsLabel.textContent = 'Max recovery steps (capped)';
-      els.stakeStepsInput.min = '1';
-      els.stakeStepsInput.max = '5';
-      els.stakeStepsInput.step = '1';
-      if (resetDefaults) els.stakeStepsInput.value = '2';
-    }
+    els.stakeStrategy.value = 'fixed';
+    if (els.stakeStepsWrap) els.stakeStepsWrap.hidden = true;
   }
 
   function updateHedgeBarrierLabels(pairType) {
@@ -5753,13 +5758,16 @@
       const cycleTag = bot.tradeMode === 'hedge'
         ? (bot.hedgeCycle === 'rolling' ? ' · Rolling' : bot.hedgeCycle === 'gap_lock' ? ' · Gap-Lock' : ' · Sync')
         : '';
+      const singleSummary = bot.signalFollow
+        ? (bot.pairType === 'higher_lower' ? 'Higher/Lower (Signal)' : 'Rise/Fall (Signal)')
+        : (CONTRACT_NAMES[bot.contractType] || friendlyLabel(bot.contractType));
       const contractSummary = bot.tradeMode === 'hedge'
         ? `${bot.pairLabels ? `${bot.pairLabels.A} + ${bot.pairLabels.B}` : 'Dual-Leg'}${batchTag}${cycleTag}`
-        : `${CONTRACT_NAMES[bot.contractType] || friendlyLabel(bot.contractType)}${batchTag}`;
-      const stakeLabel = bot.tradeMode === 'hedge' ? (bot.asymmetricStake ? 'ASYM STAKE' : 'PAIR STAKE') : 'STAKE';
+        : `${singleSummary}${batchTag}`;
+      const stakeLabel = bot.tradeMode === 'hedge' ? (bot.asymmetricStake ? 'ASYM STAKE' : 'PAIR STAKE') : 'FIXED STAKE';
       const stakeText = bot.asymmetricStake && bot.tradeMode === 'hedge'
-        ? `${formatMoney(bot.legAStake, state.currency)} / ${formatMoney(bot.legBStake, state.currency)}`
-        : formatMoney(bot.stake, state.currency);
+        ? `${formatMoney(bot.legAStake, state.currency)} / ${formatMoney(bot.legBStake, state.currency)} · Fixed`
+        : `${formatMoney(bot.stake, state.currency)} · Fixed`;
       const durationText = `${bot.duration} ${bot.durationUnit.toUpperCase()}${bot.autoOptimizeTicks && bot.tradeMode === 'hedge' ? ' · Auto' : ''}`;
       const detailValues = [
         [stakeLabel, stakeText],
@@ -5894,8 +5902,11 @@
     const autoOptimizeTicks = Boolean(els.autoOptimizeTicks && els.autoOptimizeTicks.checked);
     const batchCount = getBatchCount();
     const entryTrigger = els.entryTrigger ? els.entryTrigger.value : 'immediate';
-    const triggerParam = Number(els.triggerParamInput && els.triggerParamInput.value) || 3;
-    const stakeStrategy = els.stakeStrategy ? els.stakeStrategy.value : 'fixed';
+    const defaultTriggerParam = entryTrigger === 'ema_trend'
+      ? 5
+      : (entryTrigger === 'rsi_reversion' ? 7 : (entryTrigger === 'momentum_breakout' ? 8 : 3));
+    const triggerParam = Number(els.triggerParamInput && els.triggerParamInput.value) || defaultTriggerParam;
+    const stakeStrategy = 'fixed';
     const stakeSteps = Math.max(1, Math.floor(Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2));
     const botMinStake = Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0);
     const botMaxStake = Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0);
@@ -6000,6 +6011,20 @@
     if (!Number.isFinite(lossLimit) || lossLimit <= 0) return showToast('Set a session loss limit greater than zero before adding a bot.', 'error');
     readRiskControlsFromInputs();
 
+    const singleContractType = metadata ? metadata.contract_type : (editingBot ? editingBot.contractType : '');
+    const isDirectionalTrigger = ['ema_trend', 'rsi_reversion', 'momentum_breakout'].includes(entryTrigger);
+    const isDirectionalContract = ['CALL', 'PUT', 'CALLE', 'PUTE', 'HIGHER', 'LOWER'].includes(singleContractType);
+    const signalFollow = tradeMode === 'single' && (
+      (editingBot && editingBot.signalFollow && isDirectionalContract) ||
+      (isDirectionalTrigger && isDirectionalContract)
+    );
+    const singleIsHigherLower = tradeMode === 'single' && signalFollow && (
+      singleContractType === 'HIGHER' ||
+      singleContractType === 'LOWER' ||
+      (metadata && isHigherLowerContract(metadata, singleContractType)) ||
+      (editingBot && editingBot.pairType === 'higher_lower')
+    );
+
     const nextConfig = {
       name,
       symbol,
@@ -6007,9 +6032,13 @@
       market: symbol,
       marketName: symbolName,
       tradeMode,
-      pairType: tradeMode === 'hedge' ? pair.pairType : 'single',
+      signalFollow,
+      lastSignalDirection: null,
+      pairType: tradeMode === 'hedge'
+        ? pair.pairType
+        : (singleIsHigherLower ? 'higher_lower' : (signalFollow ? 'rise_fall' : 'single')),
       pairContracts: tradeMode === 'hedge' ? { A: pair.legA.contract_type, B: pair.legB.contract_type } : null,
-      contractTypeA: tradeMode === 'hedge' ? pair.legA.contract_type : (metadata ? metadata.contract_type : editingBot.contractType),
+      contractTypeA: tradeMode === 'hedge' ? pair.legA.contract_type : singleContractType,
       contractTypeB: tradeMode === 'hedge' ? pair.legB.contract_type : '',
       pairLabels: tradeMode === 'hedge' ? { A: pair.legALabel, B: pair.legBLabel } : null,
       pairMeta: tradeMode === 'hedge' ? { A: pair.legA, B: pair.legB } : null,
@@ -6028,15 +6057,19 @@
       batchCount,
       contractType: tradeMode === 'hedge'
         ? `${pair.legA.contract_type}+${pair.legB.contract_type}`
-        : (metadata ? metadata.contract_type : editingBot.contractType),
+        : singleContractType,
       expiryType: metadata ? metadata.expiry_type : (editingBot ? editingBot.expiryType : 'tick'),
       duration,
       durationUnit,
       barrier: tradeMode === 'single' && barrierCount > 0 ? barrier : '',
       barrierTwo: tradeMode === 'single' && barrierCount > 1 ? barrierTwo : '',
-      higherBarrier: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legA) > 0 ? higherBarrier : '',
+      higherBarrier: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legA) > 0
+        ? higherBarrier
+        : (singleIsHigherLower ? ((editingBot && editingBot.higherBarrier) || (barrier && !barrier.startsWith('-') ? barrier : '+0.30')) : ''),
       higherBarrierTwo: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legA) > 1 ? higherBarrierTwo : '',
-      lowerBarrier: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legB) > 0 ? lowerBarrier : '',
+      lowerBarrier: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legB) > 0
+        ? lowerBarrier
+        : (singleIsHigherLower ? ((editingBot && editingBot.lowerBarrier) || (barrier && barrier.startsWith('-') ? barrier : '-0.30')) : ''),
       lowerBarrierTwo: tradeMode === 'hedge' && needsBarriers && contractBarrierCount(pair.legB) > 1 ? lowerBarrierTwo : '',
       entryTrigger,
       triggerParam,
@@ -6195,20 +6228,26 @@
 
   function evaluateBotTriggerNow(bot) {
     if (!bot.entryTrigger || bot.entryTrigger === 'immediate') {
+      bot.lastSignalDirection = null;
       return { triggered: true, direction: 'both', reason: 'Immediate entry' };
     }
     const ticks = getSymbolTicks(bot.symbol);
     const stream = state.botTickStreams.get(bot.symbol);
     const pipSize = (stream && stream.pipSize) || 0.1;
-    return Strategy.evaluateEntryTrigger({
+    const result = Strategy.evaluateEntryTrigger({
       triggerType: bot.entryTrigger,
       ticks,
       streakLength: bot.triggerParam,
       squeezeWindow: 10,
       squeezeMaxRange: bot.triggerParam,
       digitStreakLength: bot.triggerParam,
+      emaFastPeriod: bot.triggerParam,
+      rsiPeriod: bot.triggerParam,
+      momentumWindow: bot.triggerParam,
       pipSize
     });
+    bot.lastSignalDirection = result && result.triggered ? (result.direction || null) : null;
+    return result;
   }
 
   function getBotLegStakes(bot) {
@@ -6252,7 +6291,7 @@
 
     const isHedge = bot.tradeMode === 'hedge';
     const next = Strategy.computeNextStake({
-      strategy: bot.stakeStrategy || 'fixed',
+      strategy: 'fixed',
       baseStake: bot.baseStake,
       currentStake: bot.stake,
       lastOutcome: outcome,
@@ -6261,24 +6300,23 @@
       cumulativeLoss: bot.cumulativeLoss,
       lastPayoutRatio: bot.lastPayoutRatio,
       maxRecoverySteps: bot.stakeSteps || 2,
-      recoveryStep: bot.recoveryStep || 0,
+      recoveryStep: 0,
       paroliSteps: bot.stakeSteps || 3,
       minStake: isHedge ? range.minStake * 2 : range.minStake,
       maxStake: isHedge ? (Number.isFinite(range.maxStake) ? range.maxStake * 2 : Infinity) : range.maxStake,
       currency: curr
     });
-    const prevBase = bot.baseStake || 1;
+    bot.stakeStrategy = 'fixed';
     bot.stake = next.stake;
-    bot.recoveryStep = next.recoveryStep;
-    bot.paroliStep = next.paroliStep;
-    if (bot.asymmetricStake && isHedge && prevBase > 0) {
-      const ratio = bot.stake / prevBase;
-      bot.legAStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegAStake * ratio, curr), {
+    bot.recoveryStep = 0;
+    bot.paroliStep = 0;
+    if (bot.asymmetricStake && isHedge) {
+      bot.legAStake = Strategy.clampStakeToRange(bot.baseLegAStake, {
         minStake: range.minStake,
         maxStake: range.maxStake,
         currency: curr
       });
-      bot.legBStake = Strategy.clampStakeToRange(Strategy.roundCurrency(bot.baseLegBStake * ratio, curr), {
+      bot.legBStake = Strategy.clampStakeToRange(bot.baseLegBStake, {
         minStake: range.minStake,
         maxStake: range.maxStake,
         currency: curr
@@ -6340,10 +6378,13 @@
       try {
         const batchLabel = batchCount > 1 ? ` (${batchCount}x simultaneous batch)` : '';
         const pairTitle = bot.pairLabels ? `${bot.pairLabels.A} + ${bot.pairLabels.B}` : 'Dual-Leg';
+        const singleTitle = bot.signalFollow
+          ? (bot.pairType === 'higher_lower' ? 'Higher/Lower (Signal)' : 'Rise/Fall (Signal)')
+          : bot.contractType;
         if (accountType === 'real') {
           const orders = bot.tradeMode === 'hedge'
             ? `Open ${pairTitle} contracts${batchLabel} for ${bot.symbolName} at ${formatMoney(bot.stake, state.currency)} per pair.`
-            : `Open ${bot.contractType} contracts${batchLabel} for ${bot.symbolName} at ${formatMoney(bot.stake, state.currency)} per contract.`;
+            : `Open ${singleTitle} contracts${batchLabel} for ${bot.symbolName} at ${formatMoney(bot.stake, state.currency)} per contract.`;
           accepted = await showConfirmModal({
             title: `Start "${bot.name}" on real account?`,
             message: `Start "${bot.name}" on a REAL account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} trades per run). The session loss limit is ${formatMoney(limit, state.currency)}. Contracts can lose the full stake.`,
@@ -6353,7 +6394,7 @@
         } else {
           const orders = bot.tradeMode === 'hedge'
             ? `Open ${pairTitle} contracts${batchLabel} at ${formatMoney(bot.stake, state.currency)} per pair.`
-            : `Open ${bot.contractType} contracts${batchLabel} at ${formatMoney(bot.stake, state.currency)} per contract.`;
+            : `Open ${singleTitle} contracts${batchLabel} at ${formatMoney(bot.stake, state.currency)} per contract.`;
           accepted = await showConfirmModal({
             title: `Start "${bot.name}" on demo account?`,
             message: `Start "${bot.name}" on a DEMO account?\n\n${orders}\nIt will repeat/replenish contracts until stopped or a limit is reached (up to ${bot.maxTrades} trades per run).`,
@@ -6411,7 +6452,9 @@
     renderBots();
     const startLabel = bot.tradeMode === 'hedge'
       ? `${bot.pairLabels ? `${bot.pairLabels.A} + ${bot.pairLabels.B}` : 'Dual-Leg'}`
-      : bot.contractType;
+      : (bot.signalFollow
+        ? (bot.pairType === 'higher_lower' ? 'Higher/Lower (Signal)' : 'Rise/Fall (Signal)')
+        : bot.contractType);
     logActivity('Bot started', `${bot.name} · ${startLabel}${batchCount > 1 ? ` (${batchCount}x)` : ''}.`);
     showToast(`${bot.name} started.`, 'success');
     await launchBotCycle(bot, runId);
@@ -6900,8 +6943,43 @@
       currency: range.currency
     });
     const plans = [];
-    for (let i = 0; i < batchCount; i += 1) {
-      plans.push(buildBotLegPlan(bot, null, clampedStake));
+    if (bot.signalFollow) {
+      const dir = bot.lastSignalDirection;
+      if (dir !== 'up' && dir !== 'down') {
+        bot.waitingTrigger = true;
+        bot.liveStatusText = 'Waiting for directional signal…';
+        ensureBotTickStream(bot.symbol);
+        renderBots();
+        return;
+      }
+      const isHigherLower = bot.pairType === 'higher_lower' || bot.contractType === 'HIGHER' || bot.contractType === 'LOWER';
+      const dynContractType = isHigherLower
+        ? (dir === 'up' ? 'HIGHER' : 'LOWER')
+        : (dir === 'up' ? 'CALL' : 'PUT');
+      const dynLabel = isHigherLower
+        ? (dir === 'up' ? 'Higher' : 'Lower')
+        : (dir === 'up' ? 'Rise' : 'Fall');
+      const dynBarrier = isHigherLower
+        ? (dir === 'up' ? (bot.higherBarrier || '+0.30') : (bot.lowerBarrier || '-0.30'))
+        : '';
+      for (let i = 0; i < batchCount; i += 1) {
+        plans.push({
+          legKey: null,
+          contractType: dynContractType,
+          label: dynLabel,
+          stake: clampedStake,
+          symbol: bot.symbol,
+          symbolName: bot.symbolName,
+          duration: bot.duration,
+          durationUnit: bot.durationUnit,
+          barrier: dynBarrier,
+          barrierTwo: ''
+        });
+      }
+    } else {
+      for (let i = 0; i < batchCount; i += 1) {
+        plans.push(buildBotLegPlan(bot, null, clampedStake));
+      }
     }
     await fireParallelBotOrders(bot, runId, plans);
   }
@@ -7959,14 +8037,15 @@
     rise_fall_equal: 'Rise/Eq · Ties',
     higher_lower: 'Higher / Lower',
     over_under: 'Over / Under',
-    even_odd: 'Even / Odd'
+    even_odd: 'Even / Odd',
+    trend_signal: 'Trend / Signal'
   };
 
   const CATEGORY_BOT_TEMPLATES = [
     {
       id: 'lib-rf-step100-10t',
       category: 'rise_fall',
-      name: 'Step 100 · 10t Rise/Fall Streak Recovery',
+      name: 'Step 100 · 10t Rise/Fall (Fixed)',
       market: 'stpRNG',
       marketName: 'Step 100 Index',
       marketTag: 'Step 100',
@@ -7986,10 +8065,10 @@
       autoOptimizeTicks: true,
       entryTrigger: 'tick_streak',
       triggerParam: 3,
-      stakeStrategy: 'smart_recovery',
+      stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '10t CALL+PUT · $4 ($2+$2) · Tick Streak 3 · Smart Recovery 2',
+      setup: '10t CALL+PUT · $4 ($2+$2) · Tick Streak 3 · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$1.14/win' },
         { label: '5k Win Rate', value: '77.0% win' },
@@ -7999,7 +8078,7 @@
     {
       id: 'lib-rf-step100-4t',
       category: 'rise_fall',
-      name: 'Step 100 · 4t Squeeze Rise/Fall',
+      name: 'Step 100 · 4t Squeeze Rise/Fall (Fixed)',
       market: 'stpRNG',
       marketName: 'Step 100 Index',
       marketTag: 'Step 100',
@@ -8019,10 +8098,10 @@
       autoOptimizeTicks: true,
       entryTrigger: 'volatility_squeeze',
       triggerParam: 0.30,
-      stakeStrategy: 'smart_recovery',
+      stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '4t CALL+PUT · $4 ($2+$2) · Squeeze 0.30 · Smart Recovery 2',
+      setup: '4t CALL+PUT · $4 ($2+$2) · Squeeze 0.30 · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$2.16/win' },
         { label: 'Session TP', value: '69.2% TP' },
@@ -8065,7 +8144,7 @@
     {
       id: 'lib-rfe-step100-6t',
       category: 'rise_fall_equal',
-      name: 'Step 100 · 6t Tie Win-Both Paroli',
+      name: 'Step 100 · 6t Tie Win-Both (Fixed)',
       market: 'stpRNG',
       marketName: 'Step 100 Index',
       marketTag: 'Step 100',
@@ -8085,10 +8164,10 @@
       autoOptimizeTicks: false,
       entryTrigger: 'tick_streak',
       triggerParam: 3,
-      stakeStrategy: 'paroli',
-      stakeSteps: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
       maxTrades: 30,
-      setup: '6t CALLE+PUTE · $4 ($2+$2) · Tick Streak 3 · Paroli 3',
+      setup: '6t CALLE+PUTE · $4 ($2+$2) · Tick Streak 3 · Fixed Stake',
       stats: [
         { label: 'Tie Bonus', value: '+$1.98 tie' },
         { label: 'Session TP', value: '80.0% TP' },
@@ -8131,7 +8210,7 @@
     {
       id: 'lib-hl-v100-strangle',
       category: 'higher_lower',
-      name: 'V100 · Breakout Strangle Paroli (+0.30/-0.30)',
+      name: 'V100 · Breakout Strangle (Fixed +0.30/-0.30)',
       market: 'R_100',
       marketName: 'Volatility 100 Index',
       marketTag: 'V100',
@@ -8151,10 +8230,10 @@
       autoOptimizeTicks: false,
       entryTrigger: 'tick_streak',
       triggerParam: 4,
-      stakeStrategy: 'paroli',
-      stakeSteps: 3,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
       maxTrades: 30,
-      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Streak 4 · Paroli 3',
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Streak 4 · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$4.18/win' },
         { label: 'Session TP', value: '66.7% TP' },
@@ -8187,7 +8266,7 @@
       stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Immediate · Fixed',
+      setup: '10t HIGHER(+0.30)/LOWER(-0.30) · $4 · Immediate · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$0.52/win' },
         { label: '5k Win Rate', value: '84.8% win' },
@@ -8220,7 +8299,7 @@
       stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '5t HIGHER(-0.20)/LOWER(+0.20) · $4 · Squeeze 0.33 · Fixed',
+      setup: '5t HIGHER(-0.20)/LOWER(+0.20) · $4 · Squeeze 0.33 · Fixed Stake',
       stats: [
         { label: 'Both Win', value: '+$1.08 both' },
         { label: 'Both Rate', value: '54.9% both' },
@@ -8230,7 +8309,7 @@
     {
       id: 'lib-ou-v100-5-4',
       category: 'over_under',
-      name: 'V100 · Over 5 / Under 4 Scalper (80% Win)',
+      name: 'V100 · Over 5 / Under 4 Scalper (Fixed · 80% Win)',
       market: 'R_100',
       marketName: 'Volatility 100 Index',
       marketTag: 'V100',
@@ -8250,10 +8329,10 @@
       autoOptimizeTicks: false,
       entryTrigger: 'tick_streak',
       triggerParam: 3,
-      stakeStrategy: 'smart_recovery',
+      stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '1t OVER 5 / UNDER 4 · $4 ($2+$2) · Streak 3 · Recovery 2',
+      setup: '1t OVER 5 / UNDER 4 · $4 ($2+$2) · Streak 3 · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$0.76/win' },
         { label: '5k Win Rate', value: '80.0% win' },
@@ -8263,7 +8342,7 @@
     {
       id: 'lib-ou-v100-6-3',
       category: 'over_under',
-      name: 'V100 · Over 6 / Under 3 High-Payout',
+      name: 'V100 · Over 6 / Under 3 High-Payout (Fixed)',
       market: 'R_100',
       marketName: 'Volatility 100 Index',
       marketTag: 'V100',
@@ -8283,10 +8362,10 @@
       autoOptimizeTicks: false,
       entryTrigger: 'immediate',
       triggerParam: 3,
-      stakeStrategy: 'smart_recovery',
+      stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '1t OVER 6 / UNDER 3 · $4 ($2+$2) · Immediate · Recovery 2',
+      setup: '1t OVER 6 / UNDER 3 · $4 ($2+$2) · Immediate · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$2.25/win' },
         { label: '5k Win Rate', value: '60.0% win' },
@@ -8319,11 +8398,110 @@
       stakeStrategy: 'fixed',
       stakeSteps: 2,
       maxTrades: 30,
-      setup: '1t EVEN/ODD · $3 / $1 Asym · Digit Streak 4 · Fixed',
+      setup: '1t EVEN/ODD · $3 / $1 Asym · Digit Streak 4 · Fixed Stake',
       stats: [
         { label: 'Win Pay', value: '+$1.77/win' },
         { label: '5k Win Rate', value: '54.1% win' },
         { label: '5k Net', value: '+$0.80 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-trend-step100-6t-ema',
+      category: 'trend_signal',
+      categoryLabel: 'Trend / Signal',
+      name: 'Step 100 · 6t EMA Trend (Fixed)',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'single',
+      signalFollow: true,
+      pairType: 'rise_fall',
+      contractType: 'CALL',
+      duration: 6,
+      durationUnit: 't',
+      stake: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'ema_trend',
+      triggerParam: 5,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '6t Rise/Fall (Signal) · $2 Fixed Stake · EMA(5/15) · Demo test first (Step Index is RNG)',
+      stats: [
+        { label: '5k Trades', value: '676 trades' },
+        { label: '5k Win Rate', value: '37.1% @ 2.81x' },
+        { label: '5k Sample', value: '+$58.62 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-trend-step100-10t-rsi',
+      category: 'trend_signal',
+      categoryLabel: 'Trend / Signal',
+      name: 'Step 100 · 10t RSI Pullback (Fixed)',
+      market: 'stpRNG',
+      marketName: 'Step 100 Index',
+      marketTag: 'Step 100',
+      tradeMode: 'single',
+      signalFollow: true,
+      pairType: 'rise_fall',
+      contractType: 'CALL',
+      duration: 10,
+      durationUnit: 't',
+      stake: 2,
+      asymmetricStake: false,
+      higherBarrier: '',
+      lowerBarrier: '',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'rsi_reversion',
+      triggerParam: 7,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t Rise/Fall (Signal) · $2 Fixed Stake · RSI(7) <=25/>=75 · Demo test first (RNG)',
+      stats: [
+        { label: '5k Trades', value: '198 trades' },
+        { label: '5k Win Rate', value: '42.4% @ 2.57x' },
+        { label: '5k Sample', value: '+$35.76 (5k)', isPos: true }
+      ]
+    },
+    {
+      id: 'lib-trend-v1001s-10t-mom-hl',
+      category: 'trend_signal',
+      categoryLabel: 'Trend / Signal',
+      name: 'V100 (1s) · 10t Momentum H/L (Fixed)',
+      market: '1HZ100V',
+      marketName: 'Volatility 100 (1s) Index',
+      marketTag: 'V100 (1s)',
+      tradeMode: 'single',
+      signalFollow: true,
+      pairType: 'higher_lower',
+      contractType: 'HIGHER',
+      duration: 10,
+      durationUnit: 't',
+      stake: 2,
+      asymmetricStake: false,
+      higherBarrier: '+0.30',
+      lowerBarrier: '-0.30',
+      batchCount: 1,
+      minProfitPct: 0.1,
+      autoOptimizeTicks: false,
+      entryTrigger: 'momentum_breakout',
+      triggerParam: 8,
+      stakeStrategy: 'fixed',
+      stakeSteps: 2,
+      maxTrades: 30,
+      setup: '10t Higher/Lower (+0.30/-0.30 Signal) · $2 Fixed Stake · 8t Breakout · High-variance test',
+      stats: [
+        { label: '5k Trades', value: '431 trades' },
+        { label: '5k Win Rate', value: '41.8% @ 2.30x' },
+        { label: '5k Sample', value: '-$32.20 (5k)', isPos: false }
       ]
     }
   ];
@@ -8387,7 +8565,7 @@
       top.className = 'lib-bot-top';
       const pill = document.createElement('span');
       pill.className = 'lib-cat-pill';
-      pill.textContent = BOT_LIBRARY_CATEGORY_LABELS[tpl.category] || tpl.category;
+      pill.textContent = tpl.categoryLabel || BOT_LIBRARY_CATEGORY_LABELS[tpl.category] || tpl.category;
       const marketTag = document.createElement('span');
       marketTag.className = 'lib-market-tag';
       marketTag.textContent = tpl.marketTag || tpl.market;
@@ -8437,12 +8615,18 @@
 
   function addBotFromTemplate(tpl) {
     if (!tpl) return;
-    const spec = PAIR_TYPE_SPECS[tpl.pairType] || PAIR_TYPE_SPECS.rise_fall;
+    const isSingle = tpl.tradeMode === 'single';
     const resolved = resolveLibraryMarket(tpl.market, tpl.marketName);
-    const pairMeta = buildDefaultPairMeta(tpl.pairType, spec.contractTypeA, spec.contractTypeB);
-    const legAStake = tpl.asymmetricStake ? Number(tpl.stakeLegA) : Number((tpl.stake / 2).toFixed(2));
-    const legBStake = tpl.asymmetricStake ? Number(tpl.stakeLegB) : Number((tpl.stake / 2).toFixed(2));
-    const totalStake = Number(tpl.stake) || Strategy.roundCurrency(legAStake + legBStake, state.currency || 'USD');
+    const spec = PAIR_TYPE_SPECS[tpl.pairType] || PAIR_TYPE_SPECS.rise_fall;
+    const pairMeta = isSingle ? null : buildDefaultPairMeta(tpl.pairType, spec.contractTypeA, spec.contractTypeB);
+    const legAStake = isSingle
+      ? 0
+      : (tpl.asymmetricStake ? Number(tpl.stakeLegA) : Number((tpl.stake / 2).toFixed(2)));
+    const legBStake = isSingle
+      ? 0
+      : (tpl.asymmetricStake ? Number(tpl.stakeLegB) : Number((tpl.stake / 2).toFixed(2)));
+    const totalStake = Number(tpl.stake) || (isSingle ? 2 : Strategy.roundCurrency(legAStake + legBStake, state.currency || 'USD'));
+    const singleContractType = tpl.contractType || 'CALL';
 
     const bot = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -8451,17 +8635,19 @@
       symbolName: resolved.symbolName,
       market: resolved.symbol,
       marketName: resolved.symbolName,
-      tradeMode: 'hedge',
-      pairType: tpl.pairType,
-      pairContracts: { A: spec.contractTypeA, B: spec.contractTypeB },
-      contractTypeA: spec.contractTypeA,
-      contractTypeB: spec.contractTypeB,
-      pairLabels: { A: spec.labelA, B: spec.labelB },
+      tradeMode: isSingle ? 'single' : 'hedge',
+      signalFollow: isSingle ? Boolean(tpl.signalFollow) : false,
+      lastSignalDirection: null,
+      pairType: isSingle ? (tpl.pairType || 'single') : tpl.pairType,
+      pairContracts: isSingle ? null : { A: spec.contractTypeA, B: spec.contractTypeB },
+      contractTypeA: isSingle ? singleContractType : spec.contractTypeA,
+      contractTypeB: isSingle ? '' : spec.contractTypeB,
+      pairLabels: isSingle ? null : { A: spec.labelA, B: spec.labelB },
       pairMeta,
-      hedgeCycle: tpl.hedgeCycle || 'synchronized',
+      hedgeCycle: isSingle ? 'synchronized' : (tpl.hedgeCycle || 'synchronized'),
       gapLockOffset: 0.2,
       gapLockMaxTicks: 4,
-      asymmetricStake: Boolean(tpl.asymmetricStake),
+      asymmetricStake: isSingle ? false : Boolean(tpl.asymmetricStake),
       baseStake: totalStake,
       stake: totalStake,
       baseLegAStake: legAStake,
@@ -8469,13 +8655,13 @@
       legAStake,
       legBStake,
       minProfitPct: tpl.minProfitPct ?? 0.1,
-      autoOptimizeTicks: Boolean(tpl.autoOptimizeTicks),
+      autoOptimizeTicks: isSingle ? false : Boolean(tpl.autoOptimizeTicks),
       batchCount: tpl.batchCount || 1,
-      contractType: `${spec.contractTypeA}+${spec.contractTypeB}`,
+      contractType: isSingle ? singleContractType : `${spec.contractTypeA}+${spec.contractTypeB}`,
       expiryType: 'tick',
       duration: tpl.duration,
       durationUnit: tpl.durationUnit || 't',
-      barrier: '',
+      barrier: isSingle ? (tpl.barrier || '') : '',
       barrierTwo: '',
       higherBarrier: tpl.higherBarrier || '',
       higherBarrierTwo: '',
@@ -8483,7 +8669,7 @@
       lowerBarrierTwo: '',
       entryTrigger: tpl.entryTrigger || 'immediate',
       triggerParam: tpl.triggerParam ?? 3,
-      stakeStrategy: tpl.stakeStrategy || 'fixed',
+      stakeStrategy: 'fixed',
       stakeSteps: tpl.stakeSteps ?? 2,
       minStakeLimit: Number(tpl.minStakeLimit) > 0 ? Number(tpl.minStakeLimit) : 0,
       maxStakeLimit: Number(tpl.maxStakeLimit) > 0 ? Number(tpl.maxStakeLimit) : 0,
@@ -8532,7 +8718,12 @@
 
     state.bots.push(bot);
     renderBots();
-    logActivity('Bot added from library', `${bot.name} · ${bot.symbolName} · ${spec.labelA} + ${spec.labelB} · ${formatMoney(totalStake, state.currency)}.`);
+    const summaryLabel = isSingle
+      ? (bot.signalFollow
+        ? (bot.pairType === 'higher_lower' ? 'Higher/Lower (Signal)' : 'Rise/Fall (Signal)')
+        : (CONTRACT_NAMES[bot.contractType] || bot.contractType))
+      : `${spec.labelA} + ${spec.labelB}`;
+    logActivity('Bot added from library', `${bot.name} · ${bot.symbolName} · ${summaryLabel} · ${formatMoney(totalStake, state.currency)}.`);
     showToast(`Added ${bot.name} — click Start or Edit anytime.`, 'success');
   }
 
@@ -8555,7 +8746,7 @@
     const tradeMode = config.tradeMode || 'hedge';
     const pairType = config.pairType || config.hedgePair || 'rise_fall';
     const entryTrigger = config.entryTrigger || 'immediate';
-    const stakeStrategy = config.stakeStrategy || 'fixed';
+    const stakeStrategy = 'fixed';
 
     els.botName.value = config.name || config.botName || 'Trend scout';
     els.tradeMode.value = tradeMode;
@@ -8576,7 +8767,10 @@
     if (tradeMode === 'single' && config.contractType && state.marketContracts.length) {
       const match = state.marketContracts.find(
         (m) => m.supported && m.contract_type === config.contractType && (!config.expiryType || m.expiry_type === config.expiryType)
-      ) || state.marketContracts.find((m) => m.supported && m.contract_type === config.contractType);
+      ) || state.marketContracts.find((m) => m.supported && m.contract_type === config.contractType)
+        || ((config.contractType === 'HIGHER' || config.contractType === 'LOWER')
+          ? state.marketContracts.find((m) => isHigherLowerContract(m, config.contractType === 'HIGHER' ? 'CALL' : 'PUT'))
+          : null);
       if (match) els.contractType.value = match.optionKey;
     }
 
@@ -8612,7 +8806,11 @@
     if (config.higherBarrierTwo != null && config.higherBarrierTwo !== '') els.higherBarrierTwo.value = String(config.higherBarrierTwo);
     if (config.lowerBarrier != null && config.lowerBarrier !== '') els.lowerBarrier.value = String(config.lowerBarrier);
     if (config.lowerBarrierTwo != null && config.lowerBarrierTwo !== '') els.lowerBarrierTwo.value = String(config.lowerBarrierTwo);
-    if (config.barrier != null && config.barrier !== '') els.barrier.value = String(config.barrier);
+    if (config.barrier != null && config.barrier !== '') {
+      els.barrier.value = String(config.barrier);
+    } else if (tradeMode === 'single' && config.signalFollow && pairType === 'higher_lower' && config.higherBarrier) {
+      els.barrier.value = String(config.higherBarrier);
+    }
     if (config.barrierTwo != null && config.barrierTwo !== '') els.barrierTwo.value = String(config.barrierTwo);
 
     updateBatchRiskHint();
@@ -8780,9 +8978,17 @@
         lowerBarrier: String(cfg.lowerBarrier || ''),
         barrier: String(cfg.barrier || ''),
         barrierTwo: String(cfg.barrierTwo || ''),
-        entryTrigger: ['immediate', 'tick_streak', 'volatility_squeeze', 'digit_streak'].includes(cfg.entryTrigger) ? cfg.entryTrigger : 'immediate',
+        entryTrigger: [
+          'immediate',
+          'tick_streak',
+          'volatility_squeeze',
+          'digit_streak',
+          'ema_trend',
+          'rsi_reversion',
+          'momentum_breakout'
+        ].includes(cfg.entryTrigger) ? cfg.entryTrigger : 'immediate',
         triggerParam: Number.isFinite(Number(cfg.triggerParam)) ? Number(cfg.triggerParam) : 3,
-        stakeStrategy: ['fixed', 'paroli', 'smart_recovery'].includes(cfg.stakeStrategy) ? cfg.stakeStrategy : 'fixed',
+        stakeStrategy: 'fixed',
         stakeSteps: Math.max(1, Math.min(10, Math.floor(Number(cfg.stakeSteps) || 2))),
         minStakeLimit: Math.max(0, Number(cfg.minStakeLimit) || 0),
         maxStakeLimit: Math.max(0, Number(cfg.maxStakeLimit) || 0),
@@ -8860,7 +9066,7 @@
       barrierTwo: els.barrierTwo.value.trim(),
       entryTrigger: els.entryTrigger ? els.entryTrigger.value : 'immediate',
       triggerParam: Number(els.triggerParamInput && els.triggerParamInput.value) || 3,
-      stakeStrategy: els.stakeStrategy ? els.stakeStrategy.value : 'fixed',
+      stakeStrategy: 'fixed',
       stakeSteps: Number(els.stakeStepsInput && els.stakeStepsInput.value) || 2,
       minStakeLimit: Math.max(0, Number(els.botMinStakeInput && els.botMinStakeInput.value) || 0),
       maxStakeLimit: Math.max(0, Number(els.botMaxStakeInput && els.botMaxStakeInput.value) || 0),
@@ -9824,7 +10030,9 @@
     if (els.blmSubtitle) {
       const modeLabel = bot.tradeMode === 'hedge'
         ? (bot.pairLabels ? `${bot.pairLabels.A} + ${bot.pairLabels.B}` : 'Dual-Leg')
-        : (CONTRACT_NAMES[bot.contractType] || bot.contractType);
+        : (bot.signalFollow
+          ? (bot.pairType === 'higher_lower' ? 'Higher/Lower (Signal)' : 'Rise/Fall (Signal)')
+          : (CONTRACT_NAMES[bot.contractType] || bot.contractType));
       els.blmSubtitle.textContent = `${bot.symbolName || bot.symbol} · ${modeLabel} · ${bot.duration}${bot.durationUnit}`;
     }
 

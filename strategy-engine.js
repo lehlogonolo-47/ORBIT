@@ -979,6 +979,211 @@
   }
 
   /**
+   * Extract a finite numeric quote from a raw number or tick object.
+   * @param {number|Object} item
+   * @returns {number}
+   */
+  function toFiniteQuote(item) {
+    const raw = (item && typeof item === 'object' && 'quote' in item) ? item.quote : item;
+    if (raw === null || raw === undefined || raw === '') return NaN;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : NaN;
+  }
+
+  /**
+   * Compute standard Exponential Moving Average (EMA) series seeded with the SMA
+   * of the first `period` values and multiplier k = 2 / (period + 1).
+   *
+   * @param {Array<number|{quote:number}>} values
+   * @param {number} period
+   * @returns {Array<number|null>}
+   */
+  function computeEmaSeries(values, period) {
+    if (!Array.isArray(values) || values.length === 0) return [];
+    const p = Math.floor(Number(period));
+    const len = values.length;
+    const out = new Array(len).fill(null);
+    if (!Number.isFinite(p) || p < 1 || len < p) {
+      return out;
+    }
+
+    let sum = 0;
+    for (let i = 0; i < p; i += 1) {
+      const v = toFiniteQuote(values[i]);
+      if (!Number.isFinite(v)) return out;
+      sum += v;
+    }
+
+    let ema = sum / p;
+    out[p - 1] = ema;
+
+    const k = 2 / (p + 1);
+    for (let i = p; i < len; i += 1) {
+      const v = toFiniteQuote(values[i]);
+      if (!Number.isFinite(v)) return out;
+      ema = v * k + ema * (1 - k);
+      out[i] = ema;
+    }
+
+    return out;
+  }
+
+  /**
+   * Compute tick Relative Strength Index (RSI) over the last `period` price changes.
+   * Returns 0..100, or null if fewer than `period + 1` valid values are provided.
+   *
+   * @param {Array<number|{quote:number}>} values
+   * @param {number} [period=7]
+   * @returns {number|null}
+   */
+  function computeRsi(values, period = 7) {
+    const p = Math.floor(Number(period));
+    if (!Array.isArray(values) || !Number.isFinite(p) || p < 1 || values.length < p + 1) {
+      return null;
+    }
+
+    let gainSum = 0;
+    let lossSum = 0;
+    const start = values.length - p;
+    for (let i = start; i < values.length; i += 1) {
+      const curr = toFiniteQuote(values[i]);
+      const prev = toFiniteQuote(values[i - 1]);
+      if (!Number.isFinite(curr) || !Number.isFinite(prev)) {
+        return null;
+      }
+      const delta = curr - prev;
+      if (delta > 0) {
+        gainSum += delta;
+      } else if (delta < 0) {
+        lossSum += -delta;
+      }
+    }
+
+    const avgGain = gainSum / p;
+    const avgLoss = lossSum / p;
+    if (avgGain === 0 && avgLoss === 0) return 50;
+    if (avgLoss === 0 && avgGain > 0) return 100;
+
+    const rs = avgGain / avgLoss;
+    return 100 - (100 / (1 + rs));
+  }
+
+  /**
+   * Compute sample Pearson autocorrelation of tick-to-tick returns (delta_t = values[t] - values[t-1])
+   * at a given positive lag.
+   *
+   * @param {Array<number|{quote:number}>} values
+   * @param {number} [lag=1]
+   * @returns {{ lag: number, r: number, n: number }}
+   */
+  function computeLagAutocorrelation(values, lag = 1) {
+    const k = Math.max(1, Math.floor(Number(lag) || 1));
+    if (!Array.isArray(values) || values.length < 2) {
+      return { lag: k, r: 0, n: 0 };
+    }
+
+    const deltas = [];
+    for (let t = 1; t < values.length; t += 1) {
+      const curr = toFiniteQuote(values[t]);
+      const prev = toFiniteQuote(values[t - 1]);
+      if (!Number.isFinite(curr) || !Number.isFinite(prev)) {
+        return { lag: k, r: 0, n: 0 };
+      }
+      deltas.push(curr - prev);
+    }
+
+    const n = deltas.length - k;
+    if (n < 2) {
+      return { lag: k, r: 0, n: Math.max(0, n) };
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < n; i += 1) {
+      sumX += deltas[i];
+      sumY += deltas[i + k];
+    }
+    const meanX = sumX / n;
+    const meanY = sumY / n;
+
+    let cov = 0;
+    let varX = 0;
+    let varY = 0;
+    for (let i = 0; i < n; i += 1) {
+      const dx = deltas[i] - meanX;
+      const dy = deltas[i + k] - meanY;
+      cov += dx * dy;
+      varX += dx * dx;
+      varY += dy * dy;
+    }
+
+    const denom = Math.sqrt(varX * varY);
+    if (!(denom > 0) || !Number.isFinite(denom)) {
+      return { lag: k, r: 0, n };
+    }
+
+    const r = Math.max(-1, Math.min(1, cov / denom));
+    return { lag: k, r, n };
+  }
+
+  /**
+   * Resolve normalized periods, thresholds, and minimum tick lookback for directional triggers.
+   *
+   * @param {string} type
+   * @param {Object} params
+   * @returns {Object|null}
+   */
+  function resolveDirectionalTriggerConfig(type, params = {}) {
+    const p = params || {};
+    if (type === 'ema_trend') {
+      const rawFast = p.emaFastPeriod != null
+        ? p.emaFastPeriod
+        : (p.triggerParam != null ? p.triggerParam : p.streakLength);
+      const fast = (rawFast != null && Number.isFinite(Number(rawFast)))
+        ? Math.max(2, Math.min(20, Math.floor(Number(rawFast) || 5)))
+        : 5;
+      const slow = (p.emaSlowPeriod != null && Number.isFinite(Number(p.emaSlowPeriod)))
+        ? Math.max(fast + 1, Math.floor(Number(p.emaSlowPeriod)))
+        : Math.max(fast * 2 + 1, Math.min(50, fast * 3));
+      return { fast, slow, minTicks: slow + 2 };
+    }
+
+    if (type === 'rsi_reversion') {
+      let period = 7;
+      if (p.rsiPeriod != null && Number.isFinite(Number(p.rsiPeriod))) {
+        period = Math.max(2, Math.floor(Number(p.rsiPeriod)));
+      } else {
+        const rawParam = p.triggerParam != null ? p.triggerParam : p.streakLength;
+        if (rawParam != null && Number.isFinite(Number(rawParam))) {
+          const cand = Math.floor(Number(rawParam));
+          if (cand >= 3 && cand <= 25) {
+            period = cand;
+          }
+        }
+      }
+      const oversold = (p.rsiOversold != null && Number.isFinite(Number(p.rsiOversold)))
+        ? Number(p.rsiOversold)
+        : 25;
+      const overbought = (p.rsiOverbought != null && Number.isFinite(Number(p.rsiOverbought)))
+        ? Number(p.rsiOverbought)
+        : 75;
+      return { period, oversold, overbought, minTicks: period + 1 };
+    }
+
+    if (type === 'momentum_breakout') {
+      const rawWin = p.momentumWindow != null
+        ? p.momentumWindow
+        : (p.triggerParam != null ? p.triggerParam : p.streakLength);
+      const win = (rawWin != null && Number.isFinite(Number(rawWin)))
+        ? Math.max(3, Math.min(30, Math.floor(Number(rawWin) || 8)))
+        : 8;
+      return { win, minTicks: win + 1 };
+    }
+
+    return null;
+  }
+
+  /**
    * Evaluate pluggable entry triggers against a historical or live tick buffer.
    *
    * @param {Object} params
@@ -987,11 +1192,18 @@
   function evaluateEntryTrigger({
     triggerType = 'immediate',
     ticks = [],
-    streakLength = 3,
+    streakLength,
     squeezeWindow = 10,
     squeezeMaxRange = 0.3,
     digitStreakLength = 4,
-    pipSize = 0.1
+    pipSize = 0.1,
+    emaFastPeriod,
+    emaSlowPeriod,
+    rsiPeriod,
+    rsiOversold = 25,
+    rsiOverbought = 75,
+    momentumWindow,
+    triggerParam
   } = {}) {
     const type = String(triggerType || 'immediate').toLowerCase();
 
@@ -1012,7 +1224,7 @@
     }
 
     if (type === 'tick_streak') {
-      const len = Math.max(1, Math.floor(Number(streakLength) || 3));
+      const len = Math.max(1, Math.floor(Number(streakLength !== undefined ? streakLength : 3) || 3));
       if (ticks.length < len + 1) {
         return {
           triggered: false,
@@ -1123,6 +1335,169 @@
       };
     }
 
+    if (type === 'ema_trend') {
+      const { fast, slow, minTicks } = resolveDirectionalTriggerConfig('ema_trend', {
+        emaFastPeriod,
+        emaSlowPeriod,
+        triggerParam,
+        streakLength
+      });
+
+      const quotes = ticks.map(toFiniteQuote);
+      if (quotes.length < minTicks) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Need ${minTicks} ticks for EMA(${fast}/${slow}) (have ${quotes.length}).`
+        };
+      }
+
+      const fastEma = computeEmaSeries(quotes, fast);
+      const slowEma = computeEmaSeries(quotes, slow);
+      const idx = quotes.length - 1;
+      const fastNow = fastEma[idx];
+      const fastPrev = fastEma[idx - 1];
+      const slowNow = slowEma[idx];
+      const slowPrev = slowEma[idx - 1];
+
+      if (!Number.isFinite(fastNow) || !Number.isFinite(fastPrev) || !Number.isFinite(slowNow) || !Number.isFinite(slowPrev)) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Invalid tick quotes for EMA(${fast}/${slow}).`
+        };
+      }
+
+      const diffNow = fastNow - slowNow;
+      const diffPrev = fastPrev - slowPrev;
+      const fastSlope = fastNow - fastPrev;
+
+      if (diffNow > 0 && fastSlope > 0 && diffNow >= diffPrev) {
+        return {
+          triggered: true,
+          direction: 'up',
+          reason: `EMA(${fast}/${slow}) bullish momentum (spread +${cleanFloat(diffNow)}).`
+        };
+      }
+      if (diffNow < 0 && fastSlope < 0 && diffNow <= diffPrev) {
+        return {
+          triggered: true,
+          direction: 'down',
+          reason: `EMA(${fast}/${slow}) bearish momentum (spread ${cleanFloat(diffNow)}).`
+        };
+      }
+      return {
+        triggered: false,
+        direction: null,
+        reason: `EMA(${fast}/${slow}) awaiting directional momentum.`
+      };
+    }
+
+    if (type === 'rsi_reversion') {
+      const { period: effectivePeriod, oversold, overbought, minTicks } = resolveDirectionalTriggerConfig('rsi_reversion', {
+        rsiPeriod,
+        rsiOversold,
+        rsiOverbought,
+        triggerParam,
+        streakLength
+      });
+
+      const quotes = ticks.map(toFiniteQuote);
+      if (quotes.length < minTicks) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Need ${minTicks} ticks for RSI(${effectivePeriod}) (have ${quotes.length}).`,
+          rsi: null
+        };
+      }
+
+      const rsi = computeRsi(quotes, effectivePeriod);
+      if (rsi === null) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Invalid tick quotes for RSI(${effectivePeriod}).`,
+          rsi: null
+        };
+      }
+
+      if (rsi <= oversold) {
+        return {
+          triggered: true,
+          direction: 'up',
+          reason: `RSI(${effectivePeriod})=${rsi.toFixed(1)} oversold -> Rise/Higher`,
+          rsi
+        };
+      }
+      if (rsi >= overbought) {
+        return {
+          triggered: true,
+          direction: 'down',
+          reason: `RSI(${effectivePeriod})=${rsi.toFixed(1)} overbought -> Fall/Lower`,
+          rsi
+        };
+      }
+      return {
+        triggered: false,
+        direction: null,
+        reason: `RSI(${effectivePeriod})=${rsi.toFixed(1)} neutral (${oversold}-${overbought}).`,
+        rsi
+      };
+    }
+
+    if (type === 'momentum_breakout') {
+      const { win, minTicks } = resolveDirectionalTriggerConfig('momentum_breakout', {
+        momentumWindow,
+        triggerParam,
+        streakLength
+      });
+
+      const quotes = ticks.map(toFiniteQuote);
+      if (quotes.length < minTicks) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Need ${minTicks} ticks for ${win}-tick breakout (have ${quotes.length}).`
+        };
+      }
+
+      const prior = quotes.slice(-win - 1, -1);
+      const latest = quotes[quotes.length - 1];
+      const prev = quotes[quotes.length - 2];
+      if (!Number.isFinite(latest) || !Number.isFinite(prev) || prior.some((q) => !Number.isFinite(q))) {
+        return {
+          triggered: false,
+          direction: null,
+          reason: `Invalid tick quotes for ${win}-tick breakout.`
+        };
+      }
+
+      const priorHigh = Math.max(...prior);
+      const priorLow = Math.min(...prior);
+      const range = cleanFloat(priorHigh - priorLow);
+
+      if (latest > priorHigh && latest > prev && range > 0) {
+        return {
+          triggered: true,
+          direction: 'up',
+          reason: `Broke ${win}-tick high -> Rise/Higher`
+        };
+      }
+      if (latest < priorLow && latest < prev && range > 0) {
+        return {
+          triggered: true,
+          direction: 'down',
+          reason: `Broke ${win}-tick low -> Fall/Lower`
+        };
+      }
+      return {
+        triggered: false,
+        direction: null,
+        reason: `No ${win}-tick breakout.`
+      };
+    }
+
     return {
       triggered: false,
       direction: null,
@@ -1187,16 +1562,26 @@
     durationTicks = 2,
     stakeA = 2,
     stakeB = 2,
-    payoutMultiplierA = 3.815,
+    payoutMultiplierA,
     payoutMultiplierB = 3.815,
+    payoutRatio,
     higherBarrier = 0.5,
     lowerBarrier = -0.5,
+    higherBarrierOffset,
+    lowerBarrierOffset,
     digitA = 5,
     digitB = 4,
     asymmetricAlign = 'static',
     batchCount = 1,
     triggerType = 'immediate',
     triggerParams = {},
+    emaFastPeriod,
+    emaSlowPeriod,
+    rsiPeriod,
+    rsiOversold,
+    rsiOverbought,
+    momentumWindow,
+    invertSignal = false,
     stakeStrategy = 'fixed',
     stakeParams = {},
     lossLimit = 0,
@@ -1210,25 +1595,57 @@
     const dur = Math.max(1, Math.floor(Number(durationTicks) || 1));
     const batches = Math.max(1, Math.floor(Number(batchCount) || 1));
     const backtestMode = String(mode || 'dual_rise_fall').toLowerCase();
-    const isSingle = backtestMode === 'single_rise' || backtestMode === 'single_fall';
+    const isSignalMode = backtestMode === 'signal_rise_fall' || backtestMode === 'signal_higher_lower';
+    const isSingle = backtestMode === 'single_rise' || backtestMode === 'single_fall' || isSignalMode;
     const alignMode = String(asymmetricAlign || 'static').toLowerCase();
 
     const baseA = roundCurrency(Math.max(0, Number(stakeA) || 0), curr);
     const baseB = isSingle ? 0 : roundCurrency(Math.max(0, Number(stakeB) || 0), curr);
     const baseTotal = roundCurrency(baseA + baseB, curr);
-    const multA = Number(payoutMultiplierA) || 0;
+    const multA = (payoutRatio != null && Number.isFinite(Number(payoutRatio)))
+      ? Number(payoutRatio)
+      : (payoutMultiplierA != null && Number.isFinite(Number(payoutMultiplierA))
+        ? Number(payoutMultiplierA)
+        : (isSignalMode ? 1.95 : 3.815));
     const multB = Number(payoutMultiplierB) || 0;
     const overDigit = Number.isFinite(Number(digitA)) ? Number(digitA) : 5;
     const underDigit = Number.isFinite(Number(digitB)) ? Number(digitB) : 4;
+    const higherBarrierMag = Math.abs(
+      (higherBarrierOffset != null && Number.isFinite(Number(higherBarrierOffset)))
+        ? Number(higherBarrierOffset)
+        : Number(higherBarrier)
+    );
+    const lowerBarrierMag = Math.abs(
+      (lowerBarrierOffset != null && Number.isFinite(Number(lowerBarrierOffset)))
+        ? Number(lowerBarrierOffset)
+        : Number(lowerBarrier)
+    );
+    const shouldInvertSignal = Boolean(invertSignal || (triggerParams && triggerParams.invertSignal));
 
-    const effectivePipSize = (triggerParams && triggerParams.pipSize != null)
-      ? triggerParams.pipSize
+    const tp = triggerParams || {};
+    const effectivePipSize = (tp.pipSize != null)
+      ? tp.pipSize
       : pipSize;
 
-    const streakLen = Math.max(1, Math.floor((triggerParams && triggerParams.streakLength) || 3));
-    const squeezeWin = Math.max(2, Math.floor((triggerParams && triggerParams.squeezeWindow) || 10));
-    const digitLen = Math.max(1, Math.floor((triggerParams && triggerParams.digitStreakLength) || 4));
-    const lookbackNeeded = Math.max(streakLen + 1, squeezeWin, digitLen);
+    const trigTypeLower = String(triggerType || 'immediate').toLowerCase();
+    const streakLen = Math.max(1, Math.floor(tp.streakLength || 3));
+    const squeezeWin = Math.max(2, Math.floor(tp.squeezeWindow || 10));
+    const digitLen = Math.max(1, Math.floor(tp.digitStreakLength || 4));
+    let lookbackNeeded = Math.max(streakLen + 1, squeezeWin, digitLen);
+
+    const baseTriggerParams = {};
+    if (emaFastPeriod !== undefined) baseTriggerParams.emaFastPeriod = emaFastPeriod;
+    if (emaSlowPeriod !== undefined) baseTriggerParams.emaSlowPeriod = emaSlowPeriod;
+    if (rsiPeriod !== undefined) baseTriggerParams.rsiPeriod = rsiPeriod;
+    if (rsiOversold !== undefined) baseTriggerParams.rsiOversold = rsiOversold;
+    if (rsiOverbought !== undefined) baseTriggerParams.rsiOverbought = rsiOverbought;
+    if (momentumWindow !== undefined) baseTriggerParams.momentumWindow = momentumWindow;
+    const mergedTriggerOpts = Object.assign(baseTriggerParams, tp);
+
+    const dirTriggerCfg = resolveDirectionalTriggerConfig(trigTypeLower, mergedTriggerOpts);
+    if (dirTriggerCfg) {
+      lookbackNeeded = Math.max(lookbackNeeded, dirTriggerCfg.minTicks);
+    }
 
     let totalCycles = 0;
     let totalContracts = 0;
@@ -1292,7 +1709,7 @@
     let i = 0;
     while (i + dur < ticks.length) {
       const windowSlice = ticks.slice(Math.max(0, i + 1 - lookbackNeeded), i + 1);
-      const triggerResult = evaluateEntryTrigger(Object.assign({}, triggerParams, {
+      const triggerResult = evaluateEntryTrigger(Object.assign({}, mergedTriggerOpts, {
         triggerType,
         ticks: windowSlice,
         pipSize: effectivePipSize
@@ -1302,6 +1719,17 @@
         i += 1;
         continue;
       }
+
+      if (isSignalMode && triggerResult.direction !== 'up' && triggerResult.direction !== 'down') {
+        i += 1;
+        continue;
+      }
+
+      const effectiveSignalDirection = isSignalMode
+        ? (shouldInvertSignal
+          ? (triggerResult.direction === 'up' ? 'down' : 'up')
+          : triggerResult.direction)
+        : triggerResult.direction;
 
       const entryTick = ticks[i];
       const exitTick = ticks[i + dur];
@@ -1397,6 +1825,30 @@
           legAWon = true;
         } else if (exitQuote === entryQuote) {
           isTie = true;
+        }
+      } else if (backtestMode === 'signal_rise_fall') {
+        if (effectiveSignalDirection === 'up') {
+          if (exitQuote > entryQuote) {
+            legAWon = true;
+          } else if (exitQuote === entryQuote) {
+            isTie = true;
+          }
+        } else if (effectiveSignalDirection === 'down') {
+          if (exitQuote < entryQuote) {
+            legAWon = true;
+          } else if (exitQuote === entryQuote) {
+            isTie = true;
+          }
+        }
+      } else if (backtestMode === 'signal_higher_lower') {
+        if (effectiveSignalDirection === 'up') {
+          if (exitQuote > entryQuote + higherBarrierMag) {
+            legAWon = true;
+          }
+        } else if (effectiveSignalDirection === 'down') {
+          if (exitQuote < entryQuote - lowerBarrierMag) {
+            legAWon = true;
+          }
         }
       }
 
@@ -1958,6 +2410,9 @@
     clampStakeToRange,
     computeNextStake,
     evaluateSessionGuard,
+    computeEmaSeries,
+    computeRsi,
+    computeLagAutocorrelation,
     evaluateEntryTrigger,
     evaluateGapLockTrigger,
     runTickBacktest,

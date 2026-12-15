@@ -181,7 +181,7 @@
               <div>
                 <p class="eyebrow">LIVE-TESTED STRATEGIES</p>
                 <h3>Ready-Made Bot Library</h3>
-                <p class="bot-library-sub">Dual-leg bots tested across 5,000 real Deriv ticks with live quotes. Add any bot in one click or open it in the builder to customize.</p>
+                <p class="bot-library-sub">Dual-leg &amp; directional signal bots tested across 5,000 real Deriv ticks with live quotes. Add any bot in one click or open it in the builder to customize.</p>
               </div>
               <div class="bot-library-filters" id="bot-library-filters" role="tablist" aria-label="Filter bots by category">
                 <button type="button" class="lib-filter-btn is-active" data-lib-cat="all" role="tab" aria-selected="true">All</button>
@@ -190,6 +190,7 @@
                 <button type="button" class="lib-filter-btn" data-lib-cat="higher_lower" role="tab" aria-selected="false">Higher / Lower</button>
                 <button type="button" class="lib-filter-btn" data-lib-cat="over_under" role="tab" aria-selected="false">Over / Under</button>
                 <button type="button" class="lib-filter-btn" data-lib-cat="even_odd" role="tab" aria-selected="false">Even / Odd</button>
+                <button type="button" class="lib-filter-btn" data-lib-cat="trend_signal" role="tab" aria-selected="false">Trend / Signal</button>
               </div>
             </div>
             <div class="bot-library-grid" id="bot-library-grid"></div>
@@ -407,6 +408,9 @@
                         <option value="tick_streak">Step / Tick streak</option>
                         <option value="volatility_squeeze">Volatility squeeze</option>
                         <option value="digit_streak">Even/Odd digit streak</option>
+                        <option value="ema_trend">EMA trend (Fast/Slow)</option>
+                        <option value="rsi_reversion">RSI pullback (Oversold/Overbought)</option>
+                        <option value="momentum_breakout">Momentum breakout (N-tick high/low)</option>
                       </select>
                     </div>
                     <div id="trigger-param-wrap" hidden>
@@ -416,9 +420,7 @@
                     <div>
                       <label for="stake-strategy-select">Stake engine</label>
                       <select id="stake-strategy-select">
-                        <option value="fixed">Fixed stake</option>
-                        <option value="paroli">Paroli · Profit compounding</option>
-                        <option value="smart_recovery">Capped Smart Recovery</option>
+                        <option value="fixed" selected>Fixed stake (flat per trade)</option>
                       </select>
                     </div>
                     <div id="stake-steps-wrap" hidden>
@@ -433,7 +435,7 @@
                     <div class="field">
                       <label for="bot-max-stake-input">Max stake per trade (optional)</label>
                       <input id="bot-max-stake-input" type="number" min="0" step="0.01" value="" placeholder="No cap / global">
-                      <small class="field-hint">Cap for this bot's trade stake (clamps recovery/Paroli growth).</small>
+                      <small class="field-hint">Cap for this bot's fixed trade stake.</small>
                     </div>
                   </div>
                 </details>
